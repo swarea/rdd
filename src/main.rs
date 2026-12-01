@@ -4,6 +4,7 @@ mod hook;
 mod interaction;
 mod interrupt;
 mod motion;
+mod pi;
 mod sample;
 mod terminal;
 mod wheel;
@@ -28,6 +29,7 @@ Usage: rdd [spin] [OPTIONS]
        rdd agents [--json]
        rdd hook claude --state-dir PATH [--chance 0..100]
        rdd hook claude-delegate --candidate MODEL[/EFFORT] ...
+       rdd integrate pi [status|enable|disable] [--agent-dir PATH]
 
   --manual         Review and accept a proposal
   --attempts <N>   Allow 1 to 20 manual draws (default: 3)
@@ -79,6 +81,8 @@ enum Command {
     Agents(bool),
     Hook(hook::Options),
     Delegate(io::Result<hook::delegation::Pool>),
+    IntegratePi(pi::Action, Option<PathBuf>),
+    PiDraw(PathBuf),
     Help,
     Version,
 }
@@ -89,6 +93,18 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
     let mut wheel = false;
     let mut sectors = None;
     match args.peek().and_then(|arg| arg.to_str()) {
+        Some("integrate") => {
+            args.next();
+            return parse_integration(args);
+        }
+        Some("__pi-draw") => {
+            args.next();
+            let path = PathBuf::from(next(&mut args, "Pi profile path")?);
+            if args.next().is_some() || !path.is_absolute() {
+                return Err(invalid("expected one absolute Pi profile path"));
+            }
+            return Ok(Command::PiDraw(path));
+        }
         Some("hook") => {
             args.next();
             return parse_hook(args);
@@ -239,6 +255,46 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
     }
 }
 
+fn parse_integration(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
+    let target = next(&mut args, "integrate")?;
+    if target == "--help" || target == "-h" {
+        return Ok(Command::Help);
+    }
+    if target != "pi" {
+        return Err(invalid("use rdd integrate pi"));
+    }
+    let mut args = args.peekable();
+    let action = match args.peek().and_then(|arg| arg.to_str()) {
+        Some("enable") => {
+            args.next();
+            pi::Action::Enable
+        }
+        Some("disable") => {
+            args.next();
+            pi::Action::Disable
+        }
+        Some("status") => {
+            args.next();
+            pi::Action::Status
+        }
+        _ => pi::Action::Status,
+    };
+    let directory = match args.next() {
+        Some(flag) if flag == "--agent-dir" => Some(PathBuf::from(next(&mut args, "--agent-dir")?)),
+        Some(flag) if flag == "--help" || flag == "-h" => return Ok(Command::Help),
+        Some(_) => {
+            return Err(invalid(
+                "use rdd integrate pi [status|enable|disable] [--agent-dir PATH]",
+            ));
+        }
+        None => None,
+    };
+    if args.next().is_some() {
+        return Err(invalid("unexpected Pi integration argument"));
+    }
+    Ok(Command::IntegratePi(action, directory))
+}
+
 fn parse_hook(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
     let host = next(&mut args, "hook")?;
     if host == "--help" || host == "-h" {
@@ -314,10 +370,7 @@ fn parse_seed(value: &str) -> io::Result<u64> {
 }
 
 fn seed(options: &Options) -> io::Result<u64> {
-    options.seed.map_or_else(
-        || getrandom::u64().map_err(|error| io::Error::other(error.to_string())),
-        Ok,
-    )
+    options.seed.map_or_else(entropy::random_seed, Ok)
 }
 
 fn presentation(options: &Options, animated: bool, output_is_terminal: bool) -> io::Result<bool> {
@@ -447,8 +500,12 @@ fn agents(machine: bool) -> io::Result<i32> {
     let mut output = io::stdout().lock();
     let agents = [Harness::Codex, Harness::Claude, Harness::OpenCode];
     let status = agents.map(|agent| (agent, which::which(agent.command()).is_ok()));
+    let pi_on_path = which::which("pi").is_ok();
     if machine {
-        let records = status.map(|(agent, on_path)| json!({"agent": agent, "on_path": on_path}));
+        let mut records = status
+            .map(|(agent, on_path)| json!({"agent": agent, "on_path": on_path}))
+            .to_vec();
+        records.push(json!({"agent": "pi", "on_path": pi_on_path, "integration": "extension"}));
         serde_json::to_writer(&mut output, &records)?;
         writeln!(output)?;
     } else {
@@ -460,6 +517,12 @@ fn agents(machine: bool) -> io::Result<i32> {
                 if on_path { "on PATH" } else { "unavailable" }
             )?;
         }
+        writeln!(
+            output,
+            "{:12} {} (extension)",
+            "Pi",
+            if pi_on_path { "on PATH" } else { "unavailable" },
+        )?;
     }
     output.flush()?;
     Ok(0)
@@ -675,6 +738,8 @@ fn main() {
         Command::Agents(machine) => agents(machine),
         Command::Hook(options) => Ok(hook::run(options)),
         Command::Delegate(pool) => Ok(hook::delegation::run(pool)),
+        Command::IntegratePi(action, directory) => pi::integrate(action, directory),
+        Command::PiDraw(path) => pi::draw(&path),
         Command::Help => write!(io::stdout().lock(), "{HELP}").map(|()| 0),
         Command::Version => {
             writeln!(io::stdout().lock(), "rdd {}", env!("CARGO_PKG_VERSION")).map(|()| 0)
