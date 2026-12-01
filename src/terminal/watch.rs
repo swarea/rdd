@@ -82,6 +82,22 @@ impl Lane {
 #[derive(Default)]
 struct Stage {
     lanes: Vec<Lane>,
+    /// Show only the newest lane, at full width.
+    focus: bool,
+}
+
+/// What the observer shows.
+#[derive(Default)]
+pub struct Watch {
+    pub focus: bool,
+    /// Only decisions from this host.
+    pub host: Option<String>,
+}
+
+impl Watch {
+    pub fn shows(&self, record: &Record) -> bool {
+        self.host.as_ref().is_none_or(|host| host == &record.host)
+    }
 }
 
 impl Stage {
@@ -133,19 +149,30 @@ impl Stage {
     }
 }
 
-pub fn watch(interrupts: &Interrupts) -> io::Result<i32> {
+pub fn watch(interrupts: &Interrupts, view: &Watch) -> io::Result<i32> {
     let (mut follower, recent) = Follower::open(HISTORY);
-    let mut history = recent.into_iter().rev().collect::<VecDeque<_>>();
+    let mut history = recent
+        .into_iter()
+        .rev()
+        .filter(|record| view.shows(record))
+        .collect::<VecDeque<_>>();
     let mut screen = Screen::enter()?;
     interrupts.exit_when_stuck(Duration::from_millis(500));
-    let mut stage = Stage::default();
+    let mut stage = Stage {
+        focus: view.focus,
+        ..Stage::default()
+    };
     let mut cursor: Option<usize> = None;
     loop {
         // A closed pane hangs up the terminal. Stop before polling its input.
         if interrupts.status().is_some() || super::platform::size().is_err() {
             return Ok(0);
         }
-        for record in follower.poll() {
+        for record in follower
+            .poll()
+            .into_iter()
+            .filter(|record| view.shows(record))
+        {
             if presentable(&record) {
                 stage.offer(record.clone());
             }
@@ -463,7 +490,12 @@ fn compose(
     };
     let height = rows.saturating_sub(1 + usize::from(shown > 0) + shown);
     // The newest lanes fit first. Each lane renders into its own column.
-    let visible_lanes = &stage.lanes[stage.lanes.len().saturating_sub(capacity(columns, height))..];
+    let fit = if stage.focus {
+        1
+    } else {
+        capacity(columns, height)
+    };
+    let visible_lanes = &stage.lanes[stage.lanes.len().saturating_sub(fit)..];
     if visible_lanes.is_empty() {
         if height >= 1 {
             let note = if history.is_empty() {

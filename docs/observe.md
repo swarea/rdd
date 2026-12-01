@@ -27,7 +27,10 @@ spin. Use Up and Down
 to select an entry and Enter to replay it. Enter or Space also skips the
 current motion. Esc or `q` closes the pane. Closing it affects no agent.
 
-`rdd watch --json` streams new records as JSON lines for scripts.
+`--focus` shows only the newest lane at full width, and `--host pi` (or
+`opencode`, `claude`, `codex`) limits the pane to one agent.
+`rdd watch --json` streams new records as JSON lines for scripts, with the
+same `--host` filter.
 
 ## States
 
