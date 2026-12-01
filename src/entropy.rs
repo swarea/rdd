@@ -1,5 +1,9 @@
 use sha2::{Digest, Sha256};
 
+pub fn random_seed() -> std::io::Result<u64> {
+    getrandom::u64().map_err(|error| std::io::Error::other(error.to_string()))
+}
+
 pub fn digest(domain: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(b"rdd\0");
