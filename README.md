@@ -57,6 +57,18 @@ request. Tool calls and queued continuations keep the current draw. Use
 `/rdd off` to pause sampling or `rdd integrate pi disable` to remove the
 extension. [Pi setup and profile](docs/pi.md)
 
+## Use OpenCode
+
+```sh
+rdd integrate opencode enable
+opencode
+```
+
+The OpenCode plugin draws a model, variant, and strategy before each
+independent request in the same session, and can draw separately for new
+subagents. Tool continuations, retries, and queued input keep the current
+draw. [OpenCode setup and profile](docs/opencode.md)
+
 ## Watch
 
 ```sh
@@ -64,7 +76,7 @@ rdd watch
 ```
 
 Keep a pane open to see real draws from integrated agents as they happen.
-Each Pi request, Claude Code delegation, recovery, and `rdd run` replays
+Each Pi or OpenCode request, subagent draw, recovery, and `rdd run` replays
 its committed outcome on the reels or the wheel, while the agent carries
 on. [Observer and decision records](docs/observe.md)
 

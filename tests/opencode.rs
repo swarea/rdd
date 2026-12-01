@@ -1,0 +1,145 @@
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+use serde_json::{Value, json};
+
+fn rdd() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rdd"));
+    command.env("RDD_JOURNAL", "off");
+    command
+}
+
+fn draw(host: &str, profile: &Path, snapshot: Value) -> Output {
+    let mut child = rdd()
+        .arg(format!("__{host}-draw"))
+        .arg(profile)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{snapshot}").unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn snapshot(child: bool, retained: Value) -> Value {
+    json!({
+        "current": {"provider": "fixture", "model": "m1", "efforts": ["max", "low", "thinking"]},
+        "models": [
+            {"provider": "fixture", "model": "m1", "efforts": ["max", "low", "thinking"]},
+            {"provider": "plain", "model": "base", "efforts": []}
+        ],
+        "elapsed_seconds": 5,
+        "retained": retained,
+        "child": child
+    })
+}
+
+fn decision(output: &Output) -> Value {
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn opencode_draws_variants_and_provider_defaults_under_the_profile() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+
+    // Without a profile, the current model keeps OpenCode's variant order.
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..40 {
+        let value = decision(&draw("opencode", &profile, snapshot(false, Value::Null)));
+        assert_eq!(
+            (&value["provider"], &value["model"]),
+            (&json!("fixture"), &json!("m1"))
+        );
+        assert_eq!(
+            value["dimensions"][0]["labels"],
+            json!(["max", "low", "thinking"])
+        );
+        seen.insert(value["effort"].as_str().unwrap().to_owned());
+    }
+    assert!(seen.len() > 1);
+
+    // A model without variants runs at its provider default and can be held.
+    fs::write(
+        &profile,
+        r#"{"models":[{"provider":"plain","model":"base"}],"min_interval_seconds":60}"#,
+    )
+    .unwrap();
+    let value = decision(&draw("opencode", &profile, snapshot(false, Value::Null)));
+    assert_eq!(
+        (&value["model"], &value["effort"]),
+        (&json!("base"), &Value::Null)
+    );
+    let held = json!({"provider": "plain", "model": "base", "effort": null});
+    assert_eq!(
+        decision(&draw("opencode", &profile, snapshot(false, held))),
+        Value::Null
+    );
+    let stale = json!({"provider": "fixture", "model": "m1", "effort": "low"});
+    assert_eq!(
+        decision(&draw("opencode", &profile, snapshot(false, stale)))["model"],
+        "base"
+    );
+
+    // Subagents stay native unless the profile asks for recursive draws.
+    assert_eq!(
+        decision(&draw("opencode", &profile, snapshot(true, Value::Null))),
+        "native"
+    );
+    fs::write(
+        &profile,
+        r#"{"models":[{"provider":"fixture","model":"m1","efforts":["thinking"]}],"delegation":"recursive"}"#,
+    )
+    .unwrap();
+    let child = decision(&draw("opencode", &profile, snapshot(true, Value::Null)));
+    assert_eq!(child["effort"], "thinking");
+
+    // Pi has no subagent policy, and its thinking levels stay canonical.
+    assert_eq!(
+        draw("pi", &profile, snapshot(false, Value::Null))
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn opencode_integration_manages_only_its_plugin_file() {
+    let scratch = tempfile::tempdir().unwrap();
+    let directory = scratch.path().join("opencode config");
+    let plugins = directory.join("plugins");
+    fs::create_dir_all(&plugins).unwrap();
+    fs::write(plugins.join("other.ts"), "other plugin").unwrap();
+    fs::write(directory.join("opencode.json"), "{}").unwrap();
+    let run = |action: &str| {
+        rdd()
+            .args(["integrate", "opencode", action, "--config-dir"])
+            .arg(&directory)
+            .output()
+            .unwrap()
+    };
+    for _ in 0..2 {
+        assert!(run("enable").status.success());
+    }
+    let installed = plugins.join("rdd.ts");
+    let source = fs::read_to_string(&installed).unwrap();
+    assert!(source.starts_with("// Managed by rdd integrate opencode\n"));
+    assert!(source.contains("export default"));
+    assert!(source.contains("opencode config"));
+    let status = String::from_utf8(run("status").stdout).unwrap();
+    assert!(status.contains("installed") && !status.contains("another RDD build"));
+    assert!(run("disable").status.success());
+    assert!(!installed.exists());
+    assert_eq!(fs::read(plugins.join("other.ts")).unwrap(), b"other plugin");
+    assert_eq!(fs::read(directory.join("opencode.json")).unwrap(), b"{}");
+    let wrong = rdd()
+        .args(["integrate", "opencode", "status", "--agent-dir"])
+        .arg(&directory)
+        .output()
+        .unwrap();
+    assert_eq!(wrong.status.code(), Some(2));
+}

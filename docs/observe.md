@@ -7,8 +7,8 @@ rdd watch
 ```
 
 Integrated agents keep working in their own terminals. Each fresh draw
-from Pi requests, Claude Code delegations, Claude Code recovery, and
-`rdd run` appears in the pane through its instrument: reels for model,
+from Pi and OpenCode requests, OpenCode and Claude Code subagents, Claude
+Code recovery, and `rdd run` appears in the pane through its instrument: reels for model,
 effort, and strategy, the wheel for recovery. The instrument replays the
 committed outcome. It does not draw again, and the agent never waits for
 it. When several draws arrive during one animation, the newest plays and
@@ -27,7 +27,7 @@ current motion. Esc or `q` closes the pane. Closing it affects no agent.
 | State | Meaning |
 | --- | --- |
 | `requested` | Passed to the host as launch options or tool input |
-| `configured` | The host reported the drawn settings as set (Pi) |
+| `configured` | The host reported the drawn settings as set (Pi, OpenCode) |
 | `held` | An earlier draw stays in effect within the minimum interval |
 | `override` | A native selection replaced the drawn settings |
 | `advised` | Recovery guidance was sent to the agent |

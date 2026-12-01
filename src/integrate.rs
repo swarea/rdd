@@ -1,0 +1,447 @@
+//! Continuous request sampling inside native agent sessions.
+//!
+//! A small host extension asks the sampler for each independent request.
+//! The sampler validates the user's profile against the host's catalog and
+//! keeps all stochastic choices here.
+
+use std::env;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::agent::{invalid, valid_id};
+use crate::sample::{Agent, Catalog, Choice, Model};
+
+const PI_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Host {
+    Pi,
+    OpenCode,
+}
+
+impl Host {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "pi" => Some(Self::Pi),
+            "opencode" => Some(Self::OpenCode),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Pi => "pi",
+            Self::OpenCode => "opencode",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pi => "Pi",
+            Self::OpenCode => "OpenCode",
+        }
+    }
+
+    pub fn directory_flag(self) -> &'static str {
+        match self {
+            Self::Pi => "--agent-dir",
+            Self::OpenCode => "--config-dir",
+        }
+    }
+
+    fn marker(self) -> &'static str {
+        match self {
+            Self::Pi => "// Managed by rdd integrate pi\n",
+            Self::OpenCode => "// Managed by rdd integrate opencode\n",
+        }
+    }
+
+    fn source(self) -> &'static str {
+        match self {
+            Self::Pi => include_str!("../integrations/pi.ts"),
+            Self::OpenCode => include_str!("../integrations/opencode.ts"),
+        }
+    }
+
+    fn extension(self, directory: &Path) -> PathBuf {
+        match self {
+            Self::Pi => directory.join("extensions").join("rdd.ts"),
+            Self::OpenCode => directory.join("plugins").join("rdd.ts"),
+        }
+    }
+
+    fn directory(self, explicit: Option<PathBuf>) -> io::Result<PathBuf> {
+        let home = || env::home_dir().ok_or_else(|| invalid("cannot find the home directory"));
+        let configured = |name| {
+            env::var_os(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
+        let directory = match explicit.or_else(|| match self {
+            Self::Pi => configured("PI_CODING_AGENT_DIR"),
+            Self::OpenCode => configured("OPENCODE_CONFIG_DIR").or_else(|| {
+                configured("XDG_CONFIG_HOME")
+                    .filter(|path| path.is_absolute())
+                    .map(|path| path.join("opencode"))
+            }),
+        }) {
+            Some(path) => match path.strip_prefix("~") {
+                Ok(relative) => home()?.join(relative),
+                Err(_) => path,
+            },
+            None => match self {
+                Self::Pi => home()?.join(".pi").join("agent"),
+                Self::OpenCode => home()?.join(".config").join("opencode"),
+            },
+        };
+        if !directory.is_absolute() {
+            return Err(invalid(format!(
+                "use an absolute {} directory",
+                self.label()
+            )));
+        }
+        Ok(directory)
+    }
+}
+
+pub enum Action {
+    Enable,
+    Status,
+    Disable,
+}
+
+pub fn integrate(host: Host, action: Action, directory: Option<PathBuf>) -> io::Result<i32> {
+    let directory = host.directory(directory)?;
+    let path = host.extension(&directory);
+    let marker = host.marker();
+    let installed = match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() => {
+            let mut prefix = vec![0; marker.len()];
+            let owned =
+                File::open(&path)?.read_exact(&mut prefix).is_ok() && prefix == marker.as_bytes();
+            if !owned {
+                return Err(invalid(format!("{} is owned outside RDD", path.display())));
+            }
+            true
+        }
+        Ok(_) => return Err(invalid(format!("{} is not a regular file", path.display()))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
+    let profile = directory.join("rdd.json");
+    let expected = || -> io::Result<String> {
+        let program = env::current_exe()?;
+        let config = serde_json::json!({
+            "program": program.to_str().ok_or_else(|| invalid("RDD executable path must be Unicode"))?,
+            "profile": profile.to_str().ok_or_else(|| invalid("profile path must be Unicode"))?,
+        });
+        let extension = host.source().replacen(
+            "const installation = { program: \"\", profile: \"\" };",
+            &format!("const installation = {config};"),
+            1,
+        );
+        Ok(format!("{marker}{extension}"))
+    };
+    let mut outdated = false;
+    let state = match action {
+        Action::Enable => {
+            let contents = expected()?;
+            let parent = path.parent().unwrap();
+            fs::create_dir_all(parent)?;
+            let mut file = tempfile::Builder::new()
+                .prefix(".rdd-")
+                .tempfile_in(parent)?;
+            file.write_all(contents.as_bytes())?;
+            if installed {
+                file.persist(&path)?;
+            } else {
+                file.persist_noclobber(&path)?;
+            }
+            "installed"
+        }
+        Action::Status if installed => {
+            outdated = fs::read(&path)? != expected()?.as_bytes();
+            "installed"
+        }
+        Action::Status => "not installed",
+        Action::Disable => {
+            if installed {
+                fs::remove_file(&path)?;
+            }
+            "not installed"
+        }
+    };
+    println!(
+        "{} request sampling {state} at {}",
+        host.label(),
+        path.display()
+    );
+    if outdated {
+        println!(
+            "The extension comes from another RDD build. Run rdd integrate {} enable to update it.",
+            host.name()
+        );
+    }
+    if !matches!(action, Action::Disable) {
+        let summary = match File::open(&profile) {
+            Ok(file) => {
+                match decode::<Profile>(file, 64 * 1024, &format!("{} profile", host.label()))
+                    .and_then(|value| value.check(host).map(|()| value))
+                {
+                    Ok(value) => value.summary(),
+                    Err(error) => error.to_string(),
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                "absent. Draws keep the current model".to_owned()
+            }
+            Err(error) => error.to_string(),
+        };
+        println!("Profile {} {summary}", profile.display());
+    }
+    Ok(0)
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Delegation {
+    #[default]
+    Native,
+    Recursive,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Profile {
+    models: Vec<Preference>,
+    min_interval_seconds: u32,
+    delegation: Delegation,
+}
+
+impl Profile {
+    fn check(&self, host: Host) -> io::Result<()> {
+        if host == Host::Pi && self.delegation != Delegation::Native {
+            return Err(invalid("Pi profiles do not support delegation"));
+        }
+        Ok(())
+    }
+
+    fn summary(&self) -> String {
+        let mut summary = if self.models.is_empty() {
+            "keeps the current model".to_owned()
+        } else {
+            format!(
+                "authorizes {} model{}",
+                self.models.len(),
+                if self.models.len() == 1 { "" } else { "s" }
+            )
+        };
+        if self.delegation == Delegation::Recursive {
+            summary.push_str(" and draws for new subagents");
+        }
+        summary
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Preference {
+    provider: String,
+    model: String,
+    efforts: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct Snapshot {
+    current: Candidate,
+    models: Vec<Candidate>,
+    elapsed_seconds: Option<f64>,
+    retained: Option<Retained>,
+    #[serde(default)]
+    child: bool,
+}
+
+/// The settings of the draw that the extension currently holds.
+#[derive(Deserialize)]
+struct Retained {
+    provider: String,
+    model: String,
+    effort: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Candidate {
+    provider: String,
+    model: String,
+    efforts: Vec<String>,
+}
+
+impl Candidate {
+    fn model(mut self, host: Host, efforts: Option<&[String]>) -> io::Result<Model> {
+        if !valid_id(&self.provider)
+            || !valid_id(&self.model)
+            || self.efforts.iter().any(|effort| !valid_id(effort))
+        {
+            return Err(invalid("the host sent an invalid catalog identifier"));
+        }
+        if let Some(efforts) = efforts {
+            if efforts.is_empty() || efforts.iter().any(|effort| !self.efforts.contains(effort)) {
+                return Err(invalid(format!(
+                    "unavailable effort for {}/{}",
+                    self.provider, self.model
+                )));
+            }
+            self.efforts.retain(|effort| efforts.contains(effort));
+        }
+        let levels = match host {
+            Host::Pi => PI_LEVELS
+                .iter()
+                .filter(|level| self.efforts.iter().any(|effort| effort == **level))
+                .map(|level| Choice::named(level))
+                .collect::<Vec<_>>(),
+            // OpenCode variants are provider-specific and keep the host's order.
+            // A model without variants runs at its provider default.
+            Host::OpenCode => {
+                let mut seen = Vec::<&String>::new();
+                self.efforts
+                    .iter()
+                    .filter(|effort| {
+                        let fresh = !seen.contains(effort);
+                        seen.push(effort);
+                        fresh
+                    })
+                    .map(|effort| Choice::named(effort))
+                    .collect()
+            }
+        };
+        if levels.is_empty() && host == Host::Pi {
+            return Err(invalid(format!(
+                "no supported effort for {}/{}",
+                self.provider, self.model
+            )));
+        }
+        Ok(Model {
+            provider: Some(self.provider),
+            choice: Some(Choice::named(&self.model)),
+            default_effort: None,
+            efforts: levels,
+        })
+    }
+}
+
+impl Snapshot {
+    fn catalog(self, host: Host, profile: &Profile) -> io::Result<Catalog> {
+        let models = if profile.models.is_empty() {
+            vec![self.current.model(host, None)?]
+        } else {
+            let mut models = Vec::new();
+            let mut available = self.models;
+            for candidate in &profile.models {
+                let index = available
+                    .iter()
+                    .position(|model| {
+                        model.provider == candidate.provider && model.model == candidate.model
+                    })
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "unavailable or duplicate {} model {}/{}",
+                            host.label(),
+                            candidate.provider,
+                            candidate.model
+                        ))
+                    })?;
+                models.push(
+                    available
+                        .swap_remove(index)
+                        .model(host, candidate.efforts.as_deref())?,
+                );
+            }
+            models.sort_unstable_by(|left, right| {
+                (&left.provider, &left.choice.as_ref().unwrap().id)
+                    .cmp(&(&right.provider, &right.choice.as_ref().unwrap().id))
+            });
+            models
+        };
+        Ok(Catalog {
+            source: host.name(),
+            agents: vec![Agent {
+                harness: None,
+                source: host.name(),
+                models,
+            }],
+        })
+    }
+}
+
+/// Answer one request from a host extension on stdout: `"native"` leaves the
+/// request to the host, `null` keeps the held draw, and a record is a fresh
+/// draw with the reels that present it.
+pub fn draw(host: Host, path: &Path) -> io::Result<i32> {
+    let profile: Profile = match File::open(path) {
+        Ok(file) => decode(file, 64 * 1024, &format!("{} profile", host.label()))?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Profile::default(),
+        Err(error) => return Err(error),
+    };
+    profile.check(host)?;
+    let mut snapshot: Snapshot = decode(
+        io::stdin().lock(),
+        1024 * 1024,
+        &format!("{} catalog", host.label()),
+    )?;
+    let mut output = io::stdout().lock();
+    if snapshot.child && profile.delegation != Delegation::Recursive {
+        writeln!(output, "\"native\"")?;
+        return output.flush().map(|()| 0);
+    }
+    let elapsed = snapshot.elapsed_seconds;
+    let retained = snapshot.retained.take();
+    // Validate the profile and scope before honoring the interval. A held
+    // draw survives only while the current catalog still authorizes it.
+    let catalog = snapshot.catalog(host, &profile)?;
+    if elapsed.is_some_and(|elapsed| elapsed < f64::from(profile.min_interval_seconds))
+        && retained.is_some_and(|held| authorizes(&catalog, &held))
+    {
+        writeln!(output, "null")?;
+    } else {
+        let draw = catalog
+            .sample(crate::entropy::random_seed()?)
+            .ok_or_else(|| invalid(format!("no eligible {} configurations", host.label())))?;
+        // The extension reports the applied state with these reels.
+        let mut record = serde_json::to_value(draw.record())?;
+        record["dimensions"] = serde_json::to_value(crate::journal::dimensions(&draw))?;
+        serde_json::to_writer(&mut output, &record)?;
+        writeln!(output)?;
+    }
+    output.flush()?;
+    Ok(0)
+}
+
+fn authorizes(catalog: &Catalog, held: &Retained) -> bool {
+    catalog.agents[0].models.iter().any(|model| {
+        model.provider.as_deref() == Some(held.provider.as_str())
+            && model
+                .choice
+                .as_ref()
+                .is_some_and(|choice| choice.id == held.model)
+            && match &held.effort {
+                Some(effort) => model.efforts.iter().any(|choice| &choice.id == effort),
+                None => model.efforts.is_empty(),
+            }
+    })
+}
+
+fn decode<T: serde::de::DeserializeOwned>(
+    input: impl Read,
+    limit: u64,
+    name: &str,
+) -> io::Result<T> {
+    let mut bytes = Vec::new();
+    input.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(invalid(format!("{name} is too large")));
+    }
+    serde_json::from_slice(&bytes).map_err(|error| invalid(format!("invalid {name}: {error}")))
+}
