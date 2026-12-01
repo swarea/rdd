@@ -15,6 +15,8 @@ links the pull requests that introduced it.
   holds back, are recorded as well.
 - `draw_every_requests` in Pi and OpenCode profiles draws at every Nth
   independent request, or once per session with `0`.
+- `rdd watch --focus` shows the newest lane at full width, and `--host`
+  limits the pane or the JSON stream to one agent.
 
 - `rdd watch` gives each session its own lane, so draws from concurrent
   sessions animate side by side ([#20]).

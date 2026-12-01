@@ -19,7 +19,7 @@ pub use dice::Roll;
 use scene::Scene;
 pub use scene::{Exhibit, Strip};
 use view::{Frame, Palette};
-pub use watch::watch;
+pub use watch::{Watch, watch};
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(25);
 const IDLE_POLL: Duration = Duration::from_millis(100);

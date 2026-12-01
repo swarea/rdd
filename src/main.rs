@@ -30,7 +30,7 @@ Usage: rdd [spin] [OPTIONS]
        rdd wheel [--sectors FILE] [OPTIONS]
        rdd dice [NdM] [--seed N] [--json] [--no-animation]
        rdd agents [--json]
-       rdd watch [--json]
+       rdd watch [--focus] [--host NAME] [--json]
        rdd hook claude --state-dir PATH [--chance 0..100]
        rdd hook claude-delegate --candidate MODEL[/EFFORT] ...
        rdd integrate claude [status|enable|disable] [--settings PATH]
@@ -93,7 +93,7 @@ enum Command {
     Integrate(integrate::Host, integrate::Action, Option<PathBuf>),
     Draw(integrate::Host, PathBuf),
     IntegrateClaude(integrate::Action, Option<PathBuf>),
-    Watch(bool),
+    Watch(bool, terminal::Watch),
     Record,
     Help,
     Version,
@@ -135,12 +135,21 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
         }
         Some("watch") => {
             args.next();
-            return match (args.next(), args.next()) {
-                (None, None) => Ok(Command::Watch(false)),
-                (Some(flag), None) if flag == "--json" => Ok(Command::Watch(true)),
-                (Some(flag), None) if flag == "--help" || flag == "-h" => Ok(Command::Help),
-                _ => Err(invalid("use rdd watch or rdd watch --json")),
-            };
+            let mut machine = false;
+            let mut view = terminal::Watch::default();
+            while let Some(arg) = args.next() {
+                match arg.to_str() {
+                    Some("--json") => machine = true,
+                    Some("--focus") => view.focus = true,
+                    Some("--host") => view.host = Some(utf8(next(&mut args, "--host")?, "host")?),
+                    Some("--help" | "-h") => return Ok(Command::Help),
+                    _ => return Err(invalid("use rdd watch [--focus] [--host NAME] [--json]")),
+                }
+            }
+            if machine && view.focus {
+                return Err(invalid("--focus applies to the terminal view"));
+            }
+            return Ok(Command::Watch(machine, view));
         }
         Some("agents") => {
             args.next();
@@ -931,7 +940,7 @@ fn launch(options: Options, run: RunOptions) -> io::Result<i32> {
     })
 }
 
-fn watch(machine: bool) -> io::Result<i32> {
+fn watch(machine: bool, view: terminal::Watch) -> io::Result<i32> {
     let interrupts = Interrupts::new()?;
     if !machine {
         if !terminal::available() {
@@ -939,13 +948,17 @@ fn watch(machine: bool) -> io::Result<i32> {
                 "rdd watch needs a terminal. Use rdd watch --json for a stream",
             ));
         }
-        return terminal::watch(&interrupts);
+        return terminal::watch(&interrupts, &view);
     }
     // Stream decisions committed after the observer starts.
     let (mut follower, _) = journal::Follower::open(0);
     let mut output = io::stdout().lock();
     while interrupts.status().is_none() {
-        for record in follower.poll() {
+        for record in follower
+            .poll()
+            .into_iter()
+            .filter(|record| view.shows(record))
+        {
             serde_json::to_writer(&mut output, &record)?;
             writeln!(output)?;
         }
@@ -996,7 +1009,7 @@ fn main() {
         Command::Draw(host, path) => integrate::draw(host, &path),
         Command::IntegrateClaude(action, settings) => hook::settings::integrate(action, settings),
         Command::HookProfile(path, delegate) => Ok(hook::run_profile(&path, delegate)),
-        Command::Watch(machine) => watch(machine),
+        Command::Watch(machine, view) => watch(machine, view),
         Command::Record => journal::submit(),
         Command::Help => write!(io::stdout().lock(), "{HELP}").map(|()| 0),
         Command::Version => {
