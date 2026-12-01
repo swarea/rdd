@@ -174,3 +174,75 @@ fn installed_hooks_follow_the_profile_and_fail_open() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("rdd hook"));
     }
 }
+
+#[test]
+fn request_module_is_listed_beside_other_plugins_and_removed_alone() {
+    let scratch = tempfile::tempdir().unwrap();
+    let settings = scratch.path().join("settings.json");
+    let other = if cfg!(windows) {
+        "C:\\other-plugin"
+    } else {
+        "/opt/other-plugin"
+    };
+    fs::write(
+        &settings,
+        serde_json::to_vec(&json!({"env": {"CLAUDE_CODE_PLUGIN_DIRS": other, "A": "1"}})).unwrap(),
+    )
+    .unwrap();
+    let folder = scratch.path().join("rdd-plugin");
+    for _ in 0..2 {
+        assert!(integrate(&settings, "enable").status.success());
+    }
+    let installed: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+    let dirs = installed["env"]["CLAUDE_CODE_PLUGIN_DIRS"]
+        .as_str()
+        .unwrap();
+    let listed = std::env::split_paths(dirs).collect::<Vec<_>>();
+    assert_eq!(listed, [std::path::PathBuf::from(other), folder.clone()]);
+    let module = fs::read_to_string(folder.join("hooks").join("register.ts")).unwrap();
+    assert!(module.starts_with("// Managed by rdd integrate claude\n"));
+    assert!(module.contains("__claude-draw") && !module.contains(r#"program: "", profile: """#));
+
+    assert!(integrate(&settings, "disable").status.success());
+    let removed: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(
+        removed["env"],
+        json!({"CLAUDE_CODE_PLUGIN_DIRS": other, "A": "1"})
+    );
+    assert!(!folder.exists());
+
+    // A folder RDD did not write is never replaced.
+    fs::create_dir_all(folder.join("hooks")).unwrap();
+    fs::write(folder.join("hooks").join("register.ts"), "user module").unwrap();
+    assert_eq!(integrate(&settings, "enable").status.code(), Some(2));
+    assert_eq!(
+        fs::read(folder.join("hooks").join("register.ts")).unwrap(),
+        b"user module"
+    );
+}
+
+#[test]
+fn request_draws_follow_the_profile() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    let draw = || rdd().arg("__claude-draw").arg(&profile).output().unwrap();
+    assert_eq!(
+        String::from_utf8(draw().stdout).unwrap().trim(),
+        "\"native\""
+    );
+    fs::write(
+        &profile,
+        r#"{"requests":"sample","models":[{"model":"haiku","efforts":["low","high"]},{"model":"sonnet"}]}"#,
+    )
+    .unwrap();
+    for _ in 0..20 {
+        let value: Value = serde_json::from_slice(&draw().stdout).unwrap();
+        match value["model"].as_str().unwrap() {
+            "haiku" => assert!(["low", "high"].contains(&value["effort"].as_str().unwrap())),
+            "sonnet" => assert_eq!(value["effort"], Value::Null),
+            other => panic!("{other}"),
+        }
+    }
+    fs::write(&profile, r#"{"requests":"sample"}"#).unwrap();
+    assert_eq!(draw().status.code(), Some(2));
+}

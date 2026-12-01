@@ -167,12 +167,18 @@ the full procedure and evidence.
   its earlier draw. Pi's selection events do not say who made a change,
   so every native selection after a draw is now treated as an override
   ([#12](https://github.com/swarea/rdd/pull/12)).
-- **Not every hook can change a request.** Claude Code's prompt
-  submission hook can add context but cannot set the model or effort for
-  that request, and a controlled Codex tool-completion hook experiment
-  did not deliver the event RDD needed. Both agents therefore sample in
-  a session only through an explicit saved-session request
+- **The boundary depends on the mechanism, not just the agent.** Claude
+  Code's settings hooks can add context to a prompt but cannot set its
+  model or effort, and editing the settings mid-session is not reloaded
   ([#8](https://github.com/swarea/rdd/pull/8), [#10](https://github.com/swarea/rdd/pull/10)).
+  Its plugin modules can: in Claude Code 2.1.333 the `turn.step` event
+  carries each model call, and a session started on Sonnet ran every
+  step of a request, before and after a tool call, on the drawn Haiku
+  setting. In Codex 0.172, hooks and `config.toml` cannot change a turn's
+  model or effort. A client that owns the app-server can, either by
+  setting the next turn's settings or by rewriting `turn/start` behind
+  `codex --remote`, both of which are experimental interfaces and change
+  how the TUI is launched.
 - **The display must stay off the execution path.** Decisions are
   committed and recorded first; the observer replays them and collapses
   a session's backlog to its newest draw

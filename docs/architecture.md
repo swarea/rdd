@@ -41,6 +41,7 @@ flowchart LR
 | Request in a saved session | `rdd run --resume` with the native session ID | A new invocation is a new draw |
 | Request in an open Pi session | Pi's `input` event while idle, then its pre-run hook | Continuations, steering, follow-ups, and retries keep the draw |
 | Request in an open OpenCode session | The session `prompt` hook while the session is idle | Busy-session input and input before the run starts keep the draw |
+| Request in an open Claude Code session | The plugin `turn.start` event on the main loop with submitted text | Every `turn.step` of that turn, including steps after tool calls, gets the same draw |
 | New Claude Code subagent | `PreToolUse` for `Agent` with a role and prompt | The seed derives from session, parent, and tool-use ID, so a duplicate delivery yields the same settings |
 | New OpenCode subagent | `prompt` on a child session that has never run | A resumed child keeps its settings |
 | Recovery | `PostToolUseFailure` for a simple build or test command | A claim file rejects duplicates and enforces the cooldown |

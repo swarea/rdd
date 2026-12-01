@@ -27,6 +27,15 @@ enum Delegation {
     Recursive,
 }
 
+/// Whether the request module draws for each new main-loop request.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Requests {
+    #[default]
+    Native,
+    Sample,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Preference {
@@ -38,6 +47,7 @@ struct Preference {
 #[serde(default, deny_unknown_fields)]
 pub struct Profile {
     models: Vec<Preference>,
+    requests: Requests,
     delegation: Delegation,
     recovery_chance: u8,
 }
@@ -59,7 +69,7 @@ impl Profile {
         if profile.recovery_chance > 100 {
             return Err(invalid("recovery_chance must be from 0 to 100"));
         }
-        if profile.delegation == Delegation::Recursive {
+        if profile.delegation == Delegation::Recursive || profile.requests == Requests::Sample {
             profile.pool()?;
         }
         Ok(profile)
@@ -78,6 +88,9 @@ impl Profile {
     }
 
     fn pool(&self) -> io::Result<Pool> {
+        if self.models.is_empty() {
+            return Err(invalid("list at least one model in the profile's models"));
+        }
         let mut candidates = Vec::new();
         for preference in &self.models {
             match &preference.efforts {
@@ -104,11 +117,15 @@ impl Profile {
                 if self.models.len() == 1 { "" } else { "s" }
             ),
         };
+        let requests = match self.requests {
+            Requests::Native => "",
+            Requests::Sample => "Each new request draws from the pool. ",
+        };
         let recovery = match self.recovery_chance {
             0 => "recovery is off".to_owned(),
             chance => format!("recovery activates on {chance}% of eligible failures"),
         };
-        format!("{delegation}, and {recovery}")
+        format!("{requests}{delegation}, and {recovery}")
     }
 }
 
@@ -247,6 +264,9 @@ pub fn integrate(action: Action, explicit: Option<PathBuf>) -> io::Result<i32> {
         .to_str()
         .ok_or_else(|| invalid("profile path must be Unicode"))?;
     let expected = handlers(program, profile_text);
+    let folder = plugin(&path);
+    let source = module(program, profile_text);
+    let module_now = module_state(&folder, &source)?;
     let present = strip(hooks)?;
     // Hand-written RDD handlers would patch the same Agent input or advise twice.
     let manual = hooks
@@ -270,9 +290,9 @@ pub fn integrate(action: Action, explicit: Option<PathBuf>) -> io::Result<i32> {
                 .iter()
                 .map(|(_, group)| group["hooks"][0].clone())
                 .collect::<Vec<_>>();
-            if !present.is_empty() && present != current {
+            if !present.is_empty() && present != current || module_now == Some(false) {
                 println!(
-                    "The hooks come from another RDD build or profile path. Run rdd integrate claude enable to update them."
+                    "The hooks or the request module come from another RDD build or profile path. Run rdd integrate claude enable to update them."
                 );
             }
             !present.is_empty()
@@ -292,12 +312,28 @@ pub fn integrate(action: Action, explicit: Option<PathBuf>) -> io::Result<i32> {
             if hooks.is_empty() {
                 root.shift_remove("hooks");
             }
-            if enable || !present.is_empty() {
+            // The request module is a plugin folder the settings list.
+            let listed = list_plugin(root, &folder, enable)?;
+            if enable {
+                write_module(&folder, &source)?;
+            } else if module_now.is_some() {
+                fs::remove_dir_all(&folder)?;
+            }
+            if enable || !present.is_empty() || listed {
                 write(&path, &settings, original.is_some())?;
             }
             enable
         }
     };
+    println!(
+        "Claude Code request module {} at {}",
+        if installed {
+            "installed"
+        } else {
+            "not installed"
+        },
+        folder.display()
+    );
     println!(
         "Claude Code subagent and recovery hooks {} in {}",
         if installed {
@@ -337,4 +373,116 @@ fn write(path: &Path, settings: &Value, existed: bool) -> io::Result<()> {
     }
     file.persist(path)?;
     Ok(())
+}
+
+/// Answer the request module: `"native"`, or a fresh draw from the pool.
+pub fn draw_request(profile: &Path) -> io::Result<i32> {
+    let profile = Profile::load(profile)?;
+    let mut output = io::stdout().lock();
+    if profile.requests == Requests::Native {
+        writeln!(output, "\"native\"")?;
+        return output.flush().map(|()| 0);
+    }
+    let seed = crate::entropy::random_seed()?;
+    let (model, effort, dimensions) = profile.pool()?.draw(seed);
+    serde_json::to_writer(
+        &mut output,
+        &json!({
+            "model": model, "effort": effort, "dimensions": dimensions,
+            "seed": seed.to_string(),
+        }),
+    )?;
+    writeln!(output)?;
+    output.flush().map(|()| 0)
+}
+
+const MARKER: &str = "// Managed by rdd integrate claude\n";
+const PLUGIN_DIRS: &str = "CLAUDE_CODE_PLUGIN_DIRS";
+
+/// The request module's plugin folder, beside the settings file.
+fn plugin(settings: &Path) -> PathBuf {
+    settings.with_file_name("rdd-plugin")
+}
+
+fn module(program: &str, profile: &str) -> String {
+    let config = json!({ "program": program, "profile": profile });
+    let source = include_str!("../../integrations/claude.ts").replacen(
+        "const installation = { program: \"\", profile: \"\" };",
+        &format!("const installation = {config};"),
+        1,
+    );
+    format!("{MARKER}{source}")
+}
+
+/// Whether the folder holds RDD's module, and whether it matches this build.
+fn module_state(folder: &Path, expected: &str) -> io::Result<Option<bool>> {
+    match fs::read_to_string(folder.join("hooks").join("register.ts")) {
+        Ok(text) if text.starts_with(MARKER) => Ok(Some(text == expected)),
+        Ok(_) => Err(invalid(format!(
+            "{} is owned outside RDD",
+            folder.display()
+        ))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if folder.exists() {
+                Err(invalid(format!(
+                    "{} is owned outside RDD",
+                    folder.display()
+                )))
+            } else {
+                Ok(None)
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn write_module(folder: &Path, source: &str) -> io::Result<()> {
+    fs::create_dir_all(folder.join(".claude-plugin"))?;
+    fs::create_dir_all(folder.join("hooks"))?;
+    fs::write(
+        folder.join(".claude-plugin").join("plugin.json"),
+        serde_json::to_vec_pretty(&json!({
+            "name": "rdd",
+            "version": env!("CARGO_PKG_VERSION"),
+            "description": "Roulette-Driven Development: draw a model and effort for each new request",
+        }))?,
+    )?;
+    fs::write(
+        folder.join("hooks").join("hooks.json"),
+        b"{ \"modules\": [\"./register.ts\"] }\n",
+    )?;
+    fs::write(folder.join("hooks").join("register.ts"), source)
+}
+
+/// Add or remove the plugin folder in the settings' plugin folder list,
+/// keeping every other folder. Returns whether it was listed before.
+fn list_plugin(root: &mut Map<String, Value>, folder: &Path, add: bool) -> io::Result<bool> {
+    let env = root
+        .entry("env")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| invalid("the settings env entry is not an object"))?;
+    let current = env.get(PLUGIN_DIRS).and_then(Value::as_str).unwrap_or("");
+    let mut folders = std::env::split_paths(current)
+        .filter(|path| !path.as_os_str().is_empty())
+        .collect::<Vec<_>>();
+    let listed = folders.iter().any(|path| path == folder);
+    folders.retain(|path| path != folder);
+    if add {
+        folders.push(folder.to_owned());
+    }
+    if folders.is_empty() {
+        env.shift_remove(PLUGIN_DIRS);
+    } else {
+        let joined = std::env::join_paths(&folders)
+            .map_err(|_| invalid("a plugin folder path contains the path separator"))?;
+        let joined = joined
+            .into_string()
+            .map_err(|_| invalid("plugin folder paths must be Unicode"))?;
+        env.insert(PLUGIN_DIRS.into(), joined.into());
+    }
+    if env.is_empty() {
+        root.shift_remove("env");
+    }
+    Ok(listed)
 }
