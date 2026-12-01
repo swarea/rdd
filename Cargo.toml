@@ -28,3 +28,6 @@ signal-hook = { version = "0.3.18", default-features = false }
 [target.'cfg(windows)'.dependencies]
 process-wrap = { version = "10.0.1", default-features = false, features = ["std", "job-object"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+[profile.release]
+strip = "symbols"
