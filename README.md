@@ -31,12 +31,16 @@ recording uses a sample catalog. [Recovery wheel recording](docs/wheel.gif)
 rdd run codex --prompt 'Review this change'
 rdd run claude
 rdd run codex,claude --manual --prompt 'Explain the build'
+rdd run codex --resume "$session_id" --prompt 'Review the next change'
 rdd run codex --dry-run --json --seed 42 --prompt 'Review this change'
 ```
 
 Run `rdd agents` to check PATH, then choose an agent or nominate a pool.
 Automatic startup makes one draw and hands off to the native CLI. Use
 `--animate` to see the draw or `--manual` to hold, redraw, and accept it.
+With Codex or Claude Code, `--resume` makes a fresh draw for an explicit
+request in a saved conversation. Claude Code can also draw for newly
+delegated subagents when its optional hook is enabled.
 Set `NO_COLOR=1` for monochrome presentation.
 
 [Agent options](docs/agents.md) · [Manual review, custom wheels, and recovery](docs/interaction.md)

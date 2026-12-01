@@ -1,4 +1,4 @@
-# Native agent startup
+# Native agent execution
 
 Nominate agents explicitly. RDD checks that every nominated executable is
 on PATH and stops if a required catalog is unavailable. Each agent gets
@@ -35,6 +35,94 @@ Use `--headless` for Codex `exec`, Claude Code `--print`, or OpenCode `run`.
 Codex and OpenCode require a task in `--prompt` so RDD can include the selected
 strategy. Interactive Claude Code can start before a task is entered.
 
+## Requests in a saved conversation
+
+```sh
+rdd run codex --resume "$session_id" --prompt 'Review the next change'
+rdd run claude --resume "$session_id" --model sonnet --model haiku --prompt 'Summarize the decision'
+```
+
+Use the native session UUID and wait for the preceding request to finish.
+For Codex, the UUID appears in headless output as `session id` or in the
+`thread.started` JSON event. For Claude Code, look for `session_id` in
+`--output-format json` or the `init` event in verbose stream JSON. RDD
+resolves a draw before calling `codex exec resume` or `claude --print --resume`
+with the original conversation ID and the new prompt. Keep using the
+same working directory and native account configuration.
+
+Each invocation authorizes one automatic draw, or one accepted proposal
+with `--manual`. A seed reproduces the selection with an identical
+catalog. Running the command again submits a new request. For retries
+that should keep the previous draw, reuse the same catalog and seed.
+You can also fix the earlier model and effort while sampling strategy
+again. Use `--dry-run` to preview a proposal without sending the prompt.
+
+The host continues its internal model calls and tools after handoff. An
+already open native session, its queued messages, and in-flight steering
+remain under host control. RDD reports the model and effort it requests.
+Codex lists the resolved request settings in its text preamble. Claude
+Code reports the effective model in stream JSON and can expose resolved
+effort in hook events. Model availability, substitutions, and explicit
+user overrides remain host behavior. Strategy is guidance for the
+current request. Switching models may affect prompt-cache reuse and
+context limits. RDD keeps the saved conversation and lets the host
+handle its context.
+
+## Claude Code delegation
+
+Use `--delegation inherit` with an explicit Claude Code model pool to
+request that children use the selected model. An explicit RDD effort
+also applies through Claude Code's effort environment override. RDD
+sets these options for this invocation. With the default `native`
+setting, Claude Code uses its normal delegation policy and installed hooks.
+
+For independent draws, add a synchronous handler to the Claude Code
+settings scope where you want it enabled. Use the absolute path to your
+RDD executable and merge the handler into existing hooks.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/rdd hook claude-delegate --candidate haiku/low --candidate sonnet/medium --candidate sonnet/high",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The hook samples among the configured aliases, then among the explicit
+efforts for the selected alias. Supply just a model alias to leave that
+model's effort to Claude Code. Choose pairs available to your account
+and provider. Claude Code resolves aliases, enforces availability and
+effort limits, and retains the tool's permission checks and role and
+task input. A host-wide effort override can take precedence. Model
+inheritance takes precedence over the hook when native force is enabled.
+Remove the handler to disable recursive draws.
+
+This applies to new `Agent` tool calls with a recognized role-and-prompt
+shape, including nested calls delivered through that hook. `SendMessage`
+resumes an existing child through Claude Code. Forks, team launches,
+external processes, and unfamiliar tool input are outside this hook.
+Identical deliveries with the same session, parent, tool-use ID, and
+candidate pool yield the same settings. A new tool-use ID is a new
+draw. No RDD prompt, animation, or shared state is involved. Claude
+Code's own depth and concurrency limits continue to apply.
+
+Inheritance uses model forcing available since Claude Code 2.1.257.
+Explicit per-child effort requires 2.1.292 or later. Use Claude Code's
+`/tasks` to inspect a running child's model and effort where available.
+See [Claude Code subagents](https://code.claude.com/docs/en/sub-agents)
+and [Claude Code hooks](https://code.claude.com/docs/en/hooks).
+
 ## Native options
 
 For a fixed agent, pass supported native startup options after `--`. Put
@@ -52,10 +140,10 @@ RDD options, including task and model selection, before that separator.
 - OpenCode accepts `--standalone`, `--agent`, and headless output and
   attachment options.
 
-The launcher starts fresh sessions and rejects native model, effort,
-continuation, and subcommand arguments. Use the agent directly for session
-continuation. For a mixed pool, keep native settings in each agent’s own
-configuration and use the common RDD options on the command line.
+The launcher rejects native model, effort, continuation, and subcommand
+arguments. Use RDD's explicit `--resume` for supported saved conversations.
+For a mixed pool, keep native settings in each agent’s own configuration
+and use the common RDD options on the command line.
 
 [Codex App Server](https://developers.openai.com/codex/app-server) ·
 [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) ·
