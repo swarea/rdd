@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,11 @@ use super::{invalid, valid_id};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_LINE: u64 = 2 * 1024 * 1024;
+
+#[cfg(unix)]
+type DiscoveryChild = std::process::Child;
+#[cfg(windows)]
+type DiscoveryChild = Box<dyn process_wrap::std::ChildWrapper>;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -147,7 +152,7 @@ impl Entry {
 }
 
 struct Server {
-    child: Child,
+    child: DiscoveryChild,
     requests: SyncSender<Value>,
     output: Receiver<io::Result<Value>>,
 }
@@ -160,13 +165,28 @@ impl Server {
             command.process_group(0);
         }
 
-        let mut child = command
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let mut input = child.stdin.take().expect("piped stdin");
-        let output = child.stdout.take().expect("piped stdout");
+            .stderr(Stdio::null());
+        #[cfg(unix)]
+        let (child, input, output) = {
+            let mut child = command.spawn()?;
+            let input = child.stdin.take();
+            let output = child.stdout.take();
+            (child, input, output)
+        };
+        #[cfg(windows)]
+        let (child, input, output) = {
+            use process_wrap::std::{CommandWrap, JobObject};
+
+            let mut child = CommandWrap::from(command).wrap(JobObject).spawn()?;
+            let input = child.stdin().take();
+            let output = child.stdout().take();
+            (child, input, output)
+        };
+        let mut input = input.expect("piped stdin");
+        let output = output.expect("piped stdout");
         let (requests, request_rx) = mpsc::sync_channel(2);
         let (tx, output_rx) = mpsc::sync_channel(8);
         let server = Self {
@@ -300,8 +320,11 @@ impl Drop for Server {
             // This discovery process owns its private group and has not been reaped.
             // Close any inherited stdout pipe held open by its children.
             unsafe { libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL) };
+            let _ = self.child.kill();
+            let _ = self.child.wait();
         }
+        // The wrapper kills the whole job, including any child of a .cmd launcher.
+        #[cfg(windows)]
         let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
