@@ -311,12 +311,7 @@ impl Forwarded {
         let mut forwarded = Self::default();
         let mut args = args.iter();
         while let Some(arg) = args.next() {
-            let text = arg
-                .to_str()
-                .ok_or_else(|| invalid("native option names must be UTF-8"))?;
-            let (name, attached) = text
-                .split_once('=')
-                .map_or((text, None), |(name, value)| (name, Some(value)));
+            let (name, attached) = native_option(arg)?;
             let kind = policy(harness, headless, name)?;
             if matches!(kind, Forward::LaunchFlag | Forward::DiscoveryFlag) {
                 if attached.is_some() {
@@ -330,7 +325,7 @@ impl Forwarded {
             }
 
             let value = match attached {
-                Some(value) => OsStr::new(value),
+                Some(value) => value,
                 None => args
                     .next()
                     .map(OsString::as_os_str)
@@ -392,6 +387,21 @@ impl Forwarded {
 
 fn push(args: &mut Vec<OsString>, name: &str, value: &OsStr) {
     args.extend([OsString::from(name), value.to_os_string()]);
+}
+
+fn native_option(arg: &OsStr) -> io::Result<(&str, Option<&OsStr>)> {
+    let encoded = arg.as_encoded_bytes();
+    let (name, value) = match encoded.iter().position(|&byte| byte == b'=') {
+        Some(at) => {
+            // ASCII '=' is a self-synchronizing boundary in OsStr's encoding.
+            let value = unsafe { OsStr::from_encoded_bytes_unchecked(&encoded[at + 1..]) };
+            (&encoded[..at], Some(value))
+        }
+        None => (encoded, None),
+    };
+    let name =
+        std::str::from_utf8(name).map_err(|_| invalid("native option names must be UTF-8"))?;
+    Ok((name, value))
 }
 
 fn policy(harness: Harness, headless: bool, name: &str) -> io::Result<Forward> {
