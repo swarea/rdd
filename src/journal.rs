@@ -32,6 +32,8 @@ pub enum Event {
     Request,
     Delegation,
     Recovery,
+    /// A timed redraw applied at a boundary inside a running request.
+    Interval,
 }
 
 impl Event {
@@ -41,6 +43,7 @@ impl Event {
             Self::Request => "request",
             Self::Delegation => "delegation",
             Self::Recovery => "recovery",
+            Self::Interval => "interval",
         }
     }
 }

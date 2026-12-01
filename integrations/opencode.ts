@@ -14,6 +14,7 @@ type Decision = {
   fingerprint?: string;
   dimensions?: unknown[];
   dealt?: string[];
+  redraw_after_seconds?: number;
 };
 
 type Commitment = { decision: Decision; time: number };
@@ -35,6 +36,9 @@ type Context = {
   session: {
     get(input: { sessionID: string }): Promise<Session>;
     switchModel(input: { sessionID: string; model: ModelRef }): Promise<unknown>;
+    hook(name: string, callback: (event: any) => unknown): Promise<unknown>;
+  };
+  tool: {
     hook(name: string, callback: (event: any) => unknown): Promise<unknown>;
   };
 };
@@ -73,13 +77,16 @@ export default {
     const dealt = new Map<string, string[]>();
 
     // Report to RDD's local decision record. Observation never blocks a request.
+    // Steps whose tool boundary already redrew, so parallel tools redraw once.
+    const redrawn = new Set<string>();
+
     const record = (sessionID: string, session: Session | undefined, state: string,
-      decision?: Decision, fresh = false) => {
+      decision?: Decision, fresh = false, interval = false) => {
       run(["__record"], {
         v: 1,
         time_ms: 0,
         host: "opencode",
-        event: session?.parentID ? "delegation" : "request",
+        event: interval ? "interval" : session?.parentID ? "delegation" : "request",
         session: sessionID,
         ...(session?.parentID ? { parent: session.parentID } : {}),
         state,
@@ -92,6 +99,51 @@ export default {
         ...(fresh && decision?.seed ? { seed: decision.seed } : {}),
         ...(fresh && decision?.fingerprint ? { fingerprint: decision.fingerprint } : {}),
       }).catch(() => {});
+    };
+
+    // Ask the sampler for this session. Returns a decision, null to hold, or "native".
+    const sample = async (sessionID: string, session: Session, request: object) => {
+      const models = (await ctx.model.list()).data;
+      const entry = (model: ModelInfo): Catalog => ({
+        provider: model.providerID,
+        model: model.id,
+        efforts: (model.variants ?? []).map((variant) => variant.id),
+      });
+      const reference = session.model ?? (await ctx.model.default()).data;
+      const current = models.find((model) =>
+        model.providerID === reference.providerID && model.id === reference.id);
+      if (!current) throw new Error("the current model is outside OpenCode's catalog");
+      const answer = JSON.parse(await run(["__opencode-draw", installation.profile], {
+        current: entry(current),
+        models: models.map(entry),
+        dealt: dealt.get(sessionID) ?? [],
+        ...request,
+      }));
+      if (answer && answer !== "native") {
+        const decision = answer as Decision;
+        const target = models.find((model) =>
+          model.providerID === decision.provider && model.id === decision.model);
+        const variants = (target?.variants ?? []).map((variant) => variant.id);
+        if (!target || (decision.effort === null ? variants.length > 0 : !variants.includes(decision.effort))) {
+          throw new Error("selected settings are outside OpenCode's catalog");
+        }
+      }
+      return answer as Decision | null | "native";
+    };
+
+    // Switch the session's settings and confirm what OpenCode stored.
+    const apply = async (sessionID: string, decision: Decision) => {
+      commitments.delete(sessionID);
+      dealt.set(sessionID, decision.dealt ?? []);
+      await ctx.session.switchModel({
+        sessionID,
+        model: { providerID: decision.provider, id: decision.model,
+          ...(decision.effort ? { variant: decision.effort } : {}) },
+      });
+      const session = await ctx.session.get({ sessionID });
+      if (!same(session.model, decision)) throw new Error("OpenCode reports different settings");
+      commitments.set(sessionID, { decision, time: Date.now() });
+      return session;
     };
 
     await ctx.session.hook("prompt", async (event: any) => {
@@ -107,27 +159,14 @@ export default {
         // A subagent draws once, before its first run. Resumed children keep their settings.
         if (child && (commitments.has(sessionID) || time.busy !== undefined || time.idle !== undefined)) return;
 
-        const models = (await ctx.model.list()).data;
-        const entry = (model: ModelInfo): Catalog => ({
-          provider: model.providerID,
-          model: model.id,
-          efforts: (model.variants ?? []).map((variant) => variant.id),
-        });
-        const reference = session.model ?? (await ctx.model.default()).data;
-        const current = models.find((model) =>
-          model.providerID === reference.providerID && model.id === reference.id);
-        if (!current) throw new Error("the current model is outside OpenCode's catalog");
         const held = commitments.get(sessionID);
-        const answer = JSON.parse(await run(["__opencode-draw", installation.profile], {
-          current: entry(current),
-          models: models.map(entry),
+        const answer = await sample(sessionID, session, {
           elapsed_seconds: held ? (Date.now() - held.time) / 1000 : null,
           retained: held
             ? { provider: held.decision.provider, model: held.decision.model, effort: held.decision.effort }
             : null,
           child,
-          dealt: dealt.get(sessionID) ?? [],
-        }));
+        });
         if (answer === "native") return;
         if (answer === null) {
           if (!held) throw new Error("sampler held a draw that this session does not have");
@@ -135,25 +174,9 @@ export default {
           record(sessionID, session, same(session.model, held.decision) ? "held" : "overridden", held.decision);
           return;
         }
-        const decision = answer as Decision;
-        const target = models.find((model) =>
-          model.providerID === decision.provider && model.id === decision.model);
-        const variants = (target?.variants ?? []).map((variant) => variant.id);
-        if (!target || (decision.effort === null ? variants.length > 0 : !variants.includes(decision.effort))) {
-          throw new Error("selected settings are outside OpenCode's catalog");
-        }
-        commitments.delete(sessionID);
-        dealt.set(sessionID, decision.dealt ?? []);
         pending.add(sessionID);
-        await ctx.session.switchModel({
-          sessionID,
-          model: { providerID: decision.provider, id: decision.model,
-            ...(decision.effort ? { variant: decision.effort } : {}) },
-        });
-        session = await ctx.session.get({ sessionID });
-        if (!same(session.model, decision)) throw new Error("OpenCode reports different settings");
-        commitments.set(sessionID, { decision, time: Date.now() });
-        record(sessionID, session, "configured", decision, true);
+        session = await apply(sessionID, answer as Decision);
+        record(sessionID, session, "configured", answer as Decision, true);
       } catch {
         // Leave the request to OpenCode rather than keep an old draw.
         commitments.delete(sessionID);
@@ -170,6 +193,36 @@ export default {
         type: "text",
         text: `RDD approach for this request. ${commitment.decision.guidance} Apply this guidance within the user's task, requested output format, repository instructions, and existing permissions.`,
       });
+    });
+
+    // An opt-in timed redraw. After a tool finishes, the next model step of
+    // the same run reads the session's settings again, so a draw applied
+    // here takes effect without interrupting any running work. Retries run no
+    // tools and keep their settings.
+    await ctx.tool.hook("execute.after", async (event: any) => {
+      const sessionID: string = event.sessionID;
+      const step = `${sessionID}:${event.messageID}`;
+      const held = commitments.get(sessionID);
+      const after = held?.decision.redraw_after_seconds;
+      if (!held || !after || redrawn.has(step) || (Date.now() - held.time) / 1000 < after) return;
+      redrawn.add(step);
+      let session: Session | undefined;
+      try {
+        session = await ctx.session.get({ sessionID });
+        // A model chosen during the run stays. The timer does not override it.
+        if (!same(session.model, held.decision)) return;
+        const answer = await sample(sessionID, session, {
+          elapsed_seconds: null,
+          retained: null,
+          child: false,
+        });
+        if (!answer || answer === "native") return;
+        session = await apply(sessionID, answer);
+        record(sessionID, session, "configured", answer, true, true);
+      } catch {
+        // Keep the request's earlier draw if the redraw cannot be applied.
+        if (!commitments.has(sessionID)) commitments.set(sessionID, held);
+      }
     });
 
     await ctx.session.hook("experimental.idle", (event: any) => {

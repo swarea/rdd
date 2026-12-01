@@ -67,7 +67,8 @@ opencode
 The OpenCode plugin draws a model, variant, and strategy before each
 independent request in the same session, and can draw separately for new
 subagents. Tool continuations, retries, and queued input keep the current
-draw. [OpenCode setup and profile](docs/opencode.md)
+draw. An opt-in timed redraw lets a long request change its settings at
+the next tool boundary. [OpenCode setup and profile](docs/opencode.md)
 
 ## Watch
 
