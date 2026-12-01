@@ -69,19 +69,14 @@ fn concurrent_deliveries_claim_once_per_session_and_leave_other_sessions_indepen
         .map(|_| hook(&dir.0, "same", "cargo test"))
         .collect::<Vec<_>>();
     let independent = hook(&dir.0, "independent", "cargo test");
-    for child in same.into_iter().chain([independent]) {
-        let output = child.wait_with_output().unwrap();
-        assert!(
-            output.status.success() && output.stderr.is_empty(),
-            "{output:?}"
-        );
-        if !output.stdout.is_empty() {
-            let body: Value = serde_json::from_slice(&output.stdout).unwrap();
-            let context = &body["hookSpecificOutput"]["additionalContext"];
-            assert!(context.as_str().unwrap().starts_with("RDD recovery / "));
-            assert_eq!(body.as_object().unwrap().len(), 1);
-        }
-    }
+    // Both session identities select a guidance sector in the fixed catalog.
+    let shared_count = same
+        .into_iter()
+        .map(emitted_context)
+        .filter(|&emitted| emitted)
+        .count();
+    assert_eq!(shared_count, 1);
+    assert!(emitted_context(independent));
     let files = dir
         .0
         .read_dir()
@@ -98,6 +93,22 @@ fn concurrent_deliveries_claim_once_per_session_and_leave_other_sessions_indepen
         .wait_with_output()
         .unwrap();
     assert!(duplicate.status.success() && duplicate.stdout.is_empty());
+}
+
+fn emitted_context(child: Child) -> bool {
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    if output.stdout.is_empty() {
+        return false;
+    }
+    let body: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let context = &body["hookSpecificOutput"]["additionalContext"];
+    assert!(context.as_str().unwrap().starts_with("RDD recovery / "));
+    assert_eq!(body.as_object().unwrap().len(), 1);
+    true
 }
 
 #[test]
