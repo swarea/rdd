@@ -59,6 +59,20 @@ impl Dice {
         ways
     }
 
+    /// The exact probability that the dice total `sum`, as a reduced
+    /// fraction: ways to roll it over all equally likely rolls.
+    pub fn fraction(self, sum: u32) -> (u128, u128) {
+        let ways = self.ways();
+        let total = ways.iter().sum::<u128>();
+        let count = sum
+            .checked_sub(u32::from(self.count))
+            .and_then(|index| ways.get(index as usize))
+            .copied()
+            .unwrap_or(0);
+        let divisor = gcd(count, total).max(1);
+        (count / divisor, total / divisor)
+    }
+
     /// The exact probability that the dice total `sum`.
     pub fn probability(self, sum: u32) -> f64 {
         let low = u32::from(self.count);
@@ -71,6 +85,13 @@ impl Dice {
         };
         count as f64 / ways.iter().sum::<u128>() as f64
     }
+}
+
+fn gcd(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
 }
 
 fn usage(text: &str) -> io::Error {
@@ -106,6 +127,9 @@ mod tests {
         assert!((two.probability(7) - 6.0 / 36.0).abs() < 1e-12);
         assert!((two.probability(2) - 1.0 / 36.0).abs() < 1e-12);
         assert_eq!(two.probability(13), 0.0);
+        assert_eq!(two.fraction(9), (1, 9));
+        assert_eq!(two.fraction(13), (0, 1));
+        assert_eq!(Dice::parse("3d6").unwrap().fraction(11), (1, 8));
         let total: f64 = (3..=18)
             .map(|sum| Dice::parse("3d6").unwrap().probability(sum))
             .sum();

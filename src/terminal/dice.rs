@@ -10,8 +10,9 @@ pub struct Roll {
     pub values: Vec<u16>,
     /// Activation: the roll succeeds at or below this value.
     pub threshold: Option<u32>,
-    /// The exact probability of the total, for several dice.
-    pub probability: Option<f64>,
+    /// The exact probability of the total as a reduced fraction, for
+    /// several dice.
+    pub probability: Option<(u128, u128)>,
     /// The instrument this roll enables, shown once the dice settle.
     pub next: Option<&'static str>,
 }
@@ -82,9 +83,11 @@ impl View {
             }
             Some(threshold) => format!("{dice} · activates at {threshold} or less"),
             None if settled && self.roll.values.len() > 1 => match self.roll.probability {
-                Some(chance) => {
-                    format!("Sum {} · {:.2}% for this total", self.sum(), chance * 100.0)
-                }
+                Some((ways, total)) => format!(
+                    "Sum {} · {ways}/{total} of rolls ({:.2}%)",
+                    self.sum(),
+                    ways as f64 / total as f64 * 100.0
+                ),
                 None => format!("Sum {}", self.sum()),
             },
             None => dice,
@@ -196,7 +199,7 @@ mod tests {
                 faces: 6,
                 values: vec![3, 6],
                 threshold: None,
-                probability: Some(4.0 / 36.0),
+                probability: Some((1, 9)),
                 next: None,
             },
             0.0,
@@ -237,6 +240,6 @@ mod tests {
             .frame((80, 20), Some(30.0), palette, false)
             .lines
             .join("\n");
-        assert!(settled.contains("Sum 9 · 11.11% for this total"));
+        assert!(settled.contains("Sum 9 · 1/9 of rolls (11.11%)"));
     }
 }

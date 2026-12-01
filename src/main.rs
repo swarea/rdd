@@ -767,6 +767,7 @@ fn roll(options: Options, dice: dice::Dice) -> io::Result<i32> {
     let values = dice.roll(seed);
     let sum = values.iter().map(|&value| u32::from(value)).sum::<u32>();
     let probability = dice.probability(sum);
+    let (ways, total) = dice.fraction(sum);
     let mut output = io::stdout().lock();
     let animated = !options.no_animation;
     if presentation(&options, animated, output.is_terminal())? {
@@ -777,7 +778,7 @@ fn roll(options: Options, dice: dice::Dice) -> io::Result<i32> {
                 faces: dice.faces,
                 values: values.clone(),
                 threshold: None,
-                probability: (values.len() > 1).then_some(probability),
+                probability: (values.len() > 1).then_some((ways, total)),
                 next: None,
             }),
             ..Default::default()
@@ -798,7 +799,8 @@ fn roll(options: Options, dice: dice::Dice) -> io::Result<i32> {
             &mut output,
             &json!({
                 "instrument": "dice", "dice": dice.to_string(), "values": values, "sum": sum,
-                "probability": probability, "seed": seed.to_string(), "applied": false,
+                "probability": probability, "fraction": format!("{ways}/{total}"),
+                "seed": seed.to_string(), "applied": false,
             }),
         )
         .map_err(io::Error::from)
@@ -812,7 +814,7 @@ fn roll(options: Options, dice: dice::Dice) -> io::Result<i32> {
         if values.len() > 1 {
             writeln!(
                 output,
-                "RDD / Dice {dice}\n{faces}\nSum {sum} ({:.2}% for this total)",
+                "RDD / Dice {dice}\n{faces}\nSum {sum}: {ways}/{total} ({:.2}%)",
                 probability * 100.0
             )
         } else {
