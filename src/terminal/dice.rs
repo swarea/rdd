@@ -18,6 +18,10 @@ pub struct Roll {
 }
 
 const TUMBLE: f64 = 0.9;
+/// Face changes over a die's tumble.
+const TURNS: f64 = 14.0;
+/// How long a die that just landed keeps a heavy outline.
+const LANDING: f64 = 0.25;
 const STAGGER: f64 = 0.28;
 
 pub struct View {
@@ -65,9 +69,20 @@ impl View {
         if time >= self.settles(index) {
             return self.roll.values[index].to_string();
         }
-        let tick = (time * 16.0) as u64 + index as u64 * 7;
-        let mixed = tick.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 33;
-        (mixed % u64::from(self.roll.faces) + 1).to_string()
+        // The tumble slows as the die nears its settle time: the phase grows
+        // like 1 - (1 - p)^2, so faces change quickly at first, then rarely.
+        let progress = ((time - self.delay) / (self.settles(index) - self.delay)).clamp(0.0, 1.0);
+        let phase = (TURNS * (1.0 - (1.0 - progress).powi(2))) as u64;
+        let mixed = (phase + index as u64 * 7919).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 33;
+        let face = (mixed % u64::from(self.roll.faces)) as u16 + 1;
+        // The last face before landing differs from the result, so the
+        // landing itself is visible.
+        let value = self.roll.values[index];
+        if face == value && self.roll.faces > 1 {
+            (value % self.roll.faces + 1).to_string()
+        } else {
+            face.to_string()
+        }
     }
 
     fn outcome(&self, settled: bool) -> String {
@@ -147,16 +162,32 @@ impl View {
         for index in 0..count {
             let face = center(&self.face(index, time), self.width);
             let done = elapsed.is_some() && time >= self.settles(index);
-            top.push(format!("┌{}┐", "─".repeat(self.width)));
+            let landing = done && time < self.settles(index) + LANDING;
+            let (corners, edge, side) = if landing {
+                (["┏", "┓", "┗", "┛"], "━", "┃")
+            } else {
+                (["┌", "┐", "└", "┘"], "─", "│")
+            };
+            top.push(format!(
+                "{}{}{}",
+                corners[0],
+                edge.repeat(self.width),
+                corners[1]
+            ));
             middle.push(format!(
-                "│{}│",
+                "{side}{}{side}",
                 if done {
                     palette.bold(&face)
                 } else {
                     palette.dim(&face)
                 }
             ));
-            bottom.push(format!("└{}┘", "─".repeat(self.width)));
+            bottom.push(format!(
+                "{}{}{}",
+                corners[2],
+                edge.repeat(self.width),
+                corners[3]
+            ));
         }
         lines.push(top.join(" "));
         lines.push(middle.join(" "));
@@ -181,7 +212,7 @@ mod tests {
 
     #[test]
     fn dice_frames_fit_and_settle_on_the_recorded_values() {
-        let palette = Palette { color: false };
+        let palette = Palette::plain();
         let percentile = View::new(
             Roll {
                 title: "RECOVERY",

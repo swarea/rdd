@@ -44,7 +44,9 @@ impl Scene {
         let delay = reels
             .iter()
             .map(|reel| reel.motion.stop())
-            .chain(dice.as_ref().map(dice::View::stop))
+            // The next instrument starts when the settled dice give way to it,
+            // so it never turns unseen.
+            .chain(dice.as_ref().map(|dice| dice.stop() + DICE_HOLD))
             .fold(0.0, f64::max);
         let dial = exhibit.dial.map(|dial| View::new(dial, delay));
         let card = exhibit.card.map(|card| card::View::new(card, delay));
@@ -216,4 +218,47 @@ fn format_choice(key: Option<u8>, title: &str, label: &str, held: bool) -> Strin
     let number = key.map_or(String::from(" "), |key| (key + 1).to_string());
     let mark = if held { '*' } else { ' ' };
     format!("{number} {title:8} {mark} {}", clean_label(label))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::view::Palette;
+
+    #[test]
+    fn a_following_wheel_starts_turning_when_it_first_appears() {
+        let scene = Scene::new(Exhibit {
+            dice: Some(Roll {
+                title: "RECOVERY",
+                faces: 100,
+                values: vec![12],
+                threshold: Some(40),
+                probability: None,
+                next: None,
+            }),
+            dial: Some(Dial {
+                title: "RECOVERY",
+                key: None,
+                held: false,
+                labels: vec!["A".into(), "B".into(), "C".into()],
+                weights: vec![1, 1, 1],
+                selected: 2,
+            }),
+            ..Exhibit::default()
+        });
+        let dice = scene.dice.as_ref().unwrap();
+        let dial = scene.dial.as_ref().unwrap();
+        let handoff = dice.stop() + DICE_HOLD;
+        assert_eq!(dial.delay(), handoff);
+        let palette = Palette::plain();
+        let frame = |time: f64| {
+            scene
+                .frame((80, 24), Some(time), "", Layout::Auto, palette)
+                .lines
+                .join("\n")
+        };
+        assert!(frame(handoff - 0.01).contains("DICE"));
+        assert!(frame(handoff + 0.01).contains("WHEEL"));
+        assert_eq!(scene.stop(), dial.stop());
+    }
 }
