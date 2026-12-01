@@ -75,13 +75,10 @@ pub fn models(mut command: Command, interrupts: &Interrupts) -> io::Result<Vec<M
         })?;
         for entry in page.data.into_iter().filter(|entry| !entry.hidden) {
             let model = entry.into_model()?;
+            // Presets can share a model slug. `--model` takes the slug, so the
+            // first preset for a slug stands for it.
             let id = model.choice.as_ref().unwrap().id.clone();
-            if entries.insert(id, model).is_some() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Codex advertised a duplicate model ID",
-                ));
-            }
+            entries.entry(id).or_insert(model);
         }
         cursor = page.next_cursor;
         if let Some(cursor) = &cursor {
@@ -125,13 +122,16 @@ impl Entry {
                 "Codex advertised an invalid model or effort identifier",
             ));
         }
-        let mut efforts: Vec<_> = self
-            .supported_reasoning_efforts
-            .into_iter()
-            .map(|option| Choice::named(&option.reasoning_effort))
-            .collect();
-        efforts.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-        efforts.dedup_by(|a, b| a.id == b.id);
+        // Keep Codex's own order, which runs from the least to the most effort.
+        let mut efforts = Vec::<Choice>::new();
+        for option in self.supported_reasoning_efforts {
+            if efforts
+                .iter()
+                .all(|effort| effort.id != option.reasoning_effort)
+            {
+                efforts.push(Choice::named(&option.reasoning_effort));
+            }
+        }
         let label = if self.display_name.trim().is_empty() {
             self.model.clone()
         } else {
