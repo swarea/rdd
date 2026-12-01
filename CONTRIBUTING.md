@@ -1,0 +1,78 @@
+# Contributing
+
+RDD is a small Rust application with two TypeScript host extensions. This
+page covers what you need to change it and show that the change works.
+
+## Develop
+
+Rust 1.88 is the minimum supported version, and the checks run on it.
+
+| Check | Command | CI |
+| --- | --- | --- |
+| Formatting | `cargo +1.88.0 fmt --check` | Linux |
+| Lints | `cargo +1.88.0 clippy --locked --all-targets -- -D warnings` | Linux |
+| Tests | `cargo +1.88.0 test --locked` | Linux, macOS, Windows |
+| Release build | `cargo +1.88.0 build --locked --release` | Linux, macOS, Windows |
+
+CI runs these commands for every pull request that changes more than
+Markdown or `docs/`. A separate check, which runs for every pull request,
+rejects AI co-author trailers and tool footers in commits and in the pull
+request description.
+
+The extensions in `integrations/` are embedded into the binary at build
+time. After changing one, rebuild and re-run `rdd integrate <agent>
+enable` against a test directory. Type-check them with `tsc --strict`.
+The Pi extension needs `@earendil-works/pi-coding-agent` and
+`@earendil-works/pi-ai` installed beside it. The OpenCode plugin declares the small part of OpenCode's API it
+uses, so it type-checks on its own.
+
+## Verify against real agents
+
+Never test an integration against your everyday configuration. Install it
+into a scratch directory (`--agent-dir`, `--config-dir`, or `--settings`),
+start the agent with the same directory (`PI_CODING_AGENT_DIR`,
+`OPENCODE_CONFIG_DIR` or `XDG_CONFIG_HOME`, or `claude --settings`), and
+set `RDD_STATE_DIR` to a scratch directory too. A local OpenAI-compatible
+fixture provider lets Pi and OpenCode run end to end without an account,
+and shows exactly which model, effort, and guidance reached the provider.
+
+When you describe a result, say how far it reached: settings requested
+from the agent, settings the agent reported as configured, or settings
+observed in a provider request. Say whether a real provider or a fixture
+was used, and name the agent version.
+
+## Upstream changes
+
+Coding agents change their models, settings, and extension interfaces on
+their own schedule. A new upstream release is not by itself a reason to
+change RDD. When a change matters:
+
+1. Check whether it affects an integration RDD has, using the agent's
+   documentation or source for the version in question.
+2. Prefer what the agent reports at runtime (its model list, efforts,
+   thinking levels, or variants) over a list kept in RDD.
+3. Where something cannot be discovered, keep it next to the adapter that
+   needs it, with the source and version it came from.
+4. Exercise the affected path against a scratch configuration, update
+   [compatibility](docs/agents.md#compatibility), and note the version.
+
+## Commits and pull requests
+
+Commit subjects follow the
+[organization's commit format](https://github.com/swarea/.github/blob/main/docs/commit-format.md):
+`type: lowercase imperative subject`, for example `fix: reconcile held
+pi draws with native settings`. Keep bodies short and put verification
+in the pull request.
+
+A pull request explains what changed and why, how it was verified, and
+what was not verified. Leave out headings that do not apply.
+
+The repository allows rebase merges only and deletes merged branches.
+Wiki, discussions, and projects are off. [AGENTS.md](AGENTS.md) holds the
+project's standing rules for people and coding agents alike.
+
+## Releases
+
+There are no releases yet. The Package workflow builds release archives
+as workflow artifacts and publishes nothing. See
+[distribution](docs/distribution.md).

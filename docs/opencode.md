@@ -1,7 +1,7 @@
 # OpenCode request sampling
 
 With OpenCode 2 installed and configured, enable the RDD plugin and open
-OpenCode. The integration was exercised on OpenCode 2.4.1.
+OpenCode. [Compatibility](agents.md#compatibility) lists the versions exercised.
 
 ```sh
 rdd integrate opencode enable
@@ -11,7 +11,7 @@ opencode
 RDD draws before each independent request submitted to an idle session.
 The plugin switches the session's model and variant through OpenCode's own
 session API, confirms the stored settings, and adds strategy guidance to
-every model request of that run. Tool continuations, retries, and input
+every model call in that run. Tool continuations, retries, and input
 queued or steered into a running session keep the current draw. Title and
 compaction requests stay with OpenCode. The TUI shows the drawn model and
 variant in its prompt footer.

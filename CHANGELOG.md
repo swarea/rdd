@@ -1,0 +1,113 @@
+# Changelog
+
+RDD's versions so far are internal development milestones of a private
+repository. None has been tagged or published as a release. Each entry
+links the pull requests that introduced it.
+
+## Unreleased
+
+### Added
+
+- `rdd watch` gives each session its own lane, so draws from concurrent
+  sessions animate side by side ([#20]).
+- Pi and OpenCode profiles can define their own strategy cards and deal them
+  from a per-session deck without replacement. The observer presents a dealt
+  card with the remaining stack ([#20]).
+- OpenCode can redraw a long request after a set time at the next tool
+  boundary, without interrupting running work (`redraw_after_seconds`) ([#20]).
+- `rdd agents` shows each agent's supported boundaries and whether its
+  integration is installed, current, or from another RDD build.
+- A getting-started guide, an architecture overview, research notes on
+  the sampling semantics and findings, contributing and security notes,
+  and a recording of a real Pi session with `rdd watch`.
+
+### Fixed
+
+- Pi thinking levels that RDD did not list were dropped from the draw.
+  RDD now keeps each agent's reported levels and variants, and the
+  Claude Code subagent profile accepts the Agent tool's `fable` alias.
+- A failed timed redraw in OpenCode could keep showing the earlier draw
+  after the session's settings had changed. It is now recorded as
+  unmanaged. A strategy card counts as dealt only once its draw applies.
+- Release archives also carry the license texts of the Rust standard
+  library and, on Linux, musl libc.
+
+## 0.6.0 — 2026-12-01
+
+### Added
+
+- A bounded local decision journal and `rdd watch`, which replays committed
+  draws from Pi, Claude Code hooks, and `rdd run` on the reels or the wheel
+  while the agents continue ([#14]).
+- Continuous request sampling inside OpenCode 2 sessions through a plugin,
+  with optional draws for new subagent sessions (`rdd integrate opencode`)
+  ([#16]).
+- `rdd integrate claude`, which installs profile-driven subagent and recovery
+  hooks into Claude Code settings and removes only those ([#18]).
+- A packaging workflow that builds archives for Linux (static musl), macOS,
+  and Windows with third-party license texts and checksums. It publishes
+  nothing ([#19]).
+
+### Fixed
+
+- A Pi draw held within its minimum interval is reconciled with Pi's actual
+  settings. Native selections are kept as overrides, and unauthorized or
+  failed settings run unmanaged instead of showing a stale draw ([#12]).
+- The observer exits when its terminal hangs up instead of spinning ([#18]).
+
+## 0.5.0 — 2026-12-01
+
+### Added
+
+- Continuous request sampling inside native Pi sessions through an
+  extension, with a user profile, a minimum interval, a footer, and
+  session-local on and off controls (`rdd integrate pi`) ([#10]).
+
+## 0.4.0 — 2026-12-01
+
+### Added
+
+- Request sampling for an explicit request in a saved Codex or Claude Code
+  conversation (`rdd run --resume`) ([#8]).
+- Claude Code delegation: inheritance of the drawn settings, and an opt-in
+  hook that draws a model and effort for each new subagent ([#8]).
+
+## 0.3.0 — 2026-12-01
+
+### Added
+
+- Manual review with accept, bounded redraws, dependency-aware holds,
+  replay, and bypass ([#6]).
+- A weighted recovery wheel with custom sectors, stacked and focused reel
+  layouts, and a strategy wheel ([#6]).
+- An opt-in Claude Code hook that draws recovery guidance after a failed
+  build or test ([#6]).
+
+## 0.2.0 — 2026-12-01
+
+### Added
+
+- Native startup through Codex, Claude Code, and OpenCode from an explicit
+  agent pool, with hierarchical agent, model, effort, and strategy draws
+  ([#4]).
+- Codex model and effort discovery through its local app server, catalog
+  fingerprints, and dry-run JSON ([#4]).
+
+## 0.1.0 — 2026-12-01
+
+### Added
+
+- The standalone three-reel instrument with mechanical motion, seeded draws,
+  manual and automatic interaction, and JSON output ([#2]).
+
+[#2]: https://github.com/swarea/rdd/pull/2
+[#4]: https://github.com/swarea/rdd/pull/4
+[#6]: https://github.com/swarea/rdd/pull/6
+[#8]: https://github.com/swarea/rdd/pull/8
+[#10]: https://github.com/swarea/rdd/pull/10
+[#12]: https://github.com/swarea/rdd/pull/12
+[#14]: https://github.com/swarea/rdd/pull/14
+[#16]: https://github.com/swarea/rdd/pull/16
+[#18]: https://github.com/swarea/rdd/pull/18
+[#19]: https://github.com/swarea/rdd/pull/19
+[#20]: https://github.com/swarea/rdd/pull/20

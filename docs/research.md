@@ -1,0 +1,196 @@
+# Research notes
+
+Roulette-Driven Development explores stochastic decision-making in
+agent-assisted software development. Rather than trying to find the best
+configuration for each task, it treats the choice of agent, model,
+reasoning setting, and approach as something to draw, commit to, and
+observe. This page records what the implementation actually does, what
+has been learned while building it, and what remains open. It describes
+a working tool, not a validated method: RDD has not been evaluated for
+its effect on development outcomes.
+
+## Why randomness
+
+Model routers choose a configuration to optimize something: quality,
+cost, latency, or a learned preference. RouteLLM learns to route between
+a stronger and a weaker model from preference data
+([Ong et al., 2024](https://arxiv.org/abs/2406.18665)), and RouterBench
+is a benchmark for evaluating such routers
+([Hu et al., 2024](https://arxiv.org/abs/2403.12031)). RDD
+deliberately does not optimize. It draws from candidates the user
+authorizes, so the configuration is a varied input rather than a tuned
+output. Several of the questions below are about doing that correctly:
+staying inside real capabilities, keeping a decision meaningful while an
+agent works, and showing the decision without letting the display take
+part in it.
+
+Earlier projects put chance next to coding agents in other ways.
+[SlopSlot](https://github.com/gajus/slopslot) spins alongside prompts,
+[ttyslot](https://github.com/trashdeveloper/ttyslot) presents a game
+cabinet, [agent-dice](https://github.com/pro-vi/agent-dice) rolls on
+configured hooks, [Pi model roulette](https://github.com/terkelg/pi-model-roulette)
+changes the model before a provider snapshot, and mini-SWE-agent's
+[roulette model](https://github.com/SWE-agent/mini-swe-agent/blob/main/src/minisweagent/models/extra/roulette.py)
+samples inside its query path. RDD's implementation and media are its
+own.
+
+## Sampling semantics
+
+### Configurations
+
+For a startup draw over agents A, models M_a of agent a, and the efforts
+E_{a,m} that model supports, the default policy is hierarchical:
+
+```
+P(a, m, e) = 1/|A| · 1/|M_a| · 1/|E_{a,m}|
+```
+
+The strategy s is drawn independently, P(s) = 1/|S|. Inside Pi and
+OpenCode, A has one element, and the effort is the host's thinking level
+or variant.
+
+This is **not** uniform over complete configurations. With Codex
+offering 4 models with 3 efforts each and Claude Code inheriting its
+settings, each Codex configuration has probability 1/2 · 1/4 · 1/3 =
+1/24 and the single Claude Code configuration 1/2, rather than 1/13
+each. The hierarchy is intentional: an agent with a larger catalog is
+not more likely to be drawn. Effort candidates come from the selected
+model, so an incompatible pair is never drawn rather than drawn and
+discarded.
+
+### Redraws
+
+A manual redraw keeps the held dimensions and the dimensions they depend
+on, samples the rest from the same hierarchy, and rejects a result equal
+to the current proposal. With P_h the hierarchy restricted by the holds
+and x₀ the current proposal:
+
+```
+P(x) = P_h(x) / (1 − P_h(x₀))   for x ≠ x₀
+```
+
+Only the immediately preceding proposal is excluded, so a sequence of
+redraws can return to an earlier one, and the attempts are not
+independent draws from P_h. A redraw with no alternative does not consume
+an attempt.
+
+### Strategy decks
+
+Without a deck, strategies are independent across requests. With
+`strategy_deck`, a session deals n cards without replacement and
+reshuffles when all have been dealt. Within one pass, the sequence of
+cards is a uniformly random permutation, so for k distinct cards
+
+```
+P(s₁, …, s_k) = (n − k)! / n!
+```
+
+and no card repeats. Taken from the start of a session without
+conditioning on earlier cards, each draw is still uniform, P(s_t) = 1/n.
+The first card after a reshuffle equals the last card before it with
+probability 1/n. A held draw deals no card, so the deck advances only
+with fresh draws.
+
+### Weighted wheel and recovery
+
+The wheel draws sector i with probability w_i / Σw. The recovery hook
+first decides whether to act at all, with the configured
+`recovery_chance` c, then claims the event against the session's
+cooldown (60 s) and limit (3 per session), then draws the wheel. With the
+built-in weights (Isolate 4, Trace 3, Reconsider 2, Continue 1), an
+eligible, claimable failure receives guidance with probability c · 9/10.
+A Continue outcome still uses one of the session's claims.
+
+## Commitment and boundaries
+
+A decision remains binding until the next boundary at which RDD is
+authorized to draw. What counts as a boundary depends on the host, and
+finding it reliably has been most of the integration work:
+
+| Concept | Meaning in RDD |
+| --- | --- |
+| Session | A native agent conversation, kept by the host |
+| Request | Input a person submits while the agent is idle |
+| Model call | One provider request inside a request; tool continuations and retries are model calls of the same request |
+| Proposal | A draw shown for review; it has no effect until accepted |
+| Commitment | The accepted draw, held until the next boundary |
+| Requested | Settings passed to the host's launch options or tool input |
+| Configured | Settings the host reports as set after RDD changed them |
+| Observed | Settings recorded on a response (Pi) or seen in a provider request (fixture experiments) |
+| Minimum interval | A lower bound on the time between draws at request boundaries |
+| Timed redraw | Eligibility after elapsed time, applied at the next tool boundary inside a request |
+
+Elapsed time only makes a redraw eligible. The redraw is drawn and
+applied together at the next tool completion, so no queue of pending
+draws can form, and nothing running is interrupted.
+
+## Reproducibility
+
+A startup draw is reproducible from its seed, the fingerprint of the
+candidate catalog and strategies (which also names the sampling
+version), and the recorded holds of any redraws. When an agent's catalog
+changes, the fingerprint changes and RDD refuses to replay rather than
+reinterpret the seed. Hooks derive their seeds from host event
+identities, so a duplicate delivery yields the same decision.
+Extensions draw a fresh seed per request, and a deck draw also depends on
+the cards already dealt, which the journal does not record.
+
+The observer reproduces presentation, not selection: it rebuilds the
+instrument from the recorded candidates and index. Neither it nor a
+replay starts an execution, and replaying an old decision does not
+authorize running a configuration that is no longer available.
+
+## Findings
+
+These came from experiments with native agents. Each pull request holds
+the full procedure and evidence.
+
+- **Documentation and installed versions can disagree.** OpenCode 2.4.1
+  loads only its V2 plugin interface, while the public plugin
+  documentation and a bundled package still described the V1 hooks. The
+  integration was built from the tagged source and runtime probes
+  ([#16](https://github.com/swarea/rdd/pull/16)).
+- **A model switch lands at the next step.** OpenCode's runner reloads
+  the session's model for every step and retry, so a switch after a tool
+  completes takes effect on the next model call. Against a fixture
+  provider, the call after the tool carried the new settings, and a retry
+  without a tool kept the old ones
+  ([#20](https://github.com/swarea/rdd/pull/20)).
+- **A held draw can go stale.** In RDD 0.5.0, the Pi integration held a
+  draw within its interval without checking Pi's settings. A runtime reproduction showed requests running
+  on a model the profile no longer authorized while RDD still reported
+  its earlier draw. Pi's selection events do not say who made a change,
+  so every native selection after a draw is now treated as an override
+  ([#12](https://github.com/swarea/rdd/pull/12)).
+- **Not every hook can change a request.** Claude Code's prompt
+  submission hook can add context but cannot set the model or effort for
+  that request, and a controlled Codex tool-completion hook experiment
+  did not deliver the event RDD needed. Both agents therefore sample in
+  a session only through an explicit saved-session request
+  ([#8](https://github.com/swarea/rdd/pull/8), [#10](https://github.com/swarea/rdd/pull/10)).
+- **The display must stay off the execution path.** Decisions are
+  committed and recorded first; the observer replays them and collapses
+  a session's backlog to its newest draw
+  ([#14](https://github.com/swarea/rdd/pull/14), [#20](https://github.com/swarea/rdd/pull/20)).
+
+These establish protocol and lifecycle behavior. None measures whether
+stochastic configuration helps or hurts development work.
+
+## Open questions
+
+- **Outcomes.** How do fixed, request-sampled, and session-sampled
+  configurations differ in task completion and variability on the same
+  tasks? Answering this needs controlled tasks, repeated runs, and care
+  with confounders such as changing agents, providers, and repository
+  state.
+- **Delegation identity.** Which host events mark a genuinely new
+  delegated execution, as opposed to a continuation, a retry, or a
+  resumed child, for hosts beyond Claude Code and OpenCode?
+- **In-request boundaries.** Which hosts expose a safe boundary inside a
+  request, as OpenCode's step reload does, and what should a timed
+  policy do on hosts that only offer request boundaries?
+- **Composition.** When several instruments contribute to one decision,
+  how should their joint distribution and acceptance work, and how
+  should conflicting settings be prevented?
+- **Interaction.** How do automatic acceptance, bounded redraws, holds,
+  and overrides change how people engage with a stochastic decision?

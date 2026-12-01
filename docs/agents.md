@@ -2,7 +2,7 @@
 
 Nominate agents explicitly. RDD checks that every nominated executable is
 on PATH and stops if a required catalog is unavailable. Each agent gets
-equal odds regardless of catalog size. When delegating, RDD keeps the
+equal odds regardless of catalog size. When launching the agent, RDD keeps the
 current directory and environment. Unix replaces RDD with the agent in
 the same process. Windows starts the agent with inherited streams and
 returns its exit status.
@@ -32,7 +32,7 @@ list. Codex requires those IDs to appear in its catalog. An explicit Codex
 effort filters the catalog to models that advertise it. Claude Code and
 OpenCode accept user-supplied candidates and validate availability at
 execution. A configured candidate or an advertised model still depends on
-host access. RDD reports the configuration it requests before delegation.
+host access. RDD reports the configuration it requests before handoff.
 
 Use `--headless` for Codex `exec`, Claude Code `--print`, or OpenCode `run`.
 Codex and OpenCode require a task in `--prompt` so RDD can include the selected
@@ -106,7 +106,8 @@ native.
 }
 ```
 
-`models` uses the aliases `haiku`, `sonnet`, and `opus`. A model without
+`models` uses the aliases the Agent tool accepts (see
+[compatibility](#compatibility)). A model without
 `efforts` keeps the native effort. `recovery_chance` enables the
 [recovery hook](interaction.md#claude-code-recovery-hook) for that share of
 eligible failures and defaults to 0.
@@ -154,11 +155,34 @@ candidate pool yield the same settings. A new tool-use ID is a new
 draw. No RDD prompt, animation, or shared state is involved. Claude
 Code's own depth and concurrency limits continue to apply.
 
-Inheritance uses model forcing available since Claude Code 2.1.257.
-Explicit per-child effort requires 2.1.292 or later. Use Claude Code's
+Version requirements are listed under [compatibility](#compatibility).
+Use Claude Code's
 `/tasks` to inspect a running child's model and effort where available.
 See [Claude Code subagents](https://code.claude.com/docs/en/sub-agents)
 and [Claude Code hooks](https://code.claude.com/docs/en/hooks).
+
+## Compatibility
+
+Each agent names its reasoning setting differently and decides which
+values a model accepts. RDD keeps each agent's own identifiers and draws
+only among values the agent reports or accepts. Levels with the same name
+are not equivalent across agents or models: `high` on one model does not
+mean the same reasoning budget, cost, or latency as `high` on another.
+
+| Agent | Setting | Where RDD gets the values | Documented requirement | Exercised |
+| --- | --- | --- | --- | --- |
+| Codex | Reasoning effort, per model | Discovered from the local app server (`model/list`) | — | 0.172.0 with a real provider: startup and saved-session requests |
+| Claude Code | Effort; models by alias or ID | Startup passes any model ID to `--model`. The subagent hook accepts the Agent tool's aliases (`haiku`, `sonnet`, `opus`, `fable`) and efforts (`low` to `max`), maintained in `src/hook/delegation.rs` | Model forcing from 2.1.257; per-subagent effort from 2.1.292 | 2.1.330 with a real provider: startup, saved-session requests, recovery, and delegation. 2.1.333: the installed subagent hook |
+| OpenCode | Variant, provider-specific; it can carry more than reasoning effort | Discovered per model from the plugin's model list. Startup leaves the variant to OpenCode | The OpenCode 2 plugin API | 2.4.1 against a local fixture provider: headless and TUI |
+| Pi | Thinking level, per model | Discovered per model from Pi's supported levels | — | 1.7.0 against a local fixture provider: TUI and RPC |
+
+Other versions have not been exercised. RDD does not refuse them. If an
+interface changed, the request runs unmanaged (Pi, OpenCode) or the
+profile is refused, never as a silently different draw. Pi and OpenCode
+profiles are checked against the models and levels the agent currently
+reports. Claude Code profiles are checked only against the aliases and
+efforts listed in `src/hook/delegation.rs`; Claude Code itself resolves
+the rest. RDD never substitutes a similar value.
 
 ## Native options
 
