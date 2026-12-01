@@ -257,6 +257,8 @@ impl Screen {
             _mode: platform::Mode::enter()?,
         };
         screen.output.write_all(b"\x1b[?1049h\x1b[?25l")?;
+        #[cfg(unix)]
+        screen.output.write_all(b"\x1b[?2004h")?;
         screen.output.flush()?;
         Ok(screen)
     }
@@ -307,6 +309,8 @@ impl Screen {
 
 impl Drop for Screen {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        let _ = self.output.write_all(b"\x1b[?2004l");
         let _ = self.output.write_all(b"\x1b[?2026l\x1b[?1049l\x1b[?25h");
         let _ = self.output.flush();
     }
