@@ -28,7 +28,9 @@ impl Drop for Scratch {
 }
 
 fn rdd() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_rdd"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rdd"));
+    command.env("RDD_JOURNAL", "off");
+    command
 }
 
 fn hook(directory: &Path, session: &str, command: &str) -> Child {

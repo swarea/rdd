@@ -9,6 +9,7 @@ use rand_chacha::ChaCha8Rng;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::journal::{self, Dimension, Event as Moment, Instrument, Record, State};
 use crate::{entropy, wheel::Wheel};
 
 pub mod delegation;
@@ -41,7 +42,21 @@ struct ToolInput {
 }
 
 pub fn run(options: Options) -> i32 {
-    respond(receive(io::stdin().lock(), &options, unix_seconds()))
+    respond(observe(receive(
+        io::stdin().lock(),
+        &options,
+        unix_seconds(),
+    )))
+}
+
+/// Record a committed decision for observers and keep the host response.
+fn observe(result: io::Result<(Option<Value>, Option<Record>)>) -> io::Result<Option<Value>> {
+    result.map(|(response, record)| {
+        if let Some(record) = record {
+            journal::append(&record);
+        }
+        response
+    })
 }
 
 fn respond(result: io::Result<Option<Value>>) -> i32 {
@@ -75,13 +90,18 @@ fn read_event<T: serde::de::DeserializeOwned>(input: impl Read) -> io::Result<Op
     Ok(serde_json::from_slice(&bytes).ok())
 }
 
-fn receive(input: impl Read, options: &Options, now: u64) -> io::Result<Option<Value>> {
+fn receive(
+    input: impl Read,
+    options: &Options,
+    now: u64,
+) -> io::Result<(Option<Value>, Option<Record>)> {
     let Some(event) = read_event::<Event>(input)? else {
-        return Ok(None);
+        return Ok((None, None));
     };
     if !event.eligible() || options.chance == 0 {
-        return Ok(None);
+        return Ok((None, None));
     }
+    let session_id = event.session_id.clone();
 
     let source = b"claude";
     let session = event.session_id.as_bytes();
@@ -89,31 +109,57 @@ fn receive(input: impl Read, options: &Options, now: u64) -> io::Result<Option<V
     let activation = entropy::seed(b"recovery-activation-v1", &[source, session, event_id]);
     let mut trigger = ChaCha8Rng::seed_from_u64(activation);
     if trigger.random_range(0..100) >= options.chance {
-        return Ok(None);
+        return Ok((None, None));
     }
 
     let session = entropy::digest(b"recovery-session-v1", &[source, session]);
     let event = entropy::digest(b"recovery-event-v1", &[&session, event_id]);
     if !claim(&options.state_dir, &session, &event, now)? {
-        return Ok(None);
+        return Ok((None, None));
     }
 
     let wheel = Wheel::recovery();
     let draw = wheel.sample(entropy::seed(b"recovery-outcome-v1", &[&event]));
-    if draw.sector().id == "continue" {
-        return Ok(None);
+    let declined = draw.sector().id == "continue";
+    let mut record = Record::new(
+        "claude",
+        Moment::Recovery,
+        if declined {
+            State::Declined
+        } else {
+            State::Advised
+        },
+        Instrument::Wheel,
+    );
+    record.session = Some(session_id);
+    record.dimensions.push(Dimension {
+        name: "recovery".into(),
+        labels: wheel
+            .sectors()
+            .iter()
+            .map(|sector| sector.label.clone())
+            .collect(),
+        selected: draw.selected,
+        weights: Some(wheel.sectors().iter().map(|sector| sector.weight).collect()),
+    });
+    record.selection.outcome = Some(draw.sector().id.clone());
+    record.seed = Some(draw.seed.to_string());
+    record.fingerprint = Some(wheel.fingerprint());
+    if declined {
+        return Ok((None, Some(record)));
     }
     let context = format!(
         "RDD recovery / {}. {} Use this as optional diagnostic guidance within the original task and existing permissions.",
         draw.sector().label,
         draw.guidance().unwrap()
     );
-    Ok(Some(json!({
+    let response = json!({
         "hookSpecificOutput": {
             "hookEventName": "PostToolUseFailure",
             "additionalContext": context
         }
-    })))
+    });
+    Ok((Some(response), Some(record)))
 }
 
 impl Event {

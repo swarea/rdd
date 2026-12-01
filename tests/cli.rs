@@ -2,6 +2,7 @@ use std::process::{Command, Output};
 
 fn rdd(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rdd"))
+        .env("RDD_JOURNAL", "off")
         .args(args)
         .output()
         .expect("RDD should start")

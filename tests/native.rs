@@ -79,6 +79,7 @@ impl Fixture {
 
     fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rdd"));
+        command.env("RDD_JOURNAL", "off");
         let path = std::env::join_paths(
             std::iter::once(self.0.clone())
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),

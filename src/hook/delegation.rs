@@ -7,6 +7,7 @@ use rand_chacha::ChaCha8Rng;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::journal::{Dimension, Event as Moment, Instrument, Record, State};
 use crate::{agent::invalid, entropy};
 
 pub struct Pool(BTreeMap<String, Vec<Option<String>>>);
@@ -50,17 +51,38 @@ impl Pool {
         Ok(Self(models))
     }
 
-    fn select(&self, seed: u64) -> (&str, Option<&str>) {
+    /// Select a model index, then an effort index within that model.
+    fn select(&self, seed: u64) -> (usize, usize) {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        let (model, efforts) = self
-            .0
-            .iter()
-            .nth(rng.random_range(0..self.0.len()))
-            .unwrap();
-        (
-            model,
-            efforts[rng.random_range(0..efforts.len())].as_deref(),
-        )
+        let model = rng.random_range(0..self.0.len());
+        let efforts = self.0.values().nth(model).unwrap();
+        (model, rng.random_range(0..efforts.len()))
+    }
+
+    /// The reels that present a delegation draw.
+    fn dimensions(&self, (model, effort): (usize, usize)) -> Vec<Dimension> {
+        let mut dimensions = Vec::new();
+        if self.0.len() > 1 {
+            dimensions.push(Dimension {
+                name: "model".into(),
+                labels: self.0.keys().cloned().collect(),
+                selected: model,
+                weights: None,
+            });
+        }
+        let efforts = self.0.values().nth(model).unwrap();
+        if efforts.len() > 1 {
+            dimensions.push(Dimension {
+                name: "effort".into(),
+                labels: efforts
+                    .iter()
+                    .map(|effort| effort.clone().unwrap_or_else(|| "native".into()))
+                    .collect(),
+                selected: effort,
+                weights: None,
+            });
+        }
+        dimensions
     }
 }
 
@@ -93,21 +115,29 @@ impl Event {
 }
 
 pub fn run(pool: io::Result<Pool>) -> i32 {
-    super::respond(pool.and_then(|pool| {
-        // Invocation-scoped inheritance and native force settings have precedence.
-        if env::var("CLAUDE_CODE_SUBAGENT_MODEL_FORCE").is_ok_and(|value| {
-            matches!(
-                value.to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        }) {
-            return Ok(None);
-        }
-        receive(io::stdin().lock(), &pool)
-    }))
+    super::respond(
+        pool.and_then(|pool| {
+            // Invocation-scoped inheritance and native force settings have precedence.
+            if env::var("CLAUDE_CODE_SUBAGENT_MODEL_FORCE").is_ok_and(|value| {
+                matches!(
+                    value.to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            }) {
+                return Ok(None);
+            }
+            receive(io::stdin().lock(), &pool)
+        })
+        .map(|decision| {
+            decision.map(|(response, record)| {
+                crate::journal::append(&record);
+                response
+            })
+        }),
+    )
 }
 
-fn receive(input: impl Read, pool: &Pool) -> io::Result<Option<Value>> {
+fn receive(input: impl Read, pool: &Pool) -> io::Result<Option<(Value, Record)>> {
     let Some(mut event) = super::read_event::<Event>(input)? else {
         return Ok(None);
     };
@@ -122,16 +152,38 @@ fn receive(input: impl Read, pool: &Pool) -> io::Result<Option<Value>> {
             event.tool_use_id.as_bytes(),
         ],
     );
-    let (model, effort) = pool.select(seed);
-    event.tool_input.insert("model".into(), model.into());
+    let picked = pool.select(seed);
+    let (model, efforts) = pool.0.iter().nth(picked.0).unwrap();
+    let effort = efforts[picked.1].as_deref();
+    event
+        .tool_input
+        .insert("model".into(), model.as_str().into());
     if let Some(effort) = effort {
         event.tool_input.insert("effort".into(), effort.into());
     }
+    let mut record = Record::new(
+        "claude",
+        Moment::Delegation,
+        State::Requested,
+        Instrument::Reels,
+    );
+    record.session = Some(event.session_id.clone());
+    record.parent = Some(
+        event
+            .agent_id
+            .clone()
+            .unwrap_or_else(|| event.session_id.clone()),
+    );
+    record.dimensions = pool.dimensions(picked);
+    record.selection.model = Some(model.clone());
+    record.selection.effort = Some(effort.unwrap_or("native").to_owned());
+    record.seed = Some(seed.to_string());
     // Patch settings only. Claude Code still decides the tool's permissions.
-    Ok(Some(json!({
+    let response = json!({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "updatedInput": event.tool_input
         }
-    })))
+    });
+    Ok(Some((response, record)))
 }

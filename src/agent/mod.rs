@@ -306,6 +306,10 @@ impl Launch {
         command
     }
 
+    pub fn session(&self) -> Option<&str> {
+        self.request.resume.as_deref()
+    }
+
     pub fn is_resume(&self) -> bool {
         self.request.resume.is_some()
     }

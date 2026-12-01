@@ -1,0 +1,469 @@
+//! A bounded local record of committed decisions for optional observers.
+//!
+//! Producers append one JSON line per decision. Writing never blocks a
+//! request: a busy lock or an unavailable directory drops the record.
+//! Records carry identifiers and the presented candidates, not prompts.
+
+use std::env;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use fs4::fs_std::FileExt;
+use serde::{Deserialize, Serialize};
+
+use crate::agent::{invalid, valid_id};
+use crate::sample::{self, Draw};
+
+const FILE: &str = "decisions.jsonl";
+const PREVIOUS: &str = "decisions.1.jsonl";
+const LOCK: &str = "decisions.lock";
+const MAX_JOURNAL: u64 = 256 * 1024;
+pub const MAX_RECORD: u64 = 32 * 1024;
+const MAX_DIMENSIONS: usize = 8;
+const MAX_LABELS: usize = 256;
+const MAX_LABEL: usize = 200;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Event {
+    Startup,
+    Request,
+    Delegation,
+    Recovery,
+}
+
+impl Event {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Startup => "startup",
+            Self::Request => "request",
+            Self::Delegation => "delegation",
+            Self::Recovery => "recovery",
+        }
+    }
+}
+
+/// How far the decision reached. RDD records only what it knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// Passed to the host as launch options or tool input.
+    Requested,
+    /// The host reported the selected settings as configured.
+    Configured,
+    /// An earlier draw stays in effect.
+    Held,
+    /// A native selection replaced the drawn settings.
+    Overridden,
+    /// Guidance was sent to the agent.
+    Advised,
+    /// The draw landed on an outcome that needs no action.
+    Declined,
+    /// The settings could not be applied. The host ran without RDD.
+    Unmanaged,
+}
+
+impl State {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Requested => "requested",
+            Self::Configured => "configured",
+            Self::Held => "held",
+            Self::Overridden => "override",
+            Self::Advised => "advised",
+            Self::Declined => "no action",
+            Self::Unmanaged => "unmanaged",
+        }
+    }
+
+    /// A fresh stochastic outcome that an instrument can present.
+    pub fn drawn(self) -> bool {
+        matches!(
+            self,
+            Self::Requested | Self::Configured | Self::Advised | Self::Declined
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Instrument {
+    Reels,
+    Wheel,
+}
+
+/// One presented dimension: its candidates in instrument order and the
+/// index that the draw selected.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dimension {
+    pub name: String,
+    pub labels: Vec<String>,
+    pub selected: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weights: Option<Vec<u32>>,
+}
+
+/// Exact identifiers of the selection, kept apart from display labels.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Selection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    pub v: u8,
+    pub time_ms: u64,
+    pub host: String,
+    pub event: Event,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    pub state: State,
+    pub instrument: Instrument,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dimensions: Vec<Dimension>,
+    #[serde(default)]
+    pub selection: Selection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+}
+
+impl Record {
+    pub fn new(host: &str, event: Event, state: State, instrument: Instrument) -> Self {
+        Self {
+            v: 1,
+            time_ms: now_ms(),
+            host: host.to_owned(),
+            event,
+            session: None,
+            parent: None,
+            state,
+            instrument,
+            dimensions: Vec::new(),
+            selection: Selection::default(),
+            seed: None,
+            fingerprint: None,
+        }
+    }
+
+    /// Record the reels and identifiers of a hierarchical draw.
+    pub fn with_draw(mut self, draw: &Draw<'_>) -> Self {
+        self.dimensions = dimensions(draw);
+        let record = draw.record();
+        self.selection = Selection {
+            agent: record.agent.map(|agent| agent.command().to_owned()),
+            provider: record.provider.map(str::to_owned),
+            model: record.model.map(str::to_owned),
+            effort: record.effort.map(str::to_owned),
+            strategy: Some(record.strategy.to_owned()),
+            outcome: None,
+        };
+        self.seed = Some(record.seed);
+        self.fingerprint = record.fingerprint;
+        self
+    }
+
+    pub fn validate(&self) -> io::Result<()> {
+        let id = |value: &Option<String>| value.as_deref().is_none_or(valid_id);
+        let selection = &self.selection;
+        if self.v != 1
+            || !valid_id(&self.host)
+            || self.host.len() > 32
+            || !id(&self.session)
+            || !id(&self.parent)
+            || ![
+                &selection.agent,
+                &selection.provider,
+                &selection.model,
+                &selection.effort,
+                &selection.strategy,
+                &selection.outcome,
+            ]
+            .into_iter()
+            .all(|value| value.as_deref().is_none_or(|text| text.len() <= MAX_LABEL))
+            || self.dimensions.len() > MAX_DIMENSIONS
+        {
+            return Err(invalid("invalid decision record"));
+        }
+        for dimension in &self.dimensions {
+            if dimension.name.is_empty()
+                || dimension.name.len() > 32
+                || dimension.labels.is_empty()
+                || dimension.labels.len() > MAX_LABELS
+                || dimension.selected >= dimension.labels.len()
+                || dimension.labels.iter().any(|label| label.len() > MAX_LABEL)
+                || dimension.weights.as_ref().is_some_and(|weights| {
+                    weights.len() != dimension.labels.len() || weights.iter().all(|&w| w == 0)
+                })
+            {
+                return Err(invalid("invalid decision dimension"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The reels that a draw presents, in instrument order.
+pub fn dimensions(draw: &Draw<'_>) -> Vec<Dimension> {
+    draw.selections()
+        .into_iter()
+        .map(|selection| Dimension {
+            name: name(selection.dimension).to_owned(),
+            labels: selection
+                .labels
+                .into_iter()
+                .take(MAX_LABELS)
+                .map(|label| label.chars().take(MAX_LABEL / 4).collect())
+                .collect(),
+            selected: selection.selected.min(MAX_LABELS - 1),
+            weights: None,
+        })
+        .collect()
+}
+
+fn name(dimension: sample::Dimension) -> &'static str {
+    match dimension {
+        sample::Dimension::Agent => "agent",
+        sample::Dimension::Model => "model",
+        sample::Dimension::Effort => "effort",
+        sample::Dimension::Strategy => "strategy",
+    }
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+pub fn directory() -> Option<PathBuf> {
+    if let Some(path) = env::var_os("RDD_STATE_DIR").map(PathBuf::from) {
+        return path.is_absolute().then_some(path);
+    }
+    let absolute = |name| {
+        env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let base = if cfg!(windows) {
+        absolute("LOCALAPPDATA")?
+    } else if cfg!(target_os = "macos") {
+        env::home_dir()?.join("Library").join("Application Support")
+    } else {
+        absolute("XDG_STATE_HOME")
+            .or_else(|| Some(env::home_dir()?.join(".local").join("state")))?
+    };
+    Some(base.join("rdd"))
+}
+
+fn enabled() -> bool {
+    env::var("RDD_JOURNAL").map_or(true, |value| value != "off")
+}
+
+/// Append a record. Observation is optional, so failures stay silent.
+pub fn append(record: &Record) {
+    if enabled()
+        && let Some(directory) = directory()
+    {
+        let _ = write(&directory, record);
+    }
+}
+
+fn private(options: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+}
+
+fn write(directory: &Path, record: &Record) -> io::Result<()> {
+    record.validate()?;
+    let mut line = serde_json::to_vec(record)?;
+    line.push(b'\n');
+    if line.len() as u64 > MAX_RECORD {
+        return Err(invalid("decision record is too large"));
+    }
+    fs::create_dir_all(directory)?;
+    // A separate lock file lets the journal rotate under writers.
+    let lock = private(OpenOptions::new().create(true).truncate(false).write(true))
+        .open(directory.join(LOCK))?;
+    let mut tries = 0;
+    while !FileExt::try_lock_exclusive(&lock)? {
+        tries += 1;
+        if tries == 20 {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "journal busy"));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let path = directory.join(FILE);
+    if fs::metadata(&path).is_ok_and(|metadata| metadata.len() > MAX_JOURNAL) {
+        fs::rename(&path, directory.join(PREVIOUS))?;
+    }
+    private(OpenOptions::new().create(true).append(true))
+        .open(&path)?
+        .write_all(&line)
+}
+
+/// Read new complete records from the current journal.
+pub struct Follower {
+    path: Option<PathBuf>,
+    offset: u64,
+    partial: Vec<u8>,
+}
+
+impl Follower {
+    /// Start at the end of the journal and return its most recent records.
+    pub fn open(recent: usize) -> (Self, Vec<Record>) {
+        Self::at(directory().map(|directory| directory.join(FILE)), recent)
+    }
+
+    fn at(path: Option<PathBuf>, recent: usize) -> (Self, Vec<Record>) {
+        let mut follower = Self {
+            path,
+            offset: 0,
+            partial: Vec::new(),
+        };
+        let mut records = follower.poll();
+        let skip = records.len().saturating_sub(recent);
+        records.drain(..skip);
+        (follower, records)
+    }
+
+    pub fn poll(&mut self) -> Vec<Record> {
+        let Some(path) = &self.path else {
+            return Vec::new();
+        };
+        let Ok(mut file) = File::open(path) else {
+            return Vec::new();
+        };
+        let Ok(length) = file.metadata().map(|metadata| metadata.len()) else {
+            return Vec::new();
+        };
+        if length < self.offset {
+            // The journal rotated. Read the new file from its start.
+            self.offset = 0;
+            self.partial.clear();
+        }
+        let mut bytes = Vec::new();
+        if file.seek(SeekFrom::Start(self.offset)).is_err()
+            || (&mut file)
+                .take(MAX_JOURNAL * 2)
+                .read_to_end(&mut bytes)
+                .is_err()
+        {
+            return Vec::new();
+        }
+        self.offset += bytes.len() as u64;
+        self.partial.extend_from_slice(&bytes);
+        let Some(end) = self.partial.iter().rposition(|&byte| byte == b'\n') else {
+            if self.partial.len() as u64 > MAX_RECORD {
+                self.partial.clear();
+            }
+            return Vec::new();
+        };
+        let complete = self.partial.drain(..=end).collect::<Vec<_>>();
+        complete
+            .split(|&byte| byte == b'\n')
+            .filter_map(|line| serde_json::from_slice::<Record>(line).ok())
+            .filter(|record| record.validate().is_ok())
+            .collect()
+    }
+}
+
+/// Validate a record from a host integration and append it.
+pub fn submit() -> io::Result<i32> {
+    let mut bytes = Vec::new();
+    io::stdin()
+        .lock()
+        .take(MAX_RECORD + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_RECORD {
+        return Err(invalid("decision record is too large"));
+    }
+    let mut record: Record = serde_json::from_slice(&bytes)
+        .map_err(|error| invalid(format!("invalid decision record: {error}")))?;
+    record.validate()?;
+    record.time_ms = now_ms();
+    append(&record);
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writers_rotate_and_followers_resume_from_the_new_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(FILE);
+        let (mut follower, recent) = Follower::at(Some(path.clone()), 10);
+        assert!(recent.is_empty());
+        let catalog = sample::Catalog::demo();
+        let record = Record::new("pi", Event::Request, State::Configured, Instrument::Reels)
+            .with_draw(&catalog.sample(7).unwrap());
+        write(directory.path(), &record).unwrap();
+        assert_eq!(follower.poll(), vec![record.clone()]);
+        assert!(follower.poll().is_empty());
+
+        // A partial line waits for its newline.
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        let line = serde_json::to_vec(&record).unwrap();
+        file.write_all(&line[..10]).unwrap();
+        assert!(follower.poll().is_empty());
+        file.write_all(&line[10..]).unwrap();
+        file.write_all(b"\nnot json\n").unwrap();
+        assert_eq!(follower.poll(), vec![record.clone()]);
+
+        let filler = vec![b' '; MAX_JOURNAL as usize];
+        file.write_all(&filler).unwrap();
+        file.write_all(b"\n").unwrap();
+        follower.poll();
+        write(directory.path(), &record).unwrap();
+        assert!(directory.path().join(PREVIOUS).exists());
+        assert_eq!(follower.poll(), vec![record.clone()]);
+        let (_, recent) = Follower::at(Some(path), 10);
+        assert_eq!(recent, vec![record]);
+    }
+
+    #[test]
+    fn validation_rejects_out_of_range_presentations() {
+        let mut record = Record::new("pi", Event::Request, State::Configured, Instrument::Wheel);
+        record.dimensions.push(Dimension {
+            name: "recovery".into(),
+            labels: vec!["a".into(), "b".into()],
+            selected: 1,
+            weights: Some(vec![1, 2]),
+        });
+        assert!(record.validate().is_ok());
+        record.dimensions[0].selected = 2;
+        assert!(record.validate().is_err());
+        record.dimensions[0].selected = 0;
+        record.dimensions[0].weights = Some(vec![1]);
+        assert!(record.validate().is_err());
+        record.dimensions[0].weights = None;
+        record.session = Some("has space".into());
+        assert!(record.validate().is_err());
+    }
+}

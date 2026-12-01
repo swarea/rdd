@@ -1,0 +1,192 @@
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+use serde_json::{Value, json};
+
+fn rdd(state: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rdd"));
+    command
+        .env("RDD_STATE_DIR", state)
+        .env_remove("RDD_JOURNAL")
+        .env_remove("CLAUDE_CODE_SUBAGENT_MODEL_FORCE");
+    command
+}
+
+fn send(mut command: Command, input: &Value) -> Output {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn journal(state: &Path) -> Vec<Value> {
+    std::fs::read_to_string(state.join("decisions.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn pi_record(session: &str) -> Value {
+    json!({
+        "v": 1, "time_ms": 0, "host": "pi", "event": "request", "session": session,
+        "state": "configured", "instrument": "reels",
+        "dimensions": [
+            {"name": "effort", "labels": ["low", "high"], "selected": 1},
+            {"name": "strategy", "labels": ["Direct", "Careful"], "selected": 0}
+        ],
+        "selection": {"provider": "fix", "model": "alpha", "effort": "high", "strategy": "Direct"},
+        "seed": "7"
+    })
+}
+
+#[test]
+fn hooks_record_the_presented_decision_without_task_content() {
+    let state = tempfile::tempdir().unwrap();
+    let recovery = tempfile::tempdir().unwrap();
+    let mut command = rdd(state.path());
+    command
+        .args(["hook", "claude", "--chance", "100", "--state-dir"])
+        .arg(recovery.path());
+    let failure = json!({
+        "hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+        "session_id": "session-a", "tool_use_id": "toolu_fail",
+        "tool_input": {"command": "cargo test --secret-marker"},
+        "error": "Exit code 101\nerror: test failed"
+    });
+    assert!(send(command, &failure).status.success());
+
+    let mut command = rdd(state.path());
+    command.args([
+        "hook",
+        "claude-delegate",
+        "--candidate",
+        "haiku/low",
+        "--candidate",
+        "sonnet/high",
+        "--candidate",
+        "sonnet/low",
+    ]);
+    let spawn = json!({
+        "hook_event_name": "PreToolUse", "tool_name": "Agent",
+        "session_id": "session-a", "tool_use_id": "toolu_child", "agent_id": "parent",
+        "tool_input": {"subagent_type": "reviewer", "prompt": "secret task text"}
+    });
+    let response = send(command, &spawn);
+    let response: Value = serde_json::from_slice(&response.stdout).unwrap();
+    let updated = &response["hookSpecificOutput"]["updatedInput"];
+
+    let records = journal(state.path());
+    assert_eq!(records.len(), 2);
+    let wheel = &records[0];
+    assert_eq!(
+        (&wheel["host"], &wheel["event"], &wheel["instrument"]),
+        (&json!("claude"), &json!("recovery"), &json!("wheel"))
+    );
+    let sector = &wheel["dimensions"][0];
+    let index = sector["selected"].as_u64().unwrap() as usize;
+    assert_eq!(
+        sector["weights"].as_array().unwrap().len(),
+        sector["labels"].as_array().unwrap().len()
+    );
+    assert!(index < sector["labels"].as_array().unwrap().len());
+    let declined = wheel["selection"]["outcome"] == "continue";
+    assert_eq!(
+        wheel["state"],
+        if declined { "declined" } else { "advised" }
+    );
+
+    // The recorded reels select exactly the settings sent to the host.
+    let child = &records[1];
+    assert_eq!(
+        (&child["event"], &child["parent"]),
+        (&json!("delegation"), &json!("parent"))
+    );
+    assert_eq!(child["selection"]["model"], updated["model"]);
+    assert_eq!(child["selection"]["effort"], updated["effort"]);
+    let model = &child["dimensions"][0];
+    assert_eq!(model["labels"], json!(["haiku", "sonnet"]));
+    assert_eq!(
+        model["labels"][model["selected"].as_u64().unwrap() as usize],
+        updated["model"]
+    );
+
+    let text = std::fs::read_to_string(state.path().join("decisions.jsonl")).unwrap();
+    assert!(!text.contains("secret"));
+}
+
+#[test]
+fn integrations_submit_validated_records_concurrently() {
+    let state = tempfile::tempdir().unwrap();
+    let children = (0..16)
+        .map(|index| {
+            let mut child = rdd(state.path())
+                .arg("__record")
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let record = pi_record(&format!("session-{index}"));
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(record.to_string().as_bytes())
+                .unwrap();
+            child
+        })
+        .collect::<Vec<_>>();
+    for mut child in children {
+        assert!(child.wait().unwrap().success());
+    }
+    let records = journal(state.path());
+    assert_eq!(records.len(), 16);
+    assert!(
+        records
+            .iter()
+            .all(|record| record["time_ms"].as_u64() > Some(0))
+    );
+
+    let mut invalid = pi_record("session-x");
+    invalid["dimensions"][0]["selected"] = json!(2);
+    let mut command = rdd(state.path());
+    command.arg("__record");
+    assert_eq!(send(command, &invalid).status.code(), Some(2));
+    let mut command = rdd(state.path());
+    command.arg("__record").env("RDD_JOURNAL", "off");
+    assert!(send(command, &pi_record("session-y")).status.success());
+    assert_eq!(journal(state.path()).len(), 16);
+}
+
+#[test]
+fn watch_streams_records_committed_after_it_starts() {
+    let state = tempfile::tempdir().unwrap();
+    let mut command = rdd(state.path());
+    command.arg("__record");
+    assert!(send(command, &pi_record("before")).status.success());
+
+    let mut watch = rdd(state.path())
+        .args(["watch", "--json"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(watch.stdout.take().unwrap()).lines();
+    // Give the observer time to reach the end of the existing journal.
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let mut command = rdd(state.path());
+    command.arg("__record");
+    assert!(send(command, &pi_record("after")).status.success());
+    let line: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(line["session"], "after");
+    watch.kill().unwrap();
+    watch.wait().unwrap();
+}
