@@ -121,23 +121,21 @@ impl View {
         let settled = elapsed.is_some_and(|time| time >= self.stop());
         let hint = match (observing, settled, elapsed.is_some()) {
             (_, true, _) if self.roll.next.is_some() => self.roll.next.unwrap(),
-            (true, true, _) => "Committed draw",
-            (true, false, _) => "Replaying committed draw",
-            (false, true, _) => "Roll complete",
+            (true, _, _) | (false, true, _) => "",
             (false, false, true) => "Enter / Space  Skip     Esc  Cancel",
             (false, false, false) => "Enter / Space  Roll     Esc  Cancel",
         };
         let count = self.roll.values.len();
         let row = count * (self.width + 2) + count.saturating_sub(1);
         let outcome = self.outcome(settled);
-        if available < row.max(24) || size.1 < 9 {
+        if available < row.max(24) || size.1 < 7 {
             let width = available.min(60);
             let faces = (0..count)
                 .map(|index| self.face(index, time))
                 .collect::<Vec<_>>()
                 .join(" · ");
             let mut lines = vec![if width < 6 {
-                palette.bold(&clip("DICE", width))
+                palette.bold(&clip(&faces, width))
             } else {
                 format!("{} {}", palette.bold("DICE"), clip(&faces, width - 5))
             }];
@@ -149,13 +147,10 @@ impl View {
         }
 
         let width = available.min(row.max(44));
-        let heading = if self.roll.title.is_empty() {
-            "RDD / DICE".to_owned()
-        } else {
-            format!("RDD / {} DICE", self.roll.title)
-        };
-        let mut lines = vec![palette.bold(&clip(&heading, width))];
-        lines.push(String::new());
+        let mut lines = Vec::new();
+        if !self.roll.title.is_empty() {
+            lines.push(palette.dim(&clip(self.roll.title, width)));
+        }
         let mut top = Vec::new();
         let mut middle = Vec::new();
         let mut bottom = Vec::new();
@@ -198,7 +193,6 @@ impl View {
         } else {
             palette.dim(&clip(&outcome, width))
         });
-        lines.push(String::new());
         lines.push(palette.dim(&clip(hint, width)));
         lines.truncate(usize::from(size.1));
         place(size, width, lines)
