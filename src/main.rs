@@ -31,6 +31,7 @@ Usage: rdd [spin] [OPTIONS]
        rdd watch [--json]
        rdd hook claude --state-dir PATH [--chance 0..100]
        rdd hook claude-delegate --candidate MODEL[/EFFORT] ...
+       rdd integrate claude [status|enable|disable] [--settings PATH]
        rdd integrate pi [status|enable|disable] [--agent-dir PATH]
        rdd integrate opencode [status|enable|disable] [--config-dir PATH]
 
@@ -84,9 +85,11 @@ enum Command {
     Wheel(Options, Option<PathBuf>),
     Agents(bool),
     Hook(hook::Options),
+    HookProfile(PathBuf, bool),
     Delegate(io::Result<hook::delegation::Pool>),
     Integrate(integrate::Host, integrate::Action, Option<PathBuf>),
     Draw(integrate::Host, PathBuf),
+    IntegrateClaude(integrate::Action, Option<PathBuf>),
     Watch(bool),
     Record,
     Help,
@@ -287,10 +290,11 @@ fn parse_integration(mut args: impl Iterator<Item = OsString>) -> io::Result<Com
     if target == "--help" || target == "-h" {
         return Ok(Command::Help);
     }
-    let host = target
-        .to_str()
-        .and_then(integrate::Host::parse)
-        .ok_or_else(|| invalid("use rdd integrate pi or rdd integrate opencode"))?;
+    let claude = target == "claude";
+    let host = target.to_str().and_then(integrate::Host::parse);
+    if host.is_none() && !claude {
+        return Err(invalid("use rdd integrate pi, opencode, or claude"));
+    }
     let mut args = args.peekable();
     let action = match args.peek().and_then(|arg| arg.to_str()) {
         Some("enable") => {
@@ -307,7 +311,7 @@ fn parse_integration(mut args: impl Iterator<Item = OsString>) -> io::Result<Com
         }
         _ => integrate::Action::Status,
     };
-    let flag = host.directory_flag();
+    let flag = host.map_or("--settings", integrate::Host::directory_flag);
     let directory = match args.next() {
         Some(arg) if arg == flag => Some(PathBuf::from(next(&mut args, flag)?)),
         Some(arg) if arg == "--help" || arg == "-h" => return Ok(Command::Help),
@@ -322,7 +326,10 @@ fn parse_integration(mut args: impl Iterator<Item = OsString>) -> io::Result<Com
     if args.next().is_some() {
         return Err(invalid("unexpected integration argument"));
     }
-    Ok(Command::Integrate(host, action, directory))
+    Ok(match host {
+        Some(host) => Command::Integrate(host, action, directory),
+        None => Command::IntegrateClaude(action, directory),
+    })
 }
 
 fn parse_hook(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
@@ -338,12 +345,21 @@ fn parse_hook(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
         {
             return Ok(Command::Help);
         }
+        if args.peek().is_some_and(|arg| arg == "--profile") {
+            args.next();
+            return profile_hook(args, true);
+        }
         return Ok(Command::Delegate(delegation_pool(args)));
     }
     if host != "claude" {
         return Err(invalid(
             "use hook claude for recovery or hook claude-delegate for delegation",
         ));
+    }
+    let mut args = args.peekable();
+    if args.peek().is_some_and(|arg| arg == "--profile") {
+        args.next();
+        return profile_hook(args, false);
     }
     let mut state_dir = None;
     let mut chance = 50;
@@ -359,6 +375,14 @@ fn parse_hook(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
         invalid("the hook needs an absolute --state-dir in a private local directory")
     })?;
     Ok(Command::Hook(hook::Options { state_dir, chance }))
+}
+
+fn profile_hook(mut args: impl Iterator<Item = OsString>, delegate: bool) -> io::Result<Command> {
+    let path = PathBuf::from(next(&mut args, "--profile")?);
+    if args.next().is_some() || !path.is_absolute() {
+        return Err(invalid("--profile takes one absolute path"));
+    }
+    Ok(Command::HookProfile(path, delegate))
 }
 
 fn delegation_pool(mut args: impl Iterator<Item = OsString>) -> io::Result<hook::delegation::Pool> {
@@ -812,6 +836,8 @@ fn main() {
             integrate::integrate(host, action, directory)
         }
         Command::Draw(host, path) => integrate::draw(host, &path),
+        Command::IntegrateClaude(action, settings) => hook::settings::integrate(action, settings),
+        Command::HookProfile(path, delegate) => Ok(hook::run_profile(&path, delegate)),
         Command::Watch(machine) => watch(machine),
         Command::Record => journal::submit(),
         Command::Help => write!(io::stdout().lock(), "{HELP}").map(|()| 0),

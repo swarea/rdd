@@ -64,7 +64,9 @@ preview using that seed.
 
 ## Claude Code recovery hook
 
-Merge this one entry into your existing Claude Code settings. Replace both
+`rdd integrate claude enable` installs this hook. Set `recovery_chance` in
+its [profile](agents.md#claude-code-delegation) to turn it on. Its state
+lives in RDD's state directory. To configure it by hand, merge this one entry into your existing Claude Code settings. Replace both
 example paths with absolute paths on the machine that runs Claude Code.
 Use a private local state directory shared by your hook invocations.
 

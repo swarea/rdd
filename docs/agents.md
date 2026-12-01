@@ -79,8 +79,40 @@ also applies through Claude Code's effort environment override. RDD
 sets these options for this invocation. With the default `native`
 setting, Claude Code uses its normal delegation policy and installed hooks.
 
-For independent draws, add a synchronous handler to the Claude Code
-settings scope where you want it enabled. Use the absolute path to your
+For independent draws, install RDD's Claude Code hooks and describe the
+pool in a profile.
+
+```sh
+rdd integrate claude enable
+```
+
+The installer adds one subagent handler and one recovery handler to your
+user settings (`$CLAUDE_CONFIG_DIR/settings.json` or
+`~/.claude/settings.json`, or `--settings /path`). Re-running it replaces
+them, and `disable` removes only those two handlers. `status` reports the
+handlers and the profile. Other settings and hooks stay as they are. The
+hooks read `rdd.json` next to the settings file at each event, so changes
+apply without a reinstall. Without a profile, both hooks leave Claude Code
+native.
+
+```json
+{
+  "delegation": "recursive",
+  "models": [
+    { "model": "haiku", "efforts": ["low"] },
+    { "model": "sonnet", "efforts": ["medium", "high"] }
+  ],
+  "recovery_chance": 50
+}
+```
+
+`models` uses the aliases `haiku`, `sonnet`, and `opus`. A model without
+`efforts` keeps the native effort. `recovery_chance` enables the
+[recovery hook](interaction.md#claude-code-recovery-hook) for that share of
+eligible failures and defaults to 0.
+
+To configure the subagent hook by hand instead, add a synchronous handler
+to the Claude Code settings scope where you want it enabled. Use the absolute path to your
 RDD executable and merge the handler into existing hooks.
 
 ```json

@@ -82,9 +82,15 @@ on. [Observer and decision records](docs/observe.md)
 
 ## Recover
 
-An opt-in Claude Code hook can draw a recovery approach after a failed
-build or test. The hook sends guidance to the agent and leaves the terminal
-with the agent. Each session has its own cooldown and intervention limit.
+```sh
+rdd integrate claude enable
+```
+
+Claude Code hooks can draw settings for each new subagent and a recovery
+approach after a failed build or test. A small profile chooses the
+subagent pool and the recovery chance. Without it, both stay native. The
+hooks leave the terminal with the agent, and each session has its own
+recovery cooldown and limit. [Claude Code profile](docs/agents.md#claude-code-delegation)
 
 ## The draw
 
