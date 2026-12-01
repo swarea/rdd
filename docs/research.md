@@ -122,6 +122,7 @@ finding it reliably has been most of the integration work:
 | Configured | Settings the host reports as set after RDD changed them |
 | Observed | Settings recorded on a response (Pi) or seen in a provider request (fixture experiments) |
 | Minimum interval | A lower bound on the time between draws at request boundaries |
+| Request count | A draw serves N independent requests, or the whole session with N = 0, before the next |
 | Timed redraw | Eligibility after elapsed time, applied at the next tool boundary inside a request |
 
 Elapsed time only makes a redraw eligible. The redraw is drawn and
