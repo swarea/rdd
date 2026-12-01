@@ -16,7 +16,7 @@ use super::scene::Scene;
 use super::view::{Frame, Palette, clip};
 use super::{Card, Dial, Exhibit, FRAME_INTERVAL, IDLE_POLL, Layout, Roll, Screen, Strip};
 use crate::interrupt::Interrupts;
-use crate::journal::{Follower, Instrument, Record};
+use crate::journal::{Follower, Instrument, Record, State};
 use crate::sample::Dimension;
 
 const HISTORY: usize = 200;
@@ -30,10 +30,11 @@ struct Showing {
     scene: Scene,
     title: String,
     start: Instant,
+    settled: bool,
 }
 
 impl Showing {
-    fn new(record: Record) -> Self {
+    fn new(record: Record, settled: bool) -> Self {
         Self {
             scene: Scene::observed(exhibit(&record)),
             title: format!(
@@ -43,11 +44,12 @@ impl Showing {
             ),
             record,
             start: Instant::now(),
+            settled,
         }
     }
 
     fn elapsed(&self) -> f64 {
-        self.start.elapsed().as_secs_f64()
+        self.start.elapsed().as_secs_f64() + if self.settled { self.scene.stop() } else { 0.0 }
     }
 
     fn moving(&self) -> bool {
@@ -60,7 +62,8 @@ impl Showing {
 
     fn skip(&mut self) {
         if self.moving() {
-            self.start = Instant::now() - Duration::from_secs_f64(self.scene.stop());
+            self.start = Instant::now();
+            self.settled = true;
         }
     }
 }
@@ -87,12 +90,14 @@ struct Stage {
     focused: Option<(String, Option<String>)>,
     /// Show only the newest lane, at full width.
     focus: bool,
+    no_animation: bool,
 }
 
 /// What the observer shows.
 #[derive(Default)]
 pub struct Watch {
     pub focus: bool,
+    pub no_animation: bool,
     /// Only decisions from this host.
     pub host: Option<String>,
 }
@@ -104,10 +109,22 @@ impl Watch {
 }
 
 impl Stage {
+    fn observe(&mut self, record: &Record) {
+        if presentable(record) {
+            self.offer(record.clone());
+        } else if matches!(record.state, State::Unmanaged | State::Overridden) {
+            self.lanes.retain(|lane| !lane.holds(record));
+        }
+    }
+
     /// Queue a fresh draw behind its session's lane, or open a lane for it.
     fn offer(&mut self, record: Record) {
         if let Some(lane) = self.lanes.iter_mut().find(|lane| lane.holds(&record)) {
-            lane.next = Some(record);
+            if self.no_animation {
+                lane.showing = Showing::new(record, true);
+            } else {
+                lane.next = Some(record);
+            }
             return;
         }
         if self.lanes.len() == LANES {
@@ -122,7 +139,7 @@ impl Stage {
         self.lanes.push(Lane {
             host: record.host.clone(),
             session: record.session.clone(),
-            showing: Showing::new(record),
+            showing: Showing::new(record, self.no_animation),
             next: None,
         });
     }
@@ -130,7 +147,7 @@ impl Stage {
     /// Replay an earlier decision immediately in its session's lane.
     fn replay(&mut self, record: Record) {
         if let Some(lane) = self.lanes.iter_mut().find(|lane| lane.holds(&record)) {
-            lane.showing = Showing::new(record);
+            lane.showing = Showing::new(record, self.no_animation);
             lane.next = None;
         } else {
             self.offer(record);
@@ -142,7 +159,7 @@ impl Stage {
             if !lane.showing.dwelling()
                 && let Some(record) = lane.next.take()
             {
-                lane.showing = Showing::new(record);
+                lane.showing = Showing::new(record, self.no_animation);
             }
         }
     }
@@ -198,6 +215,7 @@ pub fn watch(interrupts: &Interrupts, view: &Watch) -> io::Result<i32> {
     interrupts.exit_when_stuck(Duration::from_millis(500));
     let mut stage = Stage {
         focus: view.focus,
+        no_animation: view.no_animation,
         ..Stage::default()
     };
     let mut cursor: Option<usize> = None;
@@ -211,9 +229,7 @@ pub fn watch(interrupts: &Interrupts, view: &Watch) -> io::Result<i32> {
             .into_iter()
             .filter(|record| view.shows(record))
         {
-            if presentable(&record) {
-                stage.offer(record.clone());
-            }
+            stage.observe(&record);
             history.push_front(record);
             history.truncate(HISTORY);
             cursor = cursor.map(|index| (index + 1).min(HISTORY - 1));
@@ -639,6 +655,32 @@ mod tests {
     use super::*;
     use crate::journal::{Dimension as Reel, Event, State};
     use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn immediate_lanes_settle_the_latest_draw_and_clear_on_override() {
+        let mut stage = Stage {
+            no_animation: true,
+            ..Stage::default()
+        };
+        let mut first = Record::new("pi", Event::Request, State::Configured, Instrument::Reels);
+        first.session = Some("one".into());
+        first.dimensions.push(Reel {
+            name: "model".into(),
+            labels: vec!["A".into(), "B".into()],
+            selected: 0,
+            weights: None,
+            total: None,
+        });
+        stage.observe(&first);
+        assert!(!stage.moving());
+        first.dimensions[0].selected = 1;
+        stage.observe(&first);
+        assert!(stage.lanes[0].next.is_none());
+        assert_eq!(stage.lanes[0].showing.record.dimensions[0].selected, 1);
+        first.state = State::Overridden;
+        stage.observe(&first);
+        assert!(stage.lanes.is_empty());
+    }
 
     #[test]
     fn observer_frames_fit_narrow_panes_and_replay_the_recorded_index() {

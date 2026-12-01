@@ -181,29 +181,30 @@ pub fn frame(
     } else {
         min_width
     };
-    let (width, lines) = if layout != Layout::Stacked && available >= min_width && rows >= 8 {
-        wide(
-            available,
-            rows >= 12,
-            views,
-            (elapsed.is_some(), observing),
-            catalog,
-            palette,
-        )
-    } else {
-        let width = available.min(43);
-        (
-            width,
-            compact(
-                width,
-                rows,
+    let (width, lines) =
+        if !views.is_empty() && layout != Layout::Stacked && available >= min_width && rows >= 8 {
+            wide(
+                available,
+                rows >= 12,
                 views,
                 (elapsed.is_some(), observing),
                 catalog,
                 palette,
-            ),
-        )
-    };
+            )
+        } else {
+            let width = available.min(43);
+            (
+                width,
+                compact(
+                    width,
+                    rows,
+                    views,
+                    (elapsed.is_some(), observing),
+                    catalog,
+                    palette,
+                ),
+            )
+        };
     place((columns, rows), width, lines)
 }
 
@@ -246,15 +247,9 @@ fn wide(
         .collect::<Vec<_>>()
         .join(&gutter);
     let rail = vec![palette.dim(&"─".repeat(cell)); views.len()].join(&gutter);
-    let mast = format!(
-        "{}{:>space$}",
-        palette.bold("RDD"),
-        catalog,
-        space = width - 3
-    );
-    let mut lines = vec![mast];
-    if tall {
-        lines.push(String::new());
+    let mut lines = Vec::new();
+    if !observing {
+        lines.push(palette.dim(&clip(catalog, width)));
     }
     lines.extend([headings, rail.clone()]);
     let radius = if tall { 2 } else { 1 };
@@ -275,10 +270,9 @@ fn wide(
         lines.push(line);
     }
     lines.push(rail);
-    if tall {
-        lines.push(String::new());
+    if !observing {
+        lines.push(palette.dim(&controls(views, started, observing, width)));
     }
-    lines.push(palette.dim(&controls(views, started, observing, width)));
     (width, lines)
 }
 
@@ -302,16 +296,16 @@ fn compact(
         } else {
             "RDD".to_owned()
         };
-        return if rows < 2 {
-            vec![hint]
+        return if rows < 2 || hint.is_empty() {
+            vec![if started { clip(&current, width) } else { hint }]
         } else {
             vec![clip(&current, width), hint]
         };
     }
 
     let mut lines = Vec::new();
-    if usize::from(rows) >= views.len() + 2 {
-        lines.push(palette.bold(&clip(&format!("RDD / {catalog}"), width)));
+    if !observing && usize::from(rows) >= views.len() + 2 {
+        lines.push(palette.dim(&clip(catalog, width)));
     }
     for view in views {
         let aperture = format!("[{}]", center(view.nearest(), width - 11));
@@ -321,19 +315,16 @@ fn compact(
             palette.aperture(&aperture, view.locked, view.position.is_some())
         ));
     }
-    lines.push(hint);
+    if !hint.is_empty() {
+        lines.push(hint);
+    }
     lines
 }
 
 fn controls(views: &[ReelView<'_>], started: bool, observing: bool, width: usize) -> String {
     let complete = views.iter().all(|view| view.locked);
     let (wide, compact, short) = if observing {
-        // The agent already runs with this draw. The instrument only replays it.
-        if complete {
-            ("Committed draw", "Committed", "Committed")
-        } else {
-            ("Replaying committed draw", "Replaying draw", "Replay")
-        }
+        ("", "", "")
     } else if !started {
         (
             "Enter / Space  Spin     Esc  Cancel",

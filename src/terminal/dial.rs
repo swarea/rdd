@@ -104,13 +104,8 @@ impl View {
         let position = self.position(elapsed.unwrap_or(self.delay));
         let active = self.sector(0.0, position);
         let settled = elapsed.is_some_and(|time| time >= self.stop());
-        let title = format!("RDD / {} WHEEL", self.dial.title);
         let hint = if observing {
-            if settled {
-                "Committed draw"
-            } else {
-                "Replaying committed draw"
-            }
+            ""
         } else if settled {
             "Draw complete"
         } else if elapsed.is_some() {
@@ -118,8 +113,8 @@ impl View {
         } else {
             "Enter / Space  Spin     Esc  Cancel"
         };
-        let mut lines = vec![palette.bold(&clip(&title, width))];
-        if width >= 42 && size.1 >= 14 {
+        let mut lines = vec![palette.dim(&clip(self.dial.title, width))];
+        if width >= 42 && size.1 >= if observing { 13 } else { 14 } {
             let marks = self
                 .boundaries
                 .iter()
@@ -170,8 +165,17 @@ impl View {
                     .labels
                     .get(index)
                     .map_or_else(String::new, |label| {
+                        let marker = if index == active && elapsed.is_some() {
+                            '›'
+                        } else {
+                            ' '
+                        };
                         let text = clip(
-                            &format!("{}  {label}  · {}", index + 1, self.dial.weights[index]),
+                            &format!(
+                                "{marker}{} {label} · {}",
+                                index + 1,
+                                self.dial.weights[index]
+                            ),
                             width - 25,
                         );
                         if index == active {
@@ -193,7 +197,9 @@ impl View {
             };
             lines.push(palette.aperture(&center(value, width.min(26)), settled, elapsed.is_some()));
         }
-        lines.push(palette.dim(&clip(hint, width)));
+        if !hint.is_empty() {
+            lines.push(palette.dim(&clip(hint, width)));
+        }
         place(size, width, lines)
     }
 }

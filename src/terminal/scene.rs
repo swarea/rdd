@@ -257,8 +257,8 @@ mod tests {
                 .lines
                 .join("\n")
         };
-        assert!(frame(handoff - 0.01).contains("DICE"));
-        assert!(frame(handoff + 0.01).contains("WHEEL"));
+        assert!(frame(handoff - 0.01).contains("12 ≤ 40 · activates"));
+        assert!(frame(handoff + 0.01).contains('▼'));
         assert_eq!(scene.stop(), dial.stop());
     }
 }

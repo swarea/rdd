@@ -13,6 +13,7 @@ links the pull requests that introduced it.
   also save activation with the conversation.
 - Claude Code root request controls, request-count and interval holds,
   exact model identifiers, and filtering by the native effort limit.
+- `rdd watch --no-animation` presents settled decisions immediately.
 
 - Claude Code request sampling: `rdd integrate claude enable` also installs
   a request module. With `"requests": "sample"` in the profile, it draws a
@@ -53,6 +54,9 @@ links the pull requests that introduced it.
 - OpenCode admits simultaneous input behind one draw and clears stale
   strategy guidance when a request returns to native execution.
 - Codex catalog discovery scopes lists to an explicitly selected provider.
+- Observer lanes clear on a native override or unmanaged request.
+- Instrument views keep the outcome and use fewer repeated headings
+  and status messages.
 
 - In a recovery replay, the wheel now starts turning when it appears
   instead of having already turned unseen behind the settled die.

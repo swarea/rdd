@@ -30,7 +30,7 @@ Usage: rdd [spin] [OPTIONS]
        rdd wheel [--sectors FILE] [OPTIONS]
        rdd dice [NdM] [--seed N] [--json] [--no-animation]
        rdd agents [--json]
-       rdd watch [--focus] [--host NAME] [--json]
+       rdd watch [--focus] [--host NAME] [--no-animation|--json]
        rdd hook claude --state-dir PATH [--chance 0..100]
        rdd hook claude-delegate --candidate MODEL[/EFFORT] ...
        rdd integrate claude [status|install|enable|disable] [--settings PATH]
@@ -151,13 +151,20 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
                 match arg.to_str() {
                     Some("--json") => machine = true,
                     Some("--focus") => view.focus = true,
+                    Some("--no-animation") => view.no_animation = true,
                     Some("--host") => view.host = Some(utf8(next(&mut args, "--host")?, "host")?),
                     Some("--help" | "-h") => return Ok(Command::Help),
-                    _ => return Err(invalid("use rdd watch [--focus] [--host NAME] [--json]")),
+                    _ => {
+                        return Err(invalid(
+                            "use rdd watch [--focus] [--host NAME] [--no-animation|--json]",
+                        ));
+                    }
                 }
             }
-            if machine && view.focus {
-                return Err(invalid("--focus applies to the terminal view"));
+            if machine && (view.focus || view.no_animation) {
+                return Err(invalid(
+                    "--focus and --no-animation apply to the terminal view",
+                ));
             }
             return Ok(Command::Watch(machine, view));
         }

@@ -7,7 +7,7 @@ rdd watch
 ```
 
 Integrated agents keep working in their own terminals. Each fresh draw
-from Pi and OpenCode requests, OpenCode timed redraws, OpenCode and
+from Pi, OpenCode, and Claude Code requests, OpenCode timed redraws, OpenCode and
 Claude Code subagents, Claude Code recovery, and `rdd run` appears in the pane through its instrument: reels for model,
 effort, and strategy, and for recovery a percentile die followed by the
 wheel when the die calls for an intervention. The instrument replays the
@@ -21,9 +21,9 @@ decision.
 
 The history lists recent decisions with their host, session, selection,
 and state. Held draws, native overrides, and unmanaged requests appear
-there without an animation, since no new draw took place. So does a
-decision with a single candidate in every dimension, which has nothing to
-spin. Use Up and Down
+there without motion. Decisions with a single candidate in every
+dimension also appear in history. An override or unmanaged record clears
+the earlier instrument in that session's lane. Use Up and Down
 to select an entry and Enter to replay it. Tab and Shift-Tab move between
 lanes; the focused lane stays in view when others do not fit, and Enter
 or Space then skips only its motion. Enter or Space also skips the
@@ -31,23 +31,23 @@ current motion. Esc or `q` closes the pane. Closing it affects no agent.
 
 `--focus` shows only the newest lane at full width, and `--host pi` (or
 `opencode`, `claude`, `codex`) limits the pane to one agent.
+`--no-animation` shows the settled result immediately, including when
+you select a decision from history.
 `rdd watch --json` streams new records as JSON lines for scripts, with the
 same `--host` filter.
 
 ## States
 
-| State | Meaning |
-| --- | --- |
 | State in records | Shown as | Meaning |
 | --- | --- | --- |
 | `requested` | requested | Passed to the host as launch options or tool input |
 | `configured` | configured | The host reported the drawn settings as set (Pi, OpenCode) |
-| `held` | held | An earlier draw stays in effect within the minimum interval |
+| `held` | held | The integration reused its earlier decision |
 | `overridden` | override | A native selection replaced the drawn settings |
 | `advised` | advised | Recovery guidance was sent to the agent |
 | `declined` | no action | The recovery die did not activate, or the wheel landed on Continue |
 | `limited` | limited | The recovery die activated, but the session's cooldown or limit held the wheel back |
-| `unmanaged` | unmanaged | The settings could not be applied, so the host ran without RDD (Pi, OpenCode) |
+| `unmanaged` | unmanaged | The settings could not be requested or confirmed, and the host continued |
 
 A requested or configured setting is not proof of the provider's final
 request parameters.

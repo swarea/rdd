@@ -74,8 +74,7 @@ impl View {
         let time = elapsed.map_or(0.0, |time| (time - self.delay).max(0.0));
         let settled = elapsed.is_some_and(|time| time >= self.stop());
         let hint = match (observing, settled, elapsed.is_some()) {
-            (true, true, _) => "Committed draw",
-            (true, false, _) => "Replaying committed draw",
+            (true, _, _) => "",
             (false, true, _) => "Draw complete",
             (false, false, true) => "Enter / Space  Skip     Esc  Cancel",
             (false, false, false) => "Enter / Space  Deal     Esc  Cancel",
@@ -90,7 +89,7 @@ impl View {
             )
         };
         let full = self.inner + 2 + SLIDE_COLUMNS + 3;
-        if available < full || size.1 < 11 {
+        if available < full || size.1 < 8 {
             // Compact: the drawn name appears once the card turns.
             let width = available.min(48);
             let turned = settled || time >= SHUFFLE + SLIDE + FLIP / 2.0;
@@ -117,13 +116,10 @@ impl View {
         }
 
         let width = available.min(full.max(40));
-        let mut lines = vec![palette.bold(&clip("RDD / STRATEGY DECK", width))];
-        lines.push(
-            self.card
-                .context
-                .as_deref()
-                .map_or_else(String::new, |text| palette.dim(&clip(text, width))),
-        );
+        let mut lines = Vec::new();
+        if let Some(text) = &self.card.context {
+            lines.push(palette.dim(&clip(text, width)));
+        }
         // Phase positions: shuffle, slide the top card out, then turn it.
         let slide = ((time - SHUFFLE) / SLIDE).clamp(0.0, 1.0);
         let turn = ((time - SHUFFLE - SLIDE) / FLIP).clamp(0.0, 1.0);
@@ -184,8 +180,9 @@ impl View {
         }
         lines.push(String::new());
         lines.push(palette.dim(&clip(&status, width)));
-        lines.push(String::new());
-        lines.push(palette.dim(&clip(hint, width)));
+        if !hint.is_empty() {
+            lines.push(palette.dim(&clip(hint, width)));
+        }
         place(size, width, lines)
     }
 }
@@ -231,7 +228,7 @@ mod tests {
             let settled = view.frame((80, 20), Some(9.0), palette, true);
             let text = settled.lines.join("\n");
             assert!(text.contains(labels[labels.len() - 1]));
-            assert!(text.contains("Committed draw"));
+            assert!(text.contains(&view.left_after()));
         }
         assert!(view(&["Minimal"], 0).left_after().contains("reshuffles"));
         assert_eq!(view(&["A", "B", "C"], 0).left_after(), "2 cards left of 6");
