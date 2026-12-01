@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -40,7 +40,7 @@ struct Effort {
 
 pub fn models(mut command: Command, interrupts: &Interrupts) -> io::Result<Vec<Model>> {
     command.args(["app-server", "--listen", "stdio://"]);
-    let mut server = Server::start(command)?;
+    let server = Server::start(command)?;
     let deadline = Instant::now() + TIMEOUT;
     server.request(
         1,
@@ -148,7 +148,7 @@ impl Entry {
 
 struct Server {
     child: Child,
-    input: ChildStdin,
+    requests: SyncSender<Value>,
     output: Receiver<io::Result<Value>>,
 }
 
@@ -165,14 +165,30 @@ impl Server {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let input = child.stdin.take().expect("piped stdin");
+        let mut input = child.stdin.take().expect("piped stdin");
         let output = child.stdout.take().expect("piped stdout");
+        let (requests, request_rx) = mpsc::sync_channel(2);
         let (tx, output_rx) = mpsc::sync_channel(8);
         let server = Self {
             child,
-            input,
+            requests,
             output: output_rx,
         };
+        // Keep both pipe directions off the thread that enforces the deadline.
+        let write_errors = tx.clone();
+        std::thread::Builder::new()
+            .name("codex-catalog-input".to_owned())
+            .spawn(move || {
+                for request in request_rx {
+                    if let Err(error) = serde_json::to_writer(&mut input, &request)
+                        .map_err(io::Error::from)
+                        .and_then(|()| input.write_all(b"\n"))
+                    {
+                        let _ = write_errors.send(Err(error));
+                        return;
+                    }
+                }
+            })?;
         std::thread::Builder::new()
             .name("codex-catalog".to_owned())
             .spawn(move || {
@@ -184,7 +200,10 @@ impl Server {
                         .take(MAX_LINE + 1)
                         .read_until(b'\n', &mut line)
                     {
-                        Ok(0) => return,
+                        Ok(0) => Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "Codex app-server closed stdout",
+                        )),
                         Ok(n) if n as u64 <= MAX_LINE => {
                             serde_json::from_slice(&line).map_err(|_| {
                                 io::Error::new(
@@ -208,13 +227,22 @@ impl Server {
         Ok(server)
     }
 
-    fn send(&mut self, payload: Value) -> io::Result<()> {
-        serde_json::to_writer(&mut self.input, &payload)?;
-        self.input.write_all(b"\n")
+    fn send(&self, payload: Value) -> io::Result<()> {
+        self.requests
+            .try_send(payload)
+            .map_err(|error| match error {
+                TrySendError::Full(_) => io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "Codex app-server is not reading catalog requests",
+                ),
+                TrySendError::Disconnected(_) => {
+                    io::Error::new(io::ErrorKind::BrokenPipe, "Codex app-server closed stdin")
+                }
+            })
     }
 
     fn request(
-        &mut self,
+        &self,
         id: u64,
         method: &str,
         params: Value,
