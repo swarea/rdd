@@ -45,6 +45,18 @@ Set `NO_COLOR=1` for monochrome presentation.
 
 [Agent options](docs/agents.md) · [Manual review, custom wheels, and recovery](docs/interaction.md)
 
+## Use Pi
+
+```sh
+rdd integrate pi enable
+pi
+```
+
+RDD draws inside the native Pi session before each independently submitted
+request. Tool calls and queued continuations keep the current draw. Use
+`/rdd off` to pause sampling or `rdd integrate pi disable` to remove the
+extension. [Pi setup and profile](docs/pi.md)
+
 ## Recover
 
 An opt-in Claude Code hook can draw a recovery approach after a failed
