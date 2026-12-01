@@ -53,6 +53,7 @@ exit 23
 
 const OTHER: &str = r#"#!/bin/sh
 printf '%s\0' "$PWD" "$@" > "$RDD_FIXTURE/launched"
+printf '%s\0' "$CLAUDE_CODE_SUBAGENT_MODEL" "$CLAUDE_CODE_SUBAGENT_MODEL_FORCE" "$CLAUDE_CODE_EFFORT_LEVEL" > "$RDD_FIXTURE/delegation"
 exit 23
 "#;
 
@@ -228,6 +229,134 @@ fn resumes_catalog_pages_and_launches_codex_with_the_selected_pair() {
 fn assert_catalog_source(draw: &Value, source: &str) {
     assert_eq!(draw["source"], source);
     assert!(draw["fingerprint"].as_str().unwrap().starts_with("sha256:"));
+}
+
+#[test]
+fn resumes_an_exact_native_session_and_passes_only_the_new_request() {
+    let fixture = Fixture::new();
+    let session = "a96dd6c2-344f-41d2-a9f7-1e4cb4ba0983";
+    for harness in ["codex", "claude"] {
+        let model = if harness == "codex" { "zeta" } else { "sonnet" };
+        let result = fixture
+            .command()
+            .args([
+                "run",
+                harness,
+                "--resume",
+                session,
+                "--prompt",
+                "-continue this",
+                "--model",
+                model,
+                "--effort",
+                "high",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(23), "{result:?}");
+        assert!(result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("RDD / Resume request"));
+        let args = fixture.arguments("launched");
+        assert_eq!(args[0], fixture.0);
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--model" && pair[1] == model)
+        );
+        if harness == "codex" {
+            assert_eq!(args[1], "exec");
+            let tail = &args[args.len() - 4..];
+            assert_eq!(&tail[..3], ["resume", "--", session].map(OsString::from));
+            assert!(
+                tail[3]
+                    .to_str()
+                    .unwrap()
+                    .starts_with("-continue this\n\nRDD approach for this request")
+            );
+            assert!(
+                args.iter()
+                    .any(|arg| arg == "model_reasoning_effort=\"high\"")
+            );
+        } else {
+            assert_eq!(args[1], "--print");
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair[0] == "--resume" && pair[1] == session)
+            );
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair[0] == "--effort" && pair[1] == "high")
+            );
+            assert!(args.windows(2).any(|pair| {
+                pair[0] == "--append-system-prompt"
+                    && pair[1]
+                        .to_str()
+                        .unwrap()
+                        .starts_with("RDD approach for this request")
+            }));
+            assert_eq!(args.last().unwrap(), "-continue this");
+        }
+    }
+}
+
+#[test]
+fn rejects_ambiguous_or_conflicting_resume_requests_before_discovery() {
+    let fixture = Fixture::new();
+    let session = "a96dd6c2-344f-41d2-a9f7-1e4cb4ba0983";
+    for (harness, id, native) in [
+        ("codex,claude", session, &[][..]),
+        ("opencode", session, &[][..]),
+        ("codex", "--last", &[][..]),
+        ("codex", "old-project", &[][..]),
+        ("codex", session, &["--", "--ephemeral"][..]),
+        ("claude", session, &["--", "--no-session-persistence"][..]),
+    ] {
+        let result = fixture
+            .command()
+            .args(["run", harness, "--resume", id, "--prompt", "continue"])
+            .args(native)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        assert!(!fixture.0.join("discovery").exists());
+        assert!(!fixture.0.join("launched").exists());
+    }
+}
+
+#[test]
+fn claude_inheritance_uses_the_accepted_model_and_explicit_effort() {
+    let fixture = Fixture::new();
+    let output = fixture
+        .command()
+        .args([
+            "run",
+            "claude",
+            "--delegation",
+            "inherit",
+            "--model",
+            "haiku",
+            "--effort",
+            "low",
+        ])
+        .env("CLAUDE_CODE_SUBAGENT_MODEL", "sonnet")
+        .env("CLAUDE_CODE_EFFORT_LEVEL", "high")
+        .output()
+        .unwrap();
+    assert_launch(&output);
+    assert_eq!(
+        fixture.arguments("delegation"),
+        ["haiku", "1", "low"].map(OsString::from)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("Inheritance requested (model and effort)")
+    );
+
+    let unresolved = fixture
+        .command()
+        .args(["run", "claude", "--delegation", "inherit"])
+        .output()
+        .unwrap();
+    assert_eq!(unresolved.status.code(), Some(2));
 }
 
 #[test]

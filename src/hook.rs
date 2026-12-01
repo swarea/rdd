@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 
 use crate::{entropy, wheel::Wheel};
 
+pub mod delegation;
+
 const MAX_EVENT: u64 = 256 * 1024;
 const COOLDOWN_SECONDS: u64 = 60;
 const SESSION_LIMIT: usize = 3;
@@ -39,7 +41,10 @@ struct ToolInput {
 }
 
 pub fn run(options: Options) -> i32 {
-    let result = receive(io::stdin().lock(), &options, unix_seconds());
+    respond(receive(io::stdin().lock(), &options, unix_seconds()))
+}
+
+fn respond(result: io::Result<Option<Value>>) -> i32 {
     match result {
         Ok(Some(response)) => {
             let mut output = io::stdout().lock();
@@ -50,8 +55,7 @@ pub fn run(options: Options) -> i32 {
         Ok(None) => {}
         Err(error) => eprintln!("rdd hook: {error}"),
     }
-    // Recovery is advisory. A malformed input or failed state write leaves the
-    // host's original tool result and continuation in place.
+    // Without a response the host continues with its native behavior.
     0
 }
 
@@ -62,13 +66,17 @@ fn unix_seconds() -> u64 {
         .as_secs()
 }
 
-fn receive(input: impl Read, options: &Options, now: u64) -> io::Result<Option<Value>> {
+fn read_event<T: serde::de::DeserializeOwned>(input: impl Read) -> io::Result<Option<T>> {
     let mut bytes = Vec::new();
     input.take(MAX_EVENT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_EVENT {
         return Ok(None);
     }
-    let Ok(event) = serde_json::from_slice::<Event>(&bytes) else {
+    Ok(serde_json::from_slice(&bytes).ok())
+}
+
+fn receive(input: impl Read, options: &Options, now: u64) -> io::Result<Option<Value>> {
+    let Some(event) = read_event::<Event>(input)? else {
         return Ok(None);
     };
     if !event.eligible() || options.chance == 0 {
