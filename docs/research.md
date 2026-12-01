@@ -209,7 +209,14 @@ stochastic configuration helps or hurts development work.
   The native TUI's `--remote` connects to an App Server endpoint chosen at
   launch. `turn/start` and thread settings are client requests. An
   auxiliary client has no hook to rewrite turns submitted by an already
-  running TUI. [App Server protocol](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server/README.md)
+  running TUI. The experimental launcher owns both local sockets. It
+  refreshes the relevant model list through that App Server and changes
+  only new user turns in default collaboration mode. The loopback
+  provider saw the drawn pair through a shell continuation and resume.
+  A cancellation and a declined approval were handled by the native TUI.
+  Native auxiliary calls, such as title generation, can use other settings.
+  [App Server protocol](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server/README.md)
+  · [Native TUI client](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/tui/src/app_server_session.rs)
 - **Claude Code.** The Agent SDK exposes `supportedModels()` and
   `accountInfo()` for sessions it owns. Stream initialization with a
   fixture gateway returned picker aliases and effort metadata without
@@ -236,16 +243,10 @@ stochastic configuration helps or hurts development work.
 
 - **Outcomes.** How do fixed, request-sampled, and session-sampled
   configurations differ in task completion and variability on the same
-  tasks? A first pilot is designed but not yet run. It holds the harness
-  fixed (Claude Code through `rdd run --resume`) and compares a fixed
-  Haiku arm, a fixed Sonnet arm, and a per-request draw between them, on
-  small multi-step repositories with hidden tests, interleaving the arms
-  within each task and replicate. Because a session-scoped uniform draw
-  has the mean of the fixed arms, the question is whether switching
-  between requests differs from that mean. At about 30 trials per arm,
-  such a pilot can size a real study and expose large effects or cost
-  differences, such as prompt-cache misses after a switch, but not small
-  quality differences.
+  tasks? The executable pilot below exercises the measurement procedure.
+  A real-provider study could estimate the effect of switching between
+  requests relative to a session-scoped mixture, including prompt-cache
+  costs.
 - **Delegation identity.** Which host events mark a genuinely new
   delegated execution, as opposed to a continuation, a retry, or a
   resumed child, for hosts beyond Claude Code and OpenCode?
@@ -258,13 +259,24 @@ stochastic configuration helps or hurts development work.
 - **Interaction.** How do automatic acceptance, bounded redraws, holds,
   and overrides change how people engage with a stochastic decision?
 
-For the outcome pilot, use one clean checkout per trial at the same base
-revision, one fixed sequence of requests, and a test suite outside the
-agent's workspace. Randomize arm order within each task and replicate
-from a recorded seed. Record task revision, draw and requested settings,
-harness version, provider, result of the hidden tests, elapsed time,
-input/output and cache tokens when available, and native errors. Keep
-failed, interrupted, and unavailable runs in the assigned arm and report
-them separately from test failures. Run the same protocol first against
-a deterministic local provider to check lifecycle, recording, and task
-reset. The fixture run checks the measurement procedure only.
+## Run the fixture pilot
+
+```sh
+cargo build --locked
+python3 scripts/outcome-pilot.py --rdd target/debug/rdd --seed 42 --output pilot.jsonl
+```
+
+This runs native Claude Code against a deterministic local HTTP provider
+and exercises two coding tasks. Each trial starts with a clean copy of
+the task, two fixed requests in the same native session, and scoring
+tests outside the agent's workspace. The four arms use fixed Haiku,
+fixed Sonnet, a draw held for the session, or a draw at each request.
+Arm order is randomized within each task and replicate. The JSONL file
+records task revision, request seeds, requested and provider-observed
+settings, elapsed time, native usage, and test outcomes. Use
+`--inject-failure` to retain a native error as a distinct outcome.
+`--replicates` repeats the block.
+
+The fixture implements the same edits for every arm. Successful trials
+establish session continuity, fixture behavior, scoring, and recording.
+The effects on real development outcomes remain an open question.
