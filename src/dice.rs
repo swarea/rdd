@@ -136,6 +136,25 @@ mod tests {
         assert!((total - 1.0).abs() < 1e-12);
         // The largest case stays within u128.
         assert!(Dice::parse("10d1000").unwrap().probability(5005) > 0.0);
+        // Seeds keep their outcomes, so saved rolls replay.
+        let three = Dice::parse("3d6").unwrap();
+        assert_eq!(
+            (1..=3).map(|seed| three.roll(seed)).collect::<Vec<_>>(),
+            [vec![4, 3, 6], vec![2, 6, 4], vec![1, 4, 4]]
+        );
+        // Exhaustively, the ways to each total match the 216 rolls of 3d6.
+        let mut counts = vec![0u128; 19];
+        for a in 1..=6 {
+            for b in 1..=6 {
+                for c in 1..=6 {
+                    counts[a + b + c] += 1;
+                }
+            }
+        }
+        for (sum, &count) in counts.iter().enumerate().skip(3) {
+            let (ways, total) = three.fraction(sum as u32);
+            assert_eq!(ways * 216, count * total, "{sum}");
+        }
         let rolls = two.roll(9);
         assert_eq!(rolls, two.roll(9));
         assert!(rolls.iter().all(|&face| (1..=6).contains(&face)));

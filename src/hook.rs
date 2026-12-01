@@ -373,6 +373,20 @@ mod tests {
     }
 
     #[test]
+    fn activation_rolls_keep_their_outcomes() {
+        // The percentile roll an event receives must not change between
+        // builds, or recorded decisions would no longer match.
+        let roll = |tool: &[u8]| {
+            let seed = entropy::seed(b"recovery-activation-v1", &[b"claude", b"session", tool]);
+            ChaCha8Rng::seed_from_u64(seed).random_range(0..100) + 1
+        };
+        assert_eq!(
+            [roll(b"call-1"), roll(b"call-2"), roll(b"call-3")],
+            [70u32, 91, 11]
+        );
+    }
+
+    #[test]
     fn session_limit_cooldown_and_duplicate_ids_are_independent() {
         let dir = std::env::temp_dir().join(format!("rdd-hook-test-{}", std::process::id()));
         assert!(!dir.exists());
