@@ -1,5 +1,6 @@
 mod card;
 mod dial;
+mod dice;
 mod platform;
 mod scene;
 mod view;
@@ -14,6 +15,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crate::interrupt::Interrupts;
 pub use card::Card;
 pub use dial::Dial;
+pub use dice::Roll;
 use scene::Scene;
 pub use scene::{Exhibit, Strip};
 use view::{Frame, Palette};

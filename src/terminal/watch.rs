@@ -14,7 +14,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::scene::Scene;
 use super::view::{Frame, Palette, clip};
-use super::{Card, Dial, Exhibit, FRAME_INTERVAL, IDLE_POLL, Layout, Screen, Strip};
+use super::{Card, Dial, Exhibit, FRAME_INTERVAL, IDLE_POLL, Layout, Roll, Screen, Strip};
 use crate::interrupt::Interrupts;
 use crate::journal::{Follower, Instrument, Record};
 use crate::sample::Dimension;
@@ -215,7 +215,7 @@ pub fn watch(interrupts: &Interrupts) -> io::Result<i32> {
 /// Only fresh stochastic outcomes animate. Held and overridden settings did
 /// not come from a new draw.
 fn presentable(record: &Record) -> bool {
-    record.state.drawn() && !record.dimensions.is_empty()
+    record.state.drawn() && (!record.dimensions.is_empty() || record.roll.is_some())
 }
 
 fn title(name: &str) -> &'static str {
@@ -240,12 +240,32 @@ fn dimension(name: &str) -> Option<Dimension> {
 }
 
 pub fn exhibit(record: &Record) -> Exhibit {
+    let mut exhibit = arrange(record);
+    // A roll comes first: in recovery it decides whether the wheel turns.
+    exhibit.dice = record.roll.as_ref().map(|roll| Roll {
+        title: if record.event == crate::journal::Event::Recovery {
+            "RECOVERY"
+        } else {
+            ""
+        },
+        faces: roll.faces,
+        values: roll.values.clone(),
+        threshold: roll.threshold,
+        probability: None,
+        next: (record.instrument == Instrument::Wheel).then_some("Recovery wheel next"),
+    });
+    exhibit
+}
+
+fn arrange(record: &Record) -> Exhibit {
     match record.instrument {
+        Instrument::Dice => Exhibit::default(),
         Instrument::Wheel => {
             let wheel = &record.dimensions[0];
             Exhibit {
                 strips: Vec::new(),
                 card: None,
+                dice: None,
                 dial: Some(Dial {
                     title: title(&wheel.name),
                     key: None,
@@ -300,6 +320,7 @@ pub fn exhibit(record: &Record) -> Exhibit {
                 strips,
                 dial: None,
                 card,
+                dice: None,
             }
         }
     }
@@ -314,7 +335,17 @@ pub fn summary(record: &Record) -> String {
         }
         (_, model) => model.clone(),
     };
+    let roll = record.roll.as_ref().map(|roll| {
+        let values = roll
+            .values
+            .iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join("+");
+        format!("{}d{} {values}", roll.values.len(), roll.faces)
+    });
     let parts = [
+        roll,
         selection.agent.clone(),
         model,
         selection.effort.clone(),

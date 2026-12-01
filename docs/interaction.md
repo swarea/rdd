@@ -51,6 +51,25 @@ two to nine sectors.
 Weights are positive integers and default to one. A custom wheel returns
 the chosen ID and label. Its sectors carry no commands or agent permissions.
 
+## Dice
+
+```sh
+rdd dice            # one six-sided die
+rdd dice 2d6        # two dice and their total
+rdd dice d100 --json --seed 7
+```
+
+`NdM` rolls N independent dice with M faces each (1 to 10 dice, 2 to
+1000 faces). Each die is uniform, but the total of several dice is not:
+two six-sided dice total 7 with probability 6/36 and 2 with probability
+1/36. The result shows each die and the exact probability of the total.
+
+The Claude Code recovery hook uses a percentile die. It intervenes when
+the roll is at most the configured chance, which is exactly a chance of
+that many percent. Only then does the recovery wheel choose the
+approach, so `rdd watch` shows the die first and the wheel after it. A
+roll that does not activate is recorded too, as `no action`.
+
 ## Strategy cards and decks
 
 Pi and OpenCode profiles can replace the six built-in strategies with your

@@ -38,14 +38,14 @@ own.
 
 ### Configurations
 
-For a startup draw over agents A, models M_a of agent a, and the efforts
-E_{a,m} that model supports, the default policy is hierarchical:
+For a startup draw over agents $A$, models $M_a$ of agent $a$, and the
+efforts $E_{a,m}$ that model supports, the default policy is hierarchical:
 
-```
-P(a, m, e) = 1/|A| · 1/|M_a| · 1/|E_{a,m}|
+```math
+P(a, m, e) = \frac{1}{|A|} \cdot \frac{1}{|M_a|} \cdot \frac{1}{|E_{a,m}|}
 ```
 
-The strategy s is drawn independently, P(s) = 1/|S|. Inside Pi and
+The strategy $s$ is drawn independently, $P(s) = 1/|S|$. Inside Pi and
 OpenCode, A has one element, and the effort is the host's thinking level
 or variant.
 
@@ -62,33 +62,33 @@ discarded.
 
 A manual redraw keeps the held dimensions and the dimensions they depend
 on, samples the rest from the same hierarchy, and rejects a result equal
-to the current proposal. With P_h the hierarchy restricted by the holds
-and x₀ the current proposal:
+to the current proposal. With $P_h$ the hierarchy restricted by the holds
+and $x_0$ the current proposal:
 
-```
-P(x) = P_h(x) / (1 − P_h(x₀))   for x ≠ x₀
+```math
+P(x) = \frac{P_h(x)}{1 - P_h(x_0)} \qquad \text{for } x \neq x_0
 ```
 
 Only the immediately preceding proposal is excluded, so a sequence of
 redraws can return to an earlier one, and the attempts are not
-independent draws from P_h. A redraw with no alternative does not consume
+independent draws from $P_h$. A redraw with no alternative does not consume
 an attempt.
 
 ### Strategy decks
 
 Without a deck, strategies are independent across requests. With
-`strategy_deck`, a session deals n cards without replacement and
+`strategy_deck`, a session deals $n$ cards without replacement and
 reshuffles when all have been dealt. Within one pass, the sequence of
-cards is a uniformly random permutation, so for k distinct cards
+cards is a uniformly random permutation, so for $k$ distinct cards
 
-```
-P(s₁, …, s_k) = (n − k)! / n!
+```math
+P(s_1, \ldots, s_k) = \frac{(n - k)!}{n!}
 ```
 
 and no card repeats. Taken from the start of a session without
-conditioning on earlier cards, each draw is still uniform, P(s_t) = 1/n.
+conditioning on earlier cards, each draw is still uniform, $P(s_t) = 1/n$.
 The first card after a reshuffle equals the last card before it with
-probability 1/n. A held draw deals no card, so the deck advances only
+probability $1/n$. A held draw deals no card, so the deck advances only
 with fresh draws.
 
 ### Weighted wheel and recovery
@@ -99,7 +99,11 @@ first decides whether to act at all, with the configured
 cooldown (60 s) and limit (3 per session), then draws the wheel. With the
 built-in weights (Isolate 4, Trace 3, Reconsider 2, Continue 1), an
 eligible, claimable failure receives guidance with probability c · 9/10.
-A Continue outcome still uses one of the session's claims.
+A Continue outcome still uses one of the session's claims. The activation
+draw is presented as a percentile die: a roll r in 1 to 100 activates
+when r ≤ 100c, the same event as the uniform draw falling below c, so the
+die adds no draw of its own. The wheel turns only after an activating
+roll, which makes recovery a conditional composition of two instruments.
 
 ## Commitment and boundaries
 
