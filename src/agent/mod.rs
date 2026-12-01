@@ -26,7 +26,6 @@ pub struct Launch {
 #[derive(Default)]
 struct Forwarded {
     launch: Vec<OsString>,
-    root: Vec<OsString>,
     discovery: Vec<OsString>,
     directory: Option<PathBuf>,
     instructions: Option<OsString>,
@@ -199,7 +198,6 @@ impl Launch {
             "RDD approach for this task: {} Follow the task, repository instructions, and existing permissions.",
             draw.strategy().1,
         );
-        command.args(&self.forwarded.root);
         match harness {
             Harness::Codex => {
                 if self.request.headless {
@@ -301,7 +299,6 @@ pub fn valid_id(id: &str) -> bool {
 enum Forward {
     LaunchFlag,
     LaunchValue,
-    RootValue,
     DiscoveryFlag,
     DiscoveryValue,
     Config,
@@ -356,7 +353,6 @@ impl Forwarded {
                         return Err(invalid("supply --append-system-prompt once"));
                     }
                 }
-                Forward::RootValue => push(&mut forwarded.root, name, value),
                 _ => {
                     push(&mut forwarded.launch, name, value);
                     match kind {
@@ -408,7 +404,11 @@ fn policy(harness: Harness, headless: bool, name: &str) -> io::Result<Forward> {
         (Harness::Codex, "--cd" | "-C") => Directory,
         (Harness::Codex, "--enable" | "--disable") => DiscoveryValue,
         (Harness::Codex, "--strict-config") => DiscoveryFlag,
-        (Harness::Codex, "--ask-for-approval" | "-a") if headless => RootValue,
+        (Harness::Codex, "--ask-for-approval" | "-a") if headless => {
+            return Err(invalid(
+                "Codex --ask-for-approval requires interactive launch. Use its --config option in headless mode",
+            ));
+        }
         (
             Harness::Codex,
             "--ask-for-approval" | "-a" | "--sandbox" | "-s" | "--add-dir" | "--image" | "-i",

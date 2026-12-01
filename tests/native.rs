@@ -186,6 +186,8 @@ fn resumes_catalog_pages_and_launches_codex_with_the_selected_pair() {
             "nested",
             "--sandbox",
             "read-only",
+            "--config",
+            "approval_policy=\"on-request\"",
             "--ephemeral",
         ])
         .output()
@@ -208,6 +210,15 @@ fn resumes_catalog_pages_and_launches_codex_with_the_selected_pair() {
     assert!(
         args.iter()
             .any(|arg| arg == "model_reasoning_effort=\"high\"")
+    );
+    assert!(
+        args.windows(2)
+            .any(|pair| pair[0] == "--config" && pair[1] == "approval_policy=\"on-request\"")
+    );
+    assert!(
+        discovery
+            .iter()
+            .any(|arg| arg == "approval_policy=\"on-request\"")
     );
     let prompt = args.last().unwrap().to_str().unwrap();
     assert!(prompt.starts_with("-keep this task\n\nRDD approach"));
@@ -410,6 +421,23 @@ fn conflicting_native_selection_is_rejected_before_discovery() {
         assert_eq!(output.status.code(), Some(2));
         assert!(!fixture.0.join("discovery").exists());
     }
+    let output = fixture
+        .command()
+        .args([
+            "run",
+            "codex",
+            "--headless",
+            "--prompt",
+            "task",
+            "--",
+            "-a",
+            "on-request",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("requires interactive launch"));
+    assert!(!fixture.0.join("discovery").exists());
 }
 
 #[test]
