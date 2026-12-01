@@ -1,25 +1,40 @@
 mod agent;
+mod entropy;
+mod hook;
+mod interaction;
 mod interrupt;
 mod motion;
 mod sample;
 mod terminal;
+mod wheel;
 
+use serde::Deserialize;
+use serde_json::json;
 use std::env;
 use std::ffi::OsString;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
 
 use agent::{Launch, Request, invalid};
 use interrupt::Interrupts;
-use sample::{Catalog, Draw, Harness};
+use sample::{Catalog, Dimension, Draw, Harness};
+use terminal::{Layout, Outcome, Presentation};
 
 const HELP: &str = "RDD — Roulette-Driven Development
 
 Usage: rdd [spin] [OPTIONS]
        rdd run <codex|claude|opencode>[,...] [OPTIONS] [-- NATIVE_OPTIONS]
+       rdd wheel [--sectors FILE] [OPTIONS]
+       rdd agents [--json]
+       rdd hook claude --state-dir PATH [--chance 0..100]
 
-  --manual         Wait for Enter or Space before spinning
+  --manual         Review and accept a proposal
+  --attempts <N>   Allow 1 to 20 manual draws (default: 3)
+  --layout <NAME>  Arrange reels automatically, stacked, or focused
+  --strategy-wheel Present startup strategy separately on a wheel
+  --replay <FILE>  Reproduce an earlier JSON preview
   --no-animation   Use immediate presentation
-  --json           Write one result to stdout (spin or run --dry-run)
+  --json           Write one result to stdout (spin, wheel, or run --dry-run)
   --seed <u64>     Replay against the same candidate catalog
   -h, --help       Print help
   -V, --version    Print version
@@ -32,7 +47,8 @@ Run options:
   --dry-run        Resolve and sample without starting an agent
   --animate        Show the instrument before starting the agent
 
-Enter or Space skips the motion. Esc, q, or Ctrl+C cancels the draw.
+Enter or Space skips motion. In manual review use A to accept, R to redraw,
+P to replay, number keys to hold, or B to bypass. Esc cancels.
 ";
 
 #[derive(Default)]
@@ -41,6 +57,10 @@ struct Options {
     no_animation: bool,
     json: bool,
     seed: Option<u64>,
+    replay: Option<PathBuf>,
+    attempts: Option<u8>,
+    layout: Layout,
+    strategy_wheel: bool,
 }
 
 struct RunOptions {
@@ -52,6 +72,9 @@ struct RunOptions {
 enum Command {
     Spin(Options),
     Run(Options, RunOptions),
+    Wheel(Options, Option<PathBuf>),
+    Agents(bool),
+    Hook(hook::Options),
     Help,
     Version,
 }
@@ -59,7 +82,26 @@ enum Command {
 fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
     let mut args = args.into_iter().peekable();
     let mut run = None;
+    let mut wheel = false;
+    let mut sectors = None;
     match args.peek().and_then(|arg| arg.to_str()) {
+        Some("hook") => {
+            args.next();
+            return parse_hook(args);
+        }
+        Some("agents") => {
+            args.next();
+            return match (args.next(), args.next()) {
+                (None, None) => Ok(Command::Agents(false)),
+                (Some(flag), None) if flag == "--json" => Ok(Command::Agents(true)),
+                (Some(flag), None) if flag == "--help" || flag == "-h" => Ok(Command::Help),
+                _ => Err(invalid("use rdd agents or rdd agents --json")),
+            };
+        }
+        Some("wheel") => {
+            args.next();
+            wheel = true;
+        }
         Some("spin") => {
             args.next();
         }
@@ -98,6 +140,17 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
         let arg = utf8(arg, "RDD option")?;
         match arg.as_str() {
             "--manual" => options.manual = true,
+            "--attempts" => {
+                options.attempts = Some(number(next(&mut args, "--attempts")?, "attempts", 1, 20)?);
+            }
+            "--layout" => {
+                let name = utf8(next(&mut args, "--layout")?, "layout")?;
+                options.layout = Layout::parse(&name)
+                    .ok_or_else(|| invalid("layout must be auto, stacked, or focused"))?;
+            }
+            "--strategy-wheel" => options.strategy_wheel = true,
+            "--replay" => options.replay = Some(next(&mut args, "--replay")?.into()),
+            "--sectors" if wheel => sectors = Some(PathBuf::from(next(&mut args, "--sectors")?)),
             "--no-animation" => options.no_animation = true,
             "--json" => options.json = true,
             "-h" | "--help" => return Ok(Command::Help),
@@ -132,7 +185,26 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
         }
     }
 
+    if options.attempts.is_some() && !options.manual {
+        return Err(invalid("--attempts requires --manual"));
+    }
+    if options.replay.is_some() && (options.manual || options.seed.is_some()) {
+        return Err(invalid(
+            "--replay uses the saved seed and acceptance history",
+        ));
+    }
+    if wheel {
+        if options.layout != Layout::Auto || options.strategy_wheel {
+            return Err(invalid(
+                "reel layouts and --strategy-wheel apply to startup or spin",
+            ));
+        }
+        return Ok(Command::Wheel(options, sectors));
+    }
     if let Some(run) = run {
+        if options.replay.is_some() && !run.dry_run {
+            return Err(invalid("use run --dry-run to replay a saved proposal"));
+        }
         if options.json && !run.dry_run {
             return Err(invalid(
                 "use --json with run --dry-run or pass the agent's output options after --",
@@ -145,6 +217,38 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
     } else {
         Ok(Command::Spin(options))
     }
+}
+
+fn parse_hook(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
+    let host = next(&mut args, "hook")?;
+    if host == "--help" || host == "-h" {
+        return Ok(Command::Help);
+    }
+    if host != "claude" {
+        return Err(invalid("the recovery hook supports Claude Code"));
+    }
+    let mut state_dir = None;
+    let mut chance = 50;
+    while let Some(flag) = args.next() {
+        match flag.to_str() {
+            Some("--state-dir") => state_dir = Some(PathBuf::from(next(&mut args, "--state-dir")?)),
+            Some("--chance") => chance = number(next(&mut args, "--chance")?, "chance", 0, 100)?,
+            Some("--help" | "-h") => return Ok(Command::Help),
+            _ => return Err(invalid("unknown hook option")),
+        }
+    }
+    let state_dir = state_dir.filter(|path| path.is_absolute()).ok_or_else(|| {
+        invalid("the hook needs an absolute --state-dir in a private local directory")
+    })?;
+    Ok(Command::Hook(hook::Options { state_dir, chance }))
+}
+
+fn number(value: OsString, name: &str, min: u8, max: u8) -> io::Result<u8> {
+    utf8(value, name)?
+        .parse()
+        .ok()
+        .filter(|value| (min..=max).contains(value))
+        .ok_or_else(|| invalid(format!("{name} must be an integer from {min} to {max}")))
 }
 
 fn utf8(value: OsString, description: &str) -> io::Result<String> {
@@ -183,21 +287,222 @@ fn presentation(options: &Options, animated: bool, output_is_terminal: bool) -> 
     Ok(options.manual || (animated && !options.json && output_is_terminal && interactive))
 }
 
+fn settings(title: &'static str, options: &Options, animated: bool) -> Presentation {
+    Presentation {
+        title,
+        animated,
+        manual: options.manual,
+        layout: options.layout,
+        attempts: options.attempts.unwrap_or(3),
+    }
+}
+
+#[derive(Deserialize)]
+struct StartupReplay {
+    seed: String,
+    fingerprint: String,
+    agent: Option<Harness>,
+    model: Option<String>,
+    effort: Option<String>,
+    strategy: String,
+    #[serde(default)]
+    rerolls: Vec<Vec<Dimension>>,
+}
+
+#[derive(Deserialize)]
+struct WheelReplay {
+    seed: String,
+    fingerprint: String,
+    attempt: u8,
+    id: String,
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
+    let mut bytes = Vec::new();
+    const MAX_FILE: u64 = 64 * 1024;
+    std::fs::File::open(path)?
+        .take(MAX_FILE + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(invalid("selection file exceeds 64 KiB"));
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|error| invalid(format!("invalid selection file at line {}", error.line())))
+}
+
+fn startup_draw<'a>(catalog: &'a Catalog, options: &Options) -> io::Result<Draw<'a>> {
+    let replay = options
+        .replay
+        .as_deref()
+        .map(read_json::<StartupReplay>)
+        .transpose()?;
+    let seed = match &replay {
+        Some(replay) if replay.fingerprint == catalog.fingerprint() => parse_seed(&replay.seed)?,
+        Some(_) => {
+            return Err(invalid(
+                "saved draw uses a different catalog or sampling version",
+            ));
+        }
+        None => seed(options)?,
+    };
+    let mut draw = catalog
+        .sample(seed)
+        .ok_or_else(|| invalid("no eligible agent configurations"))?;
+    if let Some(replay) = replay {
+        if replay.rerolls.len() >= 20 {
+            return Err(invalid("saved draw exceeds the manual attempt limit"));
+        }
+        for holds in replay.rerolls {
+            if holds.iter().any(|dimension| {
+                !draw
+                    .selections()
+                    .iter()
+                    .any(|item| item.dimension == *dimension)
+            }) {
+                return Err(invalid("saved draw has an unavailable hold"));
+            }
+            draw = draw
+                .redraw(&holds)
+                .ok_or_else(|| invalid("saved draw has no eligible redraw"))?;
+        }
+        if draw.harness() != replay.agent
+            || draw.model_id() != replay.model.as_deref()
+            || draw.effort_id() != replay.effort.as_deref()
+            || draw.strategy().0 != replay.strategy
+        {
+            return Err(invalid("saved identifiers differ from the reproduced draw"));
+        }
+    }
+    Ok(draw)
+}
+
+fn present_startup<'a>(
+    draw: Draw<'a>,
+    options: &Options,
+    animated: bool,
+    title: &'static str,
+    interrupts: &Interrupts,
+) -> io::Result<Outcome<Draw<'a>>> {
+    terminal::show(
+        draw,
+        settings(title, options, animated),
+        interrupts,
+        |draw, held| interaction::startup(draw, held, options.strategy_wheel),
+        |draw, held| draw.redraw(&interaction::retained(held)),
+    )
+}
+
+fn accepted<T>(outcome: Outcome<T>) -> Result<T, i32> {
+    match outcome {
+        Outcome::Accepted(value) => Ok(value),
+        Outcome::Bypassed => Err(0),
+        Outcome::Cancelled(status) => Err(i32::from(status)),
+    }
+}
+
+fn agents(machine: bool) -> io::Result<i32> {
+    let mut output = io::stdout().lock();
+    let agents = [Harness::Codex, Harness::Claude, Harness::OpenCode];
+    let status = agents.map(|agent| (agent, which::which(agent.command()).is_ok()));
+    if machine {
+        let records = status.map(|(agent, on_path)| json!({"agent": agent, "on_path": on_path}));
+        serde_json::to_writer(&mut output, &records)?;
+        writeln!(output)?;
+    } else {
+        for (agent, on_path) in status {
+            writeln!(
+                output,
+                "{:12} {}",
+                agent.label(),
+                if on_path { "on PATH" } else { "unavailable" }
+            )?;
+        }
+    }
+    output.flush()?;
+    Ok(0)
+}
+
+fn recovery(options: Options, sectors: Option<PathBuf>) -> io::Result<i32> {
+    let catalog = match sectors {
+        Some(path) => wheel::Wheel::new(read_json(&path)?)?,
+        None => wheel::Wheel::recovery(),
+    };
+    let mut draw = if let Some(path) = &options.replay {
+        let replay = read_json::<WheelReplay>(path)?;
+        if replay.fingerprint != catalog.fingerprint() || !(1..=20).contains(&replay.attempt) {
+            return Err(invalid(
+                "saved draw uses a different wheel or sampling version",
+            ));
+        }
+        let mut draw = catalog.sample(parse_seed(&replay.seed)?);
+        for _ in 1..replay.attempt {
+            draw = draw.redraw();
+        }
+        if draw.sector().id != replay.id {
+            return Err(invalid("saved sector differs from the reproduced draw"));
+        }
+        draw
+    } else {
+        catalog.sample(seed(&options)?)
+    };
+    let mut output = io::stdout().lock();
+    let animated = !options.no_animation;
+    if presentation(&options, animated, output.is_terminal())? {
+        let interrupts = Interrupts::new()?;
+        let outcome = terminal::show(
+            draw,
+            settings("WHEEL", &options, animated),
+            &interrupts,
+            |draw, _| interaction::recovery(draw),
+            |draw, _| Some(draw.redraw()),
+        )?;
+        match accepted(outcome) {
+            Ok(result) => draw = result,
+            Err(status) => return Ok(status),
+        }
+    }
+    let choice = draw.sector();
+    if options.json {
+        serde_json::to_writer(
+            &mut output,
+            &json!({
+                "instrument":"wheel", "id":choice.id, "label":choice.label, "guidance":draw.guidance(),
+                "seed":draw.seed.to_string(), "fingerprint":catalog.fingerprint(), "attempt":draw.attempt,
+                "applied":false,
+            }),
+        )?;
+        writeln!(output)?;
+    } else {
+        writeln!(
+            output,
+            "RDD / Wheel draw
+{}",
+            choice.label
+        )?;
+        if let Some(guidance) = draw.guidance() {
+            writeln!(output, "{guidance}")?;
+        }
+    }
+    output.flush()?;
+    Ok(0)
+}
+
 fn spin(options: Options) -> io::Result<i32> {
     let catalog = Catalog::demo();
-    let draw = catalog.sample(seed(&options)?).unwrap();
+    let mut draw = startup_draw(&catalog, &options)?;
     let mut stdout = io::stdout().lock();
     let animated = !options.no_animation;
     if presentation(&options, animated, stdout.is_terminal())? {
         let interrupts = Interrupts::new()?;
-        if let Some(status) = terminal::show(
-            &draw.selections(),
-            "DEMO CATALOG",
-            options.manual,
+        match accepted(present_startup(
+            draw,
+            &options,
             animated,
+            "DEMO CATALOG",
             &interrupts,
-        )? {
-            return Ok(i32::from(status));
+        )?) {
+            Ok(result) => draw = result,
+            Err(status) => return Ok(status),
         }
     }
 
@@ -231,26 +536,24 @@ fn launch(options: Options, run: RunOptions) -> io::Result<i32> {
     let animated = !options.no_animation && (run.animate || options.manual);
     let show = presentation(&options, animated, io::stderr().is_terminal())?;
     let launch = Launch::resolve(run.request)?;
-    let seed = seed(&options)?;
     let interrupts = Interrupts::new()?;
     let catalog = launch.catalog(&interrupts);
     if let Some(status) = interrupts.status() {
         return Ok(i32::from(status));
     }
     let catalog = catalog?;
-    let draw = catalog
-        .sample(seed)
-        .ok_or_else(|| invalid("no eligible agent configurations"))?;
-    if show
-        && let Some(status) = terminal::show(
-            &draw.selections(),
-            "AGENT STARTUP",
-            options.manual,
+    let mut draw = startup_draw(&catalog, &options)?;
+    if show {
+        match accepted(present_startup(
+            draw,
+            &options,
             animated,
+            "AGENT STARTUP",
             &interrupts,
-        )?
-    {
-        return Ok(i32::from(status));
+        )?) {
+            Ok(result) => draw = result,
+            Err(status) => return Ok(status),
+        }
     }
 
     if run.dry_run {
@@ -309,6 +612,9 @@ fn main() {
     let result = match command {
         Command::Spin(options) => spin(options),
         Command::Run(options, run) => launch(options, run),
+        Command::Wheel(options, sectors) => recovery(options, sectors),
+        Command::Agents(machine) => agents(machine),
+        Command::Hook(options) => Ok(hook::run(options)),
         Command::Help => write!(io::stdout().lock(), "{HELP}").map(|()| 0),
         Command::Version => {
             writeln!(io::stdout().lock(), "rdd {}", env!("CARGO_PKG_VERSION")).map(|()| 0)

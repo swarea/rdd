@@ -1,0 +1,271 @@
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use fs4::fs_std::FileExt;
+use rand::{Rng, SeedableRng};
+use rand_chacha::ChaCha8Rng;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{entropy, wheel::Wheel};
+
+const MAX_EVENT: u64 = 256 * 1024;
+const COOLDOWN_SECONDS: u64 = 60;
+const SESSION_LIMIT: usize = 3;
+const RECORD_SIZE: usize = 40;
+
+pub struct Options {
+    pub state_dir: PathBuf,
+    pub chance: u8,
+}
+
+#[derive(Deserialize)]
+struct Event {
+    hook_event_name: String,
+    tool_name: String,
+    session_id: String,
+    tool_use_id: String,
+    tool_input: ToolInput,
+    error: String,
+    #[serde(default)]
+    is_interrupt: bool,
+}
+
+#[derive(Deserialize)]
+struct ToolInput {
+    command: String,
+}
+
+pub fn run(options: Options) -> i32 {
+    let result = receive(io::stdin().lock(), &options, unix_seconds());
+    match result {
+        Ok(Some(response)) => {
+            let mut output = io::stdout().lock();
+            let _ = serde_json::to_writer(&mut output, &response)
+                .map_err(io::Error::from)
+                .and_then(|()| writeln!(output));
+        }
+        Ok(None) => {}
+        Err(error) => eprintln!("rdd hook: {error}"),
+    }
+    // Recovery is advisory. A malformed input or failed state write leaves the
+    // host's original tool result and continuation in place.
+    0
+}
+
+fn unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn receive(input: impl Read, options: &Options, now: u64) -> io::Result<Option<Value>> {
+    let mut bytes = Vec::new();
+    input.take(MAX_EVENT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_EVENT {
+        return Ok(None);
+    }
+    let Ok(event) = serde_json::from_slice::<Event>(&bytes) else {
+        return Ok(None);
+    };
+    if !event.eligible() || options.chance == 0 {
+        return Ok(None);
+    }
+
+    let source = b"claude";
+    let session = event.session_id.as_bytes();
+    let event_id = event.tool_use_id.as_bytes();
+    let activation = entropy::seed(b"recovery-activation-v1", &[source, session, event_id]);
+    let mut trigger = ChaCha8Rng::seed_from_u64(activation);
+    if trigger.random_range(0..100) >= options.chance {
+        return Ok(None);
+    }
+
+    let session = entropy::digest(b"recovery-session-v1", &[source, session]);
+    let event = entropy::digest(b"recovery-event-v1", &[&session, event_id]);
+    if !claim(&options.state_dir, &session, &event, now)? {
+        return Ok(None);
+    }
+
+    let wheel = Wheel::recovery();
+    let draw = wheel.sample(entropy::seed(b"recovery-outcome-v1", &[&event]));
+    if draw.sector().id == "continue" {
+        return Ok(None);
+    }
+    let context = format!(
+        "RDD recovery / {}. {} Use this as optional diagnostic guidance within the original task and existing permissions.",
+        draw.sector().label,
+        draw.guidance().unwrap()
+    );
+    Ok(Some(json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PostToolUseFailure",
+            "additionalContext": context
+        }
+    })))
+}
+
+impl Event {
+    fn eligible(&self) -> bool {
+        if self.hook_event_name != "PostToolUseFailure"
+            || self.tool_name != "Bash"
+            || self.is_interrupt
+            || self.session_id.is_empty()
+            || self.tool_use_id.is_empty()
+        {
+            return false;
+        }
+        let Some(code) = self
+            .error
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("Exit code "))
+            .and_then(|code| code.parse::<u8>().ok())
+        else {
+            return false;
+        };
+        if code == 0 || code >= 124 {
+            return false;
+        }
+
+        // Match a small set of simple, foreground build/test commands.
+        // Shell substitutions, compound commands and redirects are ambiguous.
+        let command = &self.tool_input.command;
+        if !command
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b" _-./:=".contains(&byte))
+        {
+            return false;
+        }
+        let args = command.split_ascii_whitespace().collect::<Vec<_>>();
+        let build_or_test = matches!(
+            args.as_slice(),
+            ["cargo", "test" | "check" | "build", ..]
+                | ["go", "test" | "build", ..]
+                | ["npm", "test", ..]
+                | ["npm", "run", "test" | "build", ..]
+                | ["pytest", ..]
+                | ["python" | "python3", "-m", "pytest", ..]
+        );
+        let error = self.error.to_ascii_lowercase();
+        build_or_test
+            && ![
+                "permission denied",
+                "operation not permitted",
+                "access denied",
+                "not authorized",
+                "unauthorized",
+                "authentication",
+                "rate limit",
+                "too many requests",
+                "http 401",
+                "http 403",
+                "http 429",
+                "timed out",
+                "cancelled",
+                "canceled",
+                "interrupted",
+            ]
+            .iter()
+            .any(|pattern| error.contains(pattern))
+    }
+}
+
+fn claim(directory: &Path, session: &[u8; 32], event: &[u8; 32], now: u64) -> io::Result<bool> {
+    fs::create_dir_all(directory)?;
+    let mut options = OpenOptions::new();
+    options.create(true).append(true).read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(directory.join(format!("{}.log", entropy::hex(session))))?;
+    if !FileExt::try_lock_exclusive(&file)? {
+        return Ok(false);
+    }
+    file.rewind()?;
+    let mut records = Vec::new();
+    (&mut file)
+        .take((SESSION_LIMIT * RECORD_SIZE + 1) as u64)
+        .read_to_end(&mut records)?;
+    let (records, remainder) = records.as_chunks::<RECORD_SIZE>();
+    if records.len() >= SESSION_LIMIT || !remainder.is_empty() {
+        return Ok(false);
+    }
+    for record in records {
+        let timestamp = u64::from_le_bytes(record[..8].try_into().unwrap());
+        if &record[8..] == event || now.saturating_sub(timestamp) < COOLDOWN_SECONDS {
+            return Ok(false);
+        }
+    }
+    let mut record = [0; RECORD_SIZE];
+    record[..8].copy_from_slice(&now.to_le_bytes());
+    record[8..].copy_from_slice(event);
+    file.write_all(&record)?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn payload() -> Event {
+        serde_json::from_value(json!({
+            "hook_event_name": "PostToolUseFailure", "tool_name":"Bash",
+            "session_id": "session", "tool_use_id": "call",
+            "tool_input": { "command": "cargo test --manifest-path temp/Cargo.toml" },
+            "error": "Exit code 101\nerror: test failed"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn eligibility_rejects_non_builds_no_execution_and_mixed_commands() {
+        assert!(payload().eligible());
+        for cmd in [
+            "rg pattern",
+            "cargo test || true",
+            "cargo test &",
+            "cargo test; echo done",
+            "echo cargo test",
+        ] {
+            let mut event = payload();
+            event.tool_input.command = cmd.into();
+            assert!(!event.eligible(), "{cmd}");
+        }
+        for error in [
+            "Exit code 126",
+            "Exit code 101\nauthentication required",
+            "Cannot start shell",
+            "Exit code 130",
+        ] {
+            let mut event = payload();
+            event.error = error.into();
+            assert!(!event.eligible(), "{error}");
+        }
+        let mut event = payload();
+        event.is_interrupt = true;
+        assert!(!event.eligible());
+    }
+
+    #[test]
+    fn session_limit_cooldown_and_duplicate_ids_are_independent() {
+        let dir = std::env::temp_dir().join(format!("rdd-hook-test-{}", std::process::id()));
+        assert!(!dir.exists());
+        let first = [1; 32];
+        let second = [2; 32];
+        let a = [11; 32];
+        assert!(claim(&dir, &first, &a, 100).unwrap());
+        assert!(!claim(&dir, &first, &[12; 32], 120).unwrap());
+        assert!(claim(&dir, &second, &a, 120).unwrap());
+        assert!(!claim(&dir, &first, &a, 180).unwrap());
+        assert!(claim(&dir, &first, &[13; 32], 180).unwrap());
+        assert!(claim(&dir, &first, &[14; 32], 240).unwrap());
+        assert!(!claim(&dir, &first, &[15; 32], 310).unwrap());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

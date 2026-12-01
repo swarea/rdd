@@ -1,0 +1,154 @@
+use super::Layout;
+use super::dial::{Dial, View};
+use super::view::{Frame, Palette, Reel, clean_label, clip, place};
+
+pub struct Strip {
+    pub key: u8,
+    pub title: &'static str,
+    pub labels: Vec<String>,
+    pub selected: usize,
+    pub follows: Option<usize>,
+    pub held: bool,
+}
+
+#[derive(Default)]
+pub struct Exhibit {
+    pub strips: Vec<Strip>,
+    pub dial: Option<Dial>,
+}
+
+pub struct Scene {
+    reels: Vec<Reel>,
+    dial: Option<View>,
+}
+
+impl Scene {
+    pub fn new(exhibit: Exhibit) -> Self {
+        let mut reels: Vec<Reel> = Vec::with_capacity(exhibit.strips.len());
+        for (index, strip) in exhibit.strips.into_iter().enumerate() {
+            let opens_after = strip.follows.map(|prior| reels[prior].motion.stop());
+            reels.push(Reel::new(strip, index, opens_after));
+        }
+        let delay = reels
+            .iter()
+            .map(|reel| reel.motion.stop())
+            .fold(0.0, f64::max);
+        let dial = exhibit.dial.map(|dial| View::new(dial, delay));
+        Self { reels, dial }
+    }
+
+    pub fn stop(&self) -> f64 {
+        self.dial.as_ref().map_or_else(
+            || {
+                self.reels
+                    .iter()
+                    .map(|reel| reel.motion.stop())
+                    .fold(0.0, f64::max)
+            },
+            View::stop,
+        )
+    }
+
+    pub fn selects(&self, key: u8) -> bool {
+        self.reels.iter().any(|reel| reel.key == key)
+            || self.dial.as_ref().and_then(|dial| dial.key()) == Some(key)
+    }
+
+    pub fn len(&self) -> usize {
+        self.reels.len() + usize::from(self.dial.is_some())
+    }
+
+    pub fn frame(
+        &self,
+        size: (u16, u16),
+        elapsed: Option<f64>,
+        title: &str,
+        layout: Layout,
+        palette: Palette,
+    ) -> Frame {
+        if let Some(dial) = &self.dial
+            && (self.reels.is_empty() || elapsed.is_some_and(|time| time >= dial.delay()))
+        {
+            return dial.frame(size, elapsed, palette);
+        }
+        super::view::frame(size, &self.reels, elapsed, title, layout, palette)
+    }
+
+    pub fn review(
+        &self,
+        size: (u16, u16),
+        attempt: u8,
+        limit: u8,
+        scroll: usize,
+        notice: &str,
+        palette: Palette,
+    ) -> Frame {
+        let width = usize::from(size.0.saturating_sub(1)).min(53);
+        let mut choices = self
+            .reels
+            .iter()
+            .map(|r| format_choice(Some(r.key), r.title, r.selected_label(), r.held))
+            .collect::<Vec<_>>();
+        if let Some(dial) = &self.dial {
+            choices.push(format_choice(
+                dial.key(),
+                dial.title(),
+                dial.selected_label(),
+                dial.held(),
+            ));
+        }
+        let visible = usize::from(size.1)
+            .saturating_sub(4)
+            .max(1)
+            .min(choices.len());
+        let start = scroll.min(choices.len().saturating_sub(visible));
+        let past_limit = attempt == limit;
+        let heading = format!("RDD / PROPOSAL  {attempt}/{limit}");
+        let note = if notice.is_empty() {
+            if past_limit {
+                "Draw limit reached"
+            } else if visible < choices.len() {
+                "Up/Down  Review choices"
+            } else {
+                ""
+            }
+        } else {
+            notice
+        };
+        let hints = if width >= 45 {
+            "A Accept  R Redraw  P Replay  B Bypass"
+        } else if width >= 24 {
+            "A Accept  R/P/B  Esc"
+        } else {
+            "A Accept"
+        };
+        if size.1 <= 1 {
+            return place(size, width, vec![clip(hints, width)]);
+        }
+        let mut lines = Vec::new();
+        if size.1 >= 3 {
+            lines.push(palette.bold(&clip(&heading, width)));
+        }
+        lines.extend(
+            choices
+                .into_iter()
+                .skip(start)
+                .take(visible)
+                .map(|line| clip(&line, width)),
+        );
+        lines.push(palette.dim(&clip(hints, width)));
+        if size.1 >= 4 && !note.is_empty() {
+            lines.push(palette.dim(&clip(note, width)));
+        }
+        if size.1 >= 5 && (0..4).any(|key| self.selects(key)) {
+            lines.push(palette.dim(&clip("Number Hold  * Held  Esc Cancel", width)));
+        }
+        place(size, width, lines)
+    }
+}
+
+fn format_choice(key: Option<u8>, title: &str, label: &str, held: bool) -> String {
+    let number = key.map_or(String::from(" "), |key| (key + 1).to_string());
+    let mark = if held { '*' } else { ' ' };
+    format!("{number} {title:8} {mark} {}", clean_label(label))
+}
