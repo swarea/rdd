@@ -9,7 +9,8 @@ rdd watch
 Integrated agents keep working in their own terminals. Each fresh draw
 from Pi and OpenCode requests, OpenCode timed redraws, OpenCode and
 Claude Code subagents, Claude Code recovery, and `rdd run` appears in the pane through its instrument: reels for model,
-effort, and strategy, the wheel for recovery. The instrument replays the
+effort, and strategy, and for recovery a percentile die followed by the
+wheel when the die calls for an intervention. The instrument replays the
 committed outcome. It does not draw again, and the agent never waits for
 it. Each agent session gets its own lane (`rdd run` launches of one
 agent share one), so draws from several sessions

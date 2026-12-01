@@ -8,8 +8,9 @@ specific to RDD.
 ## Naming and language
 
 - The product is **Roulette-Driven Development**, with the hyphen. Introduce
-  it by that name, then use RDD. The repository, executable, package
-  identifiers, directories, and configuration namespace stay `rdd`.
+  it by that name, then use RDD. The repository, executable, directories,
+  and configuration namespace stay `rdd`. The Cargo package is
+  `roulette-driven-development`, which builds the `rdd` binary.
 - The description is "A stochastic execution layer for coding agents." The
   tagline is "Let entropy decide."
 - Everything committed is in English.

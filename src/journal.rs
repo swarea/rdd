@@ -95,6 +95,17 @@ impl State {
 pub enum Instrument {
     Reels,
     Wheel,
+    Dice,
+}
+
+/// A roll of identical dice, and the threshold an activation roll meets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Roll {
+    pub faces: u16,
+    pub values: Vec<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold: Option<u32>,
 }
 
 /// One presented dimension: its candidates in instrument order and the
@@ -145,6 +156,8 @@ pub struct Record {
     pub instrument: Instrument,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dimensions: Vec<Dimension>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roll: Option<Roll>,
     #[serde(default)]
     pub selection: Selection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,6 +178,7 @@ impl Record {
             state,
             instrument,
             dimensions: Vec::new(),
+            roll: None,
             selection: Selection::default(),
             seed: None,
             fingerprint: None,
@@ -209,6 +223,17 @@ impl Record {
             || self.dimensions.len() > MAX_DIMENSIONS
         {
             return Err(invalid("invalid decision record"));
+        }
+        if let Some(roll) = &self.roll
+            && (!(2..=crate::dice::MAX_FACES).contains(&roll.faces)
+                || roll.values.is_empty()
+                || roll.values.len() > usize::from(crate::dice::MAX_COUNT)
+                || roll
+                    .values
+                    .iter()
+                    .any(|&value| value == 0 || value > roll.faces))
+        {
+            return Err(invalid("invalid decision roll"));
         }
         for dimension in &self.dimensions {
             if dimension.name.is_empty()

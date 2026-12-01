@@ -1,7 +1,11 @@
 use super::Layout;
 use super::card::{self, Card};
 use super::dial::{Dial, View};
+use super::dice::{self, Roll};
 use super::view::{Frame, Palette, Reel, clean_label, clip, place};
+
+/// How long settled dice stay visible before the instrument they enable.
+const DICE_HOLD: f64 = 0.8;
 
 pub struct Strip {
     pub key: u8,
@@ -17,12 +21,15 @@ pub struct Exhibit {
     pub strips: Vec<Strip>,
     pub dial: Option<Dial>,
     pub card: Option<Card>,
+    /// Dice settle first; a wheel or card that depends on them follows.
+    pub dice: Option<Roll>,
 }
 
 pub struct Scene {
     reels: Vec<Reel>,
     dial: Option<View>,
     card: Option<card::View>,
+    dice: Option<dice::View>,
     observing: bool,
 }
 
@@ -33,9 +40,11 @@ impl Scene {
             let opens_after = strip.follows.map(|prior| reels[prior].motion.stop());
             reels.push(Reel::new(strip, index, opens_after));
         }
+        let dice = exhibit.dice.map(|roll| dice::View::new(roll, 0.0));
         let delay = reels
             .iter()
             .map(|reel| reel.motion.stop())
+            .chain(dice.as_ref().map(dice::View::stop))
             .fold(0.0, f64::max);
         let dial = exhibit.dial.map(|dial| View::new(dial, delay));
         let card = exhibit.card.map(|card| card::View::new(card, delay));
@@ -43,6 +52,7 @@ impl Scene {
             reels,
             dial,
             card,
+            dice,
             observing: false,
         }
     }
@@ -58,6 +68,11 @@ impl Scene {
     pub fn stop(&self) -> f64 {
         if let Some(card) = &self.card {
             return card.stop();
+        }
+        if self.dial.is_none()
+            && let Some(dice) = &self.dice
+        {
+            return dice.stop();
         }
         self.dial.as_ref().map_or_else(
             || {
@@ -76,7 +91,10 @@ impl Scene {
     }
 
     pub fn len(&self) -> usize {
-        self.reels.len() + usize::from(self.dial.is_some()) + usize::from(self.card.is_some())
+        self.reels.len()
+            + usize::from(self.dial.is_some())
+            + usize::from(self.card.is_some())
+            + usize::from(self.dice.is_some())
     }
 
     pub fn frame(
@@ -87,6 +105,13 @@ impl Scene {
         layout: Layout,
         palette: Palette,
     ) -> Frame {
+        if let Some(dice) = &self.dice
+            && self.reels.is_empty()
+            && (self.dial.is_none() && self.card.is_none()
+                || elapsed.is_none_or(|time| time < dice.stop() + DICE_HOLD))
+        {
+            return dice.frame(size, elapsed, palette, self.observing);
+        }
         if let Some(card) = &self.card
             && (self.reels.is_empty() || elapsed.is_some_and(|time| time >= card.delay()))
         {
@@ -133,6 +158,9 @@ impl Scene {
         }
         if let Some(card) = &self.card {
             choices.push(format_choice(None, "DECK", card.selected_label(), false));
+        }
+        if let Some(dice) = &self.dice {
+            choices.push(format_choice(None, "DICE", &dice.selected_label(), false));
         }
         let visible = usize::from(size.1)
             .saturating_sub(4)

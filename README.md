@@ -30,8 +30,8 @@ chance make the ones you hand to it, at the boundaries where they matter:
 when a session starts, before each request you submit, when an agent
 starts a subagent, or after a build fails. RDD makes each draw, applies
 it through the agent's own settings, keeps it until the next boundary,
-and can show it on a terminal instrument: reels, a weighted wheel, or a
-deck of strategy cards.
+and can show it on a terminal instrument: reels, a weighted wheel, dice,
+or a deck of strategy cards.
 
 The randomness is the point. RDD does not look for the best model or the
 cheapest run; it treats the configuration as an experimental variable.
@@ -57,6 +57,7 @@ cargo install --locked --path .
 rdd                    # reels: model, effort, strategy from a sample catalog
 rdd spin --manual      # hold, redraw, and accept
 rdd wheel              # a weighted recovery wheel
+rdd dice 2d6           # dice, with the exact chance of the total
 rdd --json --seed 42   # the same draw as JSON, reproducibly
 ```
 
@@ -101,7 +102,7 @@ rdd watch
 
 Keep a spare pane open and every draw from your integrated agents appears
 on its instrument: reels for model and effort, a dealt card for the
-strategy, the wheel for recovery. Agent sessions get their own lanes. The pane
+strategy, a percentile die and then the wheel for recovery. Agent sessions get their own lanes. The pane
 replays committed decisions and never draws, so closing it affects
 nothing. [Observer](docs/observe.md)
 
@@ -121,7 +122,8 @@ yourself is kept as an override. [Architecture](docs/architecture.md)
   open session.
 - The Claude Code subagent hook covers new `Agent` tool calls; forks,
   agent teams, and resumed subagents keep their native settings.
-- There are no release builds yet. Build from a checkout.
+- Release archives are built for Linux, macOS, and Windows, but none has
+  been published yet. Build from a checkout for now.
 
 ## Documentation
 

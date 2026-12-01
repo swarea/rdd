@@ -8,6 +8,11 @@ links the pull requests that introduced it.
 
 ### Added
 
+- Dice: `rdd dice NdM` rolls independent dice and shows the exact
+  probability of the total. The recovery hook's activation chance is
+  shown as a percentile die, followed by the wheel when it activates,
+  and rolls that do not activate are recorded as well.
+
 - `rdd watch` gives each session its own lane, so draws from concurrent
   sessions animate side by side ([#20]).
 - Pi and OpenCode profiles can define their own strategy cards and deal them

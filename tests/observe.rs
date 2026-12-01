@@ -105,6 +105,10 @@ fn hooks_record_the_presented_decision_without_task_content() {
         wheel["state"],
         if declined { "declined" } else { "advised" }
     );
+    // The percentile roll that activated the wheel is part of the record.
+    assert_eq!(wheel["roll"]["faces"], 100);
+    assert_eq!(wheel["roll"]["threshold"], 100);
+    assert!((1..=100).contains(&wheel["roll"]["values"][0].as_u64().unwrap()));
 
     // The recorded reels select exactly the settings sent to the host.
     let child = &records[1];
@@ -202,4 +206,41 @@ fn watch_streams_records_committed_after_it_starts() {
     watch.kill().unwrap();
     watch.wait().unwrap();
     writer.join().unwrap();
+}
+
+#[test]
+fn recovery_records_rolls_that_do_not_activate_without_responding() {
+    let state = tempfile::tempdir().unwrap();
+    let recovery = tempfile::tempdir().unwrap();
+    let mut responses = 0;
+    for index in 0..40 {
+        let chance = if index < 30 { "1" } else { "0" };
+        let mut command = rdd(state.path());
+        command
+            .args(["hook", "claude", "--chance", chance, "--state-dir"])
+            .arg(recovery.path());
+        let failure = json!({
+            "hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+            "session_id": format!("session-{index}"), "tool_use_id": format!("toolu_{index}"),
+            "tool_input": {"command": "cargo test"},
+            "error": "Exit code 101\nerror: test failed"
+        });
+        responses += usize::from(!send(command, &failure).stdout.is_empty());
+    }
+    let records = journal(state.path());
+    // A chance of 0 draws nothing, so only the 30 rolls at 1% are recorded.
+    assert_eq!(records.len(), 30);
+    for record in &records {
+        assert_eq!(record["roll"]["threshold"], 1);
+        if record["roll"]["values"][0] != 1 {
+            assert_eq!(record["state"], "declined");
+            assert_eq!(record["instrument"], "dice");
+            assert!(record.get("dimensions").is_none());
+        }
+    }
+    let activated = records
+        .iter()
+        .filter(|record| record["roll"]["values"][0] == 1)
+        .count();
+    assert!(responses <= activated);
 }

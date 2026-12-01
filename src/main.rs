@@ -1,4 +1,5 @@
 mod agent;
+mod dice;
 mod entropy;
 mod hook;
 mod integrate;
@@ -27,6 +28,7 @@ const HELP: &str = "RDD — Roulette-Driven Development
 Usage: rdd [spin] [OPTIONS]
        rdd run <codex|claude|opencode>[,...] [OPTIONS] [-- NATIVE_OPTIONS]
        rdd wheel [--sectors FILE] [OPTIONS]
+       rdd dice [NdM] [--seed N] [--json] [--no-animation]
        rdd agents [--json]
        rdd watch [--json]
        rdd hook claude --state-dir PATH [--chance 0..100]
@@ -83,6 +85,7 @@ enum Command {
     Spin(Options),
     Run(Options, RunOptions),
     Wheel(Options, Option<PathBuf>),
+    Dice(Options, dice::Dice),
     Agents(bool),
     Hook(hook::Options),
     HookProfile(PathBuf, bool),
@@ -151,6 +154,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
         Some("wheel") => {
             args.next();
             wheel = true;
+        }
+        Some("dice") => {
+            args.next();
+            return parse_dice(args);
         }
         Some("spin") => {
             args.next();
@@ -283,6 +290,29 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
     } else {
         Ok(Command::Spin(options))
     }
+}
+
+fn parse_dice(args: impl Iterator<Item = OsString>) -> io::Result<Command> {
+    let mut options = Options::default();
+    let mut notation = None;
+    let mut args = args.peekable();
+    while let Some(arg) = args.next() {
+        let arg = utf8(arg, "dice option")?;
+        match arg.as_str() {
+            "--json" => options.json = true,
+            "--no-animation" => options.no_animation = true,
+            "--seed" => {
+                options.seed = Some(parse_seed(&utf8(next(&mut args, "--seed")?, "seed")?)?)
+            }
+            "-h" | "--help" => return Ok(Command::Help),
+            text if !text.starts_with('-') && notation.is_none() => {
+                notation = Some(dice::Dice::parse(text)?)
+            }
+            _ => return Err(invalid(format!("unknown dice argument {arg:?}"))),
+        }
+    }
+    let dice = notation.unwrap_or(dice::Dice { count: 1, faces: 6 });
+    Ok(Command::Dice(options, dice))
 }
 
 fn parse_integration(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
@@ -714,6 +744,66 @@ fn recovery(options: Options, sectors: Option<PathBuf>) -> io::Result<i32> {
     Ok(0)
 }
 
+fn roll(options: Options, dice: dice::Dice) -> io::Result<i32> {
+    let seed = seed(&options)?;
+    let values = dice.roll(seed);
+    let sum = values.iter().map(|&value| u32::from(value)).sum::<u32>();
+    let probability = dice.probability(sum);
+    let mut output = io::stdout().lock();
+    let animated = !options.no_animation;
+    if presentation(&options, animated, output.is_terminal())? {
+        let interrupts = Interrupts::new()?;
+        let exhibit = || terminal::Exhibit {
+            dice: Some(terminal::Roll {
+                title: "",
+                faces: dice.faces,
+                values: values.clone(),
+                threshold: None,
+                probability: (values.len() > 1).then_some(probability),
+                next: None,
+            }),
+            ..Default::default()
+        };
+        let outcome = terminal::show(
+            (),
+            settings("DICE", &options, animated),
+            &interrupts,
+            |_, _| exhibit(),
+            |_, _| None,
+        )?;
+        if let Err(status) = accepted(outcome) {
+            return Ok(status);
+        }
+    }
+    let result = if options.json {
+        serde_json::to_writer(
+            &mut output,
+            &json!({
+                "instrument": "dice", "dice": dice.to_string(), "values": values, "sum": sum,
+                "probability": probability, "seed": seed.to_string(), "applied": false,
+            }),
+        )
+        .map_err(io::Error::from)
+        .and_then(|()| writeln!(output))
+    } else {
+        let faces = values
+            .iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if values.len() > 1 {
+            writeln!(
+                output,
+                "RDD / Dice {dice}\n{faces}\nSum {sum} ({:.2}% for this total)",
+                probability * 100.0
+            )
+        } else {
+            writeln!(output, "RDD / Dice {dice}\n{faces}")
+        }
+    };
+    result.and_then(|()| output.flush()).map(|()| 0)
+}
+
 fn spin(options: Options) -> io::Result<i32> {
     let catalog = Catalog::demo();
     let mut draw = startup_draw(&catalog, &options)?;
@@ -896,6 +986,7 @@ fn main() {
         Command::Spin(options) => spin(options),
         Command::Run(options, run) => launch(options, run),
         Command::Wheel(options, sectors) => recovery(options, sectors),
+        Command::Dice(options, dice) => roll(options, dice),
         Command::Agents(machine) => agents(machine),
         Command::Hook(options) => Ok(hook::run(options)),
         Command::Delegate(pool) => Ok(hook::delegation::run(pool)),

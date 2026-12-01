@@ -9,7 +9,7 @@ use rand_chacha::ChaCha8Rng;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::journal::{self, Dimension, Event as Moment, Instrument, Record, State};
+use crate::journal::{self, Dimension, Event as Moment, Instrument, Record, Roll, State};
 use crate::{entropy, wheel::Wheel};
 
 pub mod delegation;
@@ -136,8 +136,24 @@ fn receive(
     let event_id = event.tool_use_id.as_bytes();
     let activation = entropy::seed(b"recovery-activation-v1", &[source, session, event_id]);
     let mut trigger = ChaCha8Rng::seed_from_u64(activation);
-    if trigger.random_range(0..100) >= options.chance {
-        return Ok((None, None));
+    // A percentile roll: intervene when it is at most the chance. This is
+    // the same event as a value in 0..100 falling below the chance.
+    let roll = trigger.random_range(0..100) + 1;
+    let percentile = Roll {
+        faces: 100,
+        values: vec![roll as u16],
+        threshold: Some(u32::from(options.chance)),
+    };
+    if roll > u32::from(options.chance) {
+        let mut record = Record::new(
+            "claude",
+            Moment::Recovery,
+            State::Declined,
+            Instrument::Dice,
+        );
+        record.session = Some(session_id);
+        record.roll = Some(percentile);
+        return Ok((None, Some(record)));
     }
 
     let session = entropy::digest(b"recovery-session-v1", &[source, session]);
@@ -160,6 +176,7 @@ fn receive(
         Instrument::Wheel,
     );
     record.session = Some(session_id);
+    record.roll = Some(percentile);
     record.dimensions.push(Dimension {
         name: "recovery".into(),
         labels: wheel
