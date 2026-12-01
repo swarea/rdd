@@ -129,7 +129,11 @@ impl Wheel {
     fn pick(&self, seed: u64, excluded: Option<usize>) -> usize {
         let excluded_weight = excluded.map_or(0, |index| u64::from(self.sectors[index].weight));
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        let mut ticket = rng.random_range(0..self.total - excluded_weight);
+        self.sector_for(rng.random_range(0..self.total - excluded_weight), excluded)
+    }
+
+    /// The sector a uniform ticket lands in, skipping an excluded sector.
+    fn sector_for(&self, mut ticket: u64, excluded: Option<usize>) -> usize {
         for (index, sector) in self.sectors.iter().enumerate() {
             if Some(index) == excluded {
                 continue;
@@ -175,6 +179,36 @@ impl<'a> Draw<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_ticket_lands_in_proportion_to_the_weights() {
+        let wheel = Wheel::recovery();
+        let weights = wheel
+            .sectors()
+            .iter()
+            .map(|sector| u64::from(sector.weight));
+        let weights = weights.collect::<Vec<_>>();
+        for excluded in std::iter::once(None).chain((0..weights.len()).map(Some)) {
+            let total = wheel.total - excluded.map_or(0, |index| weights[index]);
+            let mut counts = vec![0u64; weights.len()];
+            for ticket in 0..total {
+                counts[wheel.sector_for(ticket, excluded)] += 1;
+            }
+            for (index, &count) in counts.iter().enumerate() {
+                let expected = if Some(index) == excluded {
+                    0
+                } else {
+                    weights[index]
+                };
+                assert_eq!(count, expected, "excluding {excluded:?}");
+            }
+        }
+        // Seeds keep their outcomes, so saved draws replay.
+        let ids = (1..=3)
+            .map(|seed| wheel.sample(seed).sector().id.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["trace", "rethink", "trace"]);
+    }
 
     #[test]
     fn redraw_excludes_even_a_dominant_sector() {
