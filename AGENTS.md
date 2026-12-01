@@ -23,9 +23,13 @@ specific to RDD.
 - Never add an AI co-author trailer or a "Generated with" footer to a
   commit, pull request, or issue. CI rejects such trailers in pull
   requests.
-- Pull requests say what changed and why, the technical decisions that
-  matter, what was verified, and what was not. Leave out headings that do
-  not apply. Merge by rebase.
+- Pull requests follow the organization's template: what changes, why,
+  the verification actually run, and risk where there is one. Leave out
+  headings that do not apply. Merge by rebase.
+- Write for the reader of each surface. Records keep durable engineering
+  facts, not session narratives, tool workflow, or local environment
+  details. Limitations that affect users stay easy to find; resolved
+  problems and hypothetical risks do not need repeating.
 - State evidence at its actual level: settings requested from a host,
   configured by it, or observed in a provider request; a fixture provider
   or a real one; and the host version.

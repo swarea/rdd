@@ -64,8 +64,10 @@ Commit subjects follow the
 pi draws with native settings`. Keep bodies short and put verification
 in the pull request.
 
-A pull request explains what changed and why, how it was verified, and
-what was not verified. Leave out headings that do not apply.
+A pull request follows the
+[organization's template](https://github.com/swarea/.github/blob/main/.github/PULL_REQUEST_TEMPLATE.md):
+what changes, why, the checks actually run, and risk where there is one.
+Leave out headings that do not apply.
 
 The repository allows rebase merges only and deletes merged branches.
 Wiki, discussions, and projects are off. [AGENTS.md](AGENTS.md) holds the
