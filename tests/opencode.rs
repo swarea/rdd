@@ -232,3 +232,34 @@ fn timed_redraws_are_an_opencode_policy() {
     assert_eq!(pi.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&pi.stderr).contains("redraw_after_seconds"));
 }
+
+#[test]
+fn hosts_keep_their_own_reasoning_identifiers() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    // A level or variant RDD has never seen stays drawable, in host order.
+    let mut catalog = snapshot(false, Value::Null);
+    catalog["current"]["efforts"] = json!(["off", "low", "deep-think", "low"]);
+    for host in ["pi", "opencode"] {
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..60 {
+            let value = decision(&draw(host, &profile, catalog.clone()));
+            let reels = value["dimensions"].as_array().unwrap();
+            let effort = reels.iter().find(|item| item["name"] == "effort").unwrap();
+            assert_eq!(
+                effort["labels"],
+                json!(["off", "low", "deep-think"]),
+                "{host}"
+            );
+            seen.insert(value["effort"].as_str().unwrap().to_owned());
+        }
+        assert!(seen.contains("deep-think"), "{host}");
+    }
+    // Pi always reports at least one level; an empty list is refused there.
+    catalog["current"]["efforts"] = json!([]);
+    assert_eq!(draw("pi", &profile, catalog.clone()).status.code(), Some(2));
+    assert_eq!(
+        decision(&draw("opencode", &profile, catalog))["effort"],
+        Value::Null
+    );
+}

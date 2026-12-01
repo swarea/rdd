@@ -14,8 +14,6 @@ use serde::Deserialize;
 use crate::agent::{invalid, valid_id};
 use crate::sample::{Agent, Catalog, Choice, Model, Strategy, builtin_strategies};
 
-const PI_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Host {
     Pi,
@@ -387,27 +385,16 @@ impl Candidate {
             }
             self.efforts.retain(|effort| efforts.contains(effort));
         }
-        let levels = match host {
-            Host::Pi => PI_LEVELS
-                .iter()
-                .filter(|level| self.efforts.iter().any(|effort| effort == **level))
-                .map(|level| Choice::named(level))
-                .collect::<Vec<_>>(),
-            // OpenCode variants are provider-specific and keep the host's order.
-            // A model without variants runs at its provider default.
-            Host::OpenCode => {
-                let mut seen = Vec::<&String>::new();
-                self.efforts
-                    .iter()
-                    .filter(|effort| {
-                        let fresh = !seen.contains(effort);
-                        seen.push(effort);
-                        fresh
-                    })
-                    .map(|effort| Choice::named(effort))
-                    .collect()
+        // Keep the host's own identifiers and order: Pi's thinking levels for
+        // this model, or OpenCode's provider-specific variants. A value RDD
+        // has not seen before is still the host's to define.
+        let mut levels = Vec::<Choice>::new();
+        for effort in &self.efforts {
+            if levels.iter().all(|choice| &choice.id != effort) {
+                levels.push(Choice::named(effort));
             }
-        };
+        }
+        // An OpenCode model without variants runs at its provider default.
         if levels.is_empty() && host == Host::Pi {
             return Err(invalid(format!(
                 "no supported effort for {}/{}",

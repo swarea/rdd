@@ -10,6 +10,14 @@ use serde_json::{Map, Value, json};
 use crate::journal::{Dimension, Event as Moment, Instrument, Record, State};
 use crate::{agent::invalid, entropy};
 
+/// The values Claude Code's Agent tool accepts for `model` and `effort`, as
+/// declared in its input schema in Claude Code 2.1.333. Claude Code does not
+/// publish a listing to discover them from, so they are maintained here.
+/// Claude Code still resolves each alias and enforces the efforts a model
+/// supports; RDD only refuses values the tool would never accept.
+pub const MODEL_ALIASES: &[&str] = &["haiku", "sonnet", "opus", "fable"];
+pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
 pub struct Pool(BTreeMap<String, Vec<Option<String>>>);
 
 impl Pool {
@@ -20,14 +28,14 @@ impl Pool {
                 Some((model, effort)) => (model, Some(effort)),
                 None => (candidate.as_str(), None),
             };
-            if !matches!(model, "haiku" | "sonnet" | "opus")
-                || effort.is_some_and(|effort| {
-                    !matches!(effort, "low" | "medium" | "high" | "xhigh" | "max")
-                })
+            if !MODEL_ALIASES.contains(&model)
+                || effort.is_some_and(|effort| !EFFORTS.contains(&effort))
             {
-                return Err(invalid(
-                    "use --candidate with a Claude Code alias (haiku, sonnet, opus) and optional /EFFORT",
-                ));
+                return Err(invalid(format!(
+                    "{candidate:?} is not a Claude Code Agent model alias ({}) with an optional /effort ({})",
+                    MODEL_ALIASES.join(", "),
+                    EFFORTS.join(", ")
+                )));
             }
             models
                 .entry(model.to_owned())
