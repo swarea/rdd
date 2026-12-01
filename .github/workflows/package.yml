@@ -1,0 +1,77 @@
+name: Package
+
+# Builds release archives as workflow artifacts. It publishes nothing.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/package.yml
+      - scripts/third-party-licenses.py
+      - Cargo.toml
+      - Cargo.lock
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, archive: tar.gz, run: true }
+          - { os: macos-latest, target: aarch64-apple-darwin, archive: tar.gz, run: true }
+          - { os: macos-latest, target: x86_64-apple-darwin, archive: tar.gz, run: false }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, archive: zip, run: true }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - run: rustup toolchain install 1.88.0 --profile minimal --target ${{ matrix.target }}
+      - if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo +1.88.0 build --locked --release --target ${{ matrix.target }}
+      - name: Assemble archive
+        run: |
+          python=$(command -v python3 || command -v python)
+          version=$(cargo +1.88.0 metadata --locked --no-deps --format-version 1 \
+            | "$python" -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')
+          name="rdd-$version-${{ matrix.target }}"
+          binary="target/${{ matrix.target }}/release/rdd"
+          [ -f "$binary.exe" ] && binary="$binary.exe"
+          if [ "${{ matrix.run }}" = true ]; then
+            "$binary" --version
+            "$binary" --json --seed 42
+          fi
+          mkdir -p "dist/$name"
+          cp "$binary" README.md LICENSE "dist/$name/"
+          "$python" scripts/third-party-licenses.py ${{ matrix.target }} > "dist/$name/THIRD-PARTY-LICENSES.txt"
+          cd dist
+          if [ "${{ matrix.archive }}" = zip ]; then
+            7z a -tzip "$name.zip" "$name" > /dev/null
+          else
+            tar -czf "$name.tar.gz" "$name"
+          fi
+          rm -r "$name"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rdd-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  checksums:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum rdd-* | tee SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: SHA256SUMS
+          path: dist/SHA256SUMS
+          if-no-files-found: error

@@ -1,18 +1,29 @@
 # Distribution
 
-Build with `cargo build --release --locked`. For an eventual GitHub release,
-build on each target OS and archive `rdd` (or `rdd.exe`), the README, and the
-license notices. Use `rdd-VERSION-TARGET.tar.gz` on Linux and macOS and
-`rdd-VERSION-TARGET.zip` on Windows. Include SHA-256 checksums. A downloaded
-binary should run `rdd --version` and `rdd --json --seed 42` without Cargo.
+The Package workflow builds release archives on demand (Actions → Package →
+Run workflow) and for pull requests that change packaging or dependencies.
+It uploads them as workflow artifacts and publishes nothing.
 
-The current matrix builds Linux, macOS, and Windows targets and runs headless
-tests. Qualify the target architectures, Linux libc baseline, and interactive
-console behavior before advertising release binaries on those targets.
+| Target | Archive | Smoke test |
+| --- | --- | --- |
+| `x86_64-unknown-linux-musl` | `rdd-VERSION-TARGET.tar.gz` | `--version`, `--json --seed 42` |
+| `aarch64-apple-darwin` | `rdd-VERSION-TARGET.tar.gz` | `--version`, `--json --seed 42` |
+| `x86_64-apple-darwin` | `rdd-VERSION-TARGET.tar.gz` | Cross-built, not run |
+| `x86_64-pc-windows-msvc` | `rdd-VERSION-TARGET.zip` | `--version`, `--json --seed 42` |
+
+Each archive holds the `rdd` binary, the README, the license, and
+`THIRD-PARTY-LICENSES.txt` with the license texts of the crates linked for
+that target, collected by `scripts/third-party-licenses.py`. A separate
+`SHA256SUMS` artifact covers all archives. The Linux binary is statically
+linked against musl, so it does not depend on the host's glibc version.
+Interactive console behavior on each target still needs a manual check
+before release binaries are advertised.
+
+To build from a checkout instead, use `cargo build --release --locked`.
 
 The `rdd` registry name is occupied. A future Cargo package can use
 `roulette-driven-development` while keeping its binary named `rdd`. Check
 namespace availability when publishing. Homebrew and Scoop can install
-from checksummed release archives once those assets exist.
+from checksummed release archives once a release exists.
 
 [Registry entry for rdd](https://crates.io/crates/rdd)
