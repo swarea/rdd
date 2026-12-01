@@ -1,0 +1,311 @@
+//! Install RDD's Claude Code hooks and read their user profile.
+//!
+//! The installer owns only handlers whose command reads an RDD profile. The
+//! hooks read that profile at each event, so preferences change without a
+//! reinstall, and an absent profile keeps Claude Code's native behavior.
+
+use std::env;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use super::delegation::Pool;
+use crate::agent::invalid;
+use crate::integrate::Action;
+
+const DELEGATE: &str = " hook claude-delegate --profile ";
+const RECOVER: &str = " hook claude --profile ";
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Delegation {
+    #[default]
+    Native,
+    Recursive,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Preference {
+    model: String,
+    efforts: Option<Vec<String>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Profile {
+    models: Vec<Preference>,
+    delegation: Delegation,
+    recovery_chance: u8,
+}
+
+impl Profile {
+    pub fn load(path: &Path) -> io::Result<Self> {
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => return Err(error),
+        };
+        let mut bytes = Vec::new();
+        file.take(64 * 1024 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > 64 * 1024 {
+            return Err(invalid("Claude Code profile is too large"));
+        }
+        let profile: Self = serde_json::from_slice(&bytes)
+            .map_err(|error| invalid(format!("invalid Claude Code profile: {error}")))?;
+        if profile.recovery_chance > 100 {
+            return Err(invalid("recovery_chance must be from 0 to 100"));
+        }
+        if profile.delegation == Delegation::Recursive {
+            profile.pool()?;
+        }
+        Ok(profile)
+    }
+
+    pub fn recovery_chance(&self) -> u8 {
+        self.recovery_chance
+    }
+
+    /// The candidate pool for new subagents, or `None` to stay native.
+    pub fn delegation(&self) -> io::Result<Option<Pool>> {
+        if self.delegation == Delegation::Native {
+            return Ok(None);
+        }
+        self.pool().map(Some)
+    }
+
+    fn pool(&self) -> io::Result<Pool> {
+        let mut candidates = Vec::new();
+        for preference in &self.models {
+            match &preference.efforts {
+                None => candidates.push(preference.model.clone()),
+                Some(efforts) if efforts.is_empty() => {
+                    return Err(invalid(format!("{} lists no efforts", preference.model)));
+                }
+                Some(efforts) => candidates.extend(
+                    efforts
+                        .iter()
+                        .map(|effort| format!("{}/{effort}", preference.model)),
+                ),
+            }
+        }
+        Pool::new(candidates)
+    }
+
+    fn summary(&self) -> String {
+        let delegation = match self.delegation {
+            Delegation::Native => "Subagents stay native".to_owned(),
+            Delegation::Recursive => format!(
+                "New subagents draw among {} model{}",
+                self.models.len(),
+                if self.models.len() == 1 { "" } else { "s" }
+            ),
+        };
+        let recovery = match self.recovery_chance {
+            0 => "recovery is off".to_owned(),
+            chance => format!("recovery activates on {chance}% of eligible failures"),
+        };
+        format!("{delegation}, and {recovery}")
+    }
+}
+
+fn settings_path(explicit: Option<PathBuf>) -> io::Result<PathBuf> {
+    let path = match explicit {
+        Some(path) => path,
+        None => match env::var_os("CLAUDE_CONFIG_DIR").filter(|value| !value.is_empty()) {
+            Some(directory) => PathBuf::from(directory).join("settings.json"),
+            None => env::home_dir()
+                .ok_or_else(|| invalid("cannot find the home directory"))?
+                .join(".claude")
+                .join("settings.json"),
+        },
+    };
+    if !path.is_absolute() {
+        return Err(invalid("use an absolute Claude Code settings path"));
+    }
+    Ok(path)
+}
+
+fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+fn owned(handler: &Value) -> bool {
+    handler
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|command| command.contains(DELEGATE) || command.contains(RECOVER))
+}
+
+/// Handler groups that RDD installs, keyed by hook event.
+fn handlers(program: &str, profile: &str) -> [(&'static str, Value); 2] {
+    let handler = |matcher: &str, operation: &str| {
+        json!({
+            "matcher": matcher,
+            "hooks": [{
+                "type": "command",
+                "command": format!("{}{operation}{}", quote(program), quote(profile)),
+                "timeout": 5
+            }]
+        })
+    };
+    [
+        ("PreToolUse", handler("Agent", DELEGATE)),
+        ("PostToolUseFailure", handler("Bash", RECOVER)),
+    ]
+}
+
+/// Remove RDD-owned handlers and return how many were present.
+fn strip(hooks: &mut Map<String, Value>) -> io::Result<Vec<Value>> {
+    let mut removed = Vec::new();
+    for event in ["PreToolUse", "PostToolUseFailure"] {
+        let Some(groups) = hooks.get_mut(event) else {
+            continue;
+        };
+        let groups = groups
+            .as_array_mut()
+            .ok_or_else(|| invalid(format!("hooks.{event} is not a list")))?;
+        for group in groups.iter_mut() {
+            if let Some(list) = group.get_mut("hooks").and_then(Value::as_array_mut) {
+                for handler in list.extract_if(.., |handler| owned(handler)) {
+                    removed.push(handler);
+                }
+            }
+        }
+        groups.retain(|group| {
+            group
+                .get("hooks")
+                .and_then(Value::as_array)
+                .is_none_or(|list| !list.is_empty())
+        });
+        if groups.is_empty() {
+            hooks.shift_remove(event);
+        }
+    }
+    Ok(removed)
+}
+
+pub fn integrate(action: Action, explicit: Option<PathBuf>) -> io::Result<i32> {
+    let path = settings_path(explicit)?;
+    let profile = path.with_file_name("rdd.json");
+    let original = match fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let mut settings = match &original {
+        Some(bytes) => serde_json::from_slice::<Value>(bytes)
+            .map_err(|error| invalid(format!("cannot read {}: {error}", path.display())))?,
+        None => json!({}),
+    };
+    let root = settings
+        .as_object_mut()
+        .ok_or_else(|| invalid(format!("{} is not a JSON object", path.display())))?;
+    let hooks = root
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| invalid("the settings hooks entry is not an object"))?;
+
+    let program = env::current_exe()?;
+    let program = program
+        .to_str()
+        .ok_or_else(|| invalid("RDD executable path must be Unicode"))?;
+    let profile_text = profile
+        .to_str()
+        .ok_or_else(|| invalid("profile path must be Unicode"))?;
+    let expected = handlers(program, profile_text);
+    let present = strip(hooks)?;
+    // Hand-written RDD handlers would patch the same Agent input or advise twice.
+    let manual = hooks
+        .values()
+        .filter_map(Value::as_array)
+        .flatten()
+        .any(|group| {
+            group
+                .get("hooks")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|handler| handler.get("command").and_then(Value::as_str))
+                .any(|command| {
+                    command.contains(" hook claude-delegate ") || command.contains(" hook claude ")
+                })
+        });
+    let installed = match action {
+        Action::Status => {
+            let current = expected
+                .iter()
+                .map(|(_, group)| group["hooks"][0].clone())
+                .collect::<Vec<_>>();
+            if !present.is_empty() && present != current {
+                println!(
+                    "The hooks come from another RDD build or profile path. Run rdd integrate claude enable to update them."
+                );
+            }
+            !present.is_empty()
+        }
+        Action::Enable | Action::Disable => {
+            let enable = matches!(action, Action::Enable);
+            if enable {
+                for (event, group) in expected {
+                    hooks
+                        .entry(event)
+                        .or_insert_with(|| json!([]))
+                        .as_array_mut()
+                        .unwrap()
+                        .push(group);
+                }
+            }
+            if hooks.is_empty() {
+                root.shift_remove("hooks");
+            }
+            if enable || !present.is_empty() {
+                write(&path, &settings, original.is_some())?;
+            }
+            enable
+        }
+    };
+    println!(
+        "Claude Code subagent and recovery hooks {} in {}",
+        if installed {
+            "installed"
+        } else {
+            "not installed"
+        },
+        path.display()
+    );
+    if manual && !matches!(action, Action::Disable) {
+        println!(
+            "These settings also contain RDD hooks configured by hand. Remove them so each event has one RDD handler."
+        );
+    }
+    if !matches!(action, Action::Disable) {
+        let summary = match Profile::load(&profile) {
+            Ok(value) if !profile.exists() => format!("absent. {}", value.summary()),
+            Ok(value) => value.summary(),
+            Err(error) => error.to_string(),
+        };
+        println!("Profile {} {summary}", profile.display());
+    }
+    Ok(0)
+}
+
+fn write(path: &Path, settings: &Value, existed: bool) -> io::Result<()> {
+    let parent = path.parent().unwrap();
+    fs::create_dir_all(parent)?;
+    let mut file = tempfile::Builder::new()
+        .prefix(".rdd-settings-")
+        .tempfile_in(parent)?;
+    serde_json::to_writer_pretty(&mut file, settings)?;
+    file.write_all(b"\n")?;
+    if existed {
+        file.as_file()
+            .set_permissions(fs::metadata(path)?.permissions())?;
+    }
+    file.persist(path)?;
+    Ok(())
+}

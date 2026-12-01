@@ -13,6 +13,7 @@ use crate::journal::{self, Dimension, Event as Moment, Instrument, Record, State
 use crate::{entropy, wheel::Wheel};
 
 pub mod delegation;
+pub mod settings;
 
 const MAX_EVENT: u64 = 256 * 1024;
 const COOLDOWN_SECONDS: u64 = 60;
@@ -39,6 +40,28 @@ struct Event {
 #[derive(Deserialize)]
 struct ToolInput {
     command: String,
+}
+
+/// Run a hook installed by `rdd integrate claude`, configured by its profile.
+pub fn run_profile(profile: &std::path::Path, delegate: bool) -> i32 {
+    let profile = match settings::Profile::load(profile) {
+        Ok(profile) => profile,
+        Err(error) => return respond(Err(error)),
+    };
+    if delegate {
+        return match profile.delegation() {
+            Ok(Some(pool)) => delegation::run(Ok(pool)),
+            Ok(None) => 0,
+            Err(error) => respond(Err(error)),
+        };
+    }
+    match journal::directory() {
+        Some(state) if profile.recovery_chance() > 0 => run(Options {
+            state_dir: state.join("recovery"),
+            chance: profile.recovery_chance(),
+        }),
+        _ => 0,
+    }
 }
 
 pub fn run(options: Options) -> i32 {
