@@ -22,11 +22,25 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
           BODY: ${{ github.event.pull_request.body }}
         run: |
-          pattern='co-authored-by:.*(claude|anthropic|codex|openai|copilot|gemini|cursor|noreply@anthropic|noreply@openai)|generated (with|by) \[?(claude|codex|copilot|gemini|cursor|chatgpt)|🤖'
+          # Only real trailers and footer lines count. Policy text that quotes
+          # them inline or in code blocks is allowed.
+          ai='(claude|anthropic|codex|openai|copilot|gemini|cursor|chatgpt)'
+          trailer="^co-authored-by:.*${ai}"
+          footer="^[[:space:]]*(🤖[[:space:]]*)?generated (with|by) \\[?${ai}"
           found=0
-          if git log --format='%H%n%B' "$BASE..$HEAD" | grep -inE "$pattern"; then found=1; fi
-          if printf '%s\n' "$BODY" | grep -inE "$pattern"; then found=1; fi
+          for commit in $(git rev-list "$BASE..$HEAD"); do
+            if git log -1 --format='%(trailers:only,unfold)' "$commit" | grep -iqE "$trailer" ||
+               git log -1 --format='%B' "$commit" | grep -iqE "$footer"; then
+              echo "::error::Commit $commit carries AI attribution"
+              found=1
+            fi
+          done
+          prose=$(printf '%s\n' "$BODY" | awk '/^[[:space:]]*```/ { fenced = !fenced; next } !fenced' | sed 's/`[^`]*`//g')
+          if printf '%s\n' "$prose" | grep -iqE "^[[:space:]]*co-authored-by:.*${ai}|$footer"; then
+            echo "::error::The pull request description carries AI attribution"
+            found=1
+          fi
           if [ "$found" = 1 ]; then
-            echo "::error::Remove AI co-author trailers and tool footers (see AGENTS.md)."
+            echo "Remove AI co-author trailers and tool footers (see AGENTS.md)."
             exit 1
           fi
