@@ -32,6 +32,7 @@ fn catalog_timeout_terminates_the_app_server_behind_a_cmd_wrapper() {
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_rdd"))
+        .env("RDD_JOURNAL", "off")
         .current_dir(&fixture.0)
         .env("PATH", path)
         .env("RDD_TEST_PID_FILE", &pid_file)

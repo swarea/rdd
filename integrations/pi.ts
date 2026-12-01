@@ -13,6 +13,9 @@ type Decision = {
   effort: Level;
   strategy: string;
   guidance: string;
+  seed?: string;
+  fingerprint?: string;
+  dimensions?: unknown[];
 };
 
 // committed: applied by this draw. retained: a held draw confirmed or restored
@@ -58,6 +61,32 @@ function sample(snapshot: object, signal?: AbortSignal): Promise<Decision | null
     child.stdin?.on("error", () => {});
     child.stdin?.end(JSON.stringify(snapshot));
   });
+}
+
+// Report the request's outcome to RDD's local decision record for observers.
+// Recording is optional and never delays or fails the request.
+function record(ctx: ExtensionContext, state: string, decision?: Decision, fresh = false) {
+  try {
+    const child = execFile(installation.program, ["__record"], { timeout: 1500, windowsHide: true }, () => {});
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(JSON.stringify({
+      v: 1,
+      time_ms: 0,
+      host: "pi",
+      event: "request",
+      session: ctx.sessionManager.getSessionId(),
+      state,
+      instrument: "reels",
+      dimensions: fresh ? decision?.dimensions ?? [] : [],
+      selection: decision
+        ? { provider: decision.provider, model: decision.model, effort: decision.effort, strategy: decision.strategy }
+        : {},
+      ...(fresh && decision?.seed ? { seed: decision.seed } : {}),
+      ...(fresh && decision?.fingerprint ? { fingerprint: decision.fingerprint } : {}),
+    }));
+  } catch {
+    // Observation is optional.
+  }
 }
 
 function describe(commitment: Commitment) {
@@ -227,6 +256,8 @@ export default function rdd(pi: ExtensionAPI) {
         throw new Error("sampler held a draw that this session does not have");
       }
       report(ctx, describe(commitment));
+      record(ctx, decision ? "configured" : commitment.state === "overridden" ? "overridden" : "held",
+        commitment.decision, decision !== null);
       event.systemPromptOptions.promptGuidelines.push(
         `RDD approach for this request. ${commitment.decision.guidance} Apply this guidance within the user's task, requested output format, repository instructions, and existing permissions.`,
       );
@@ -234,6 +265,7 @@ export default function rdd(pi: ExtensionAPI) {
       // Leave the request to Pi and show it as unmanaged rather than keep an old draw.
       commitment = undefined;
       report(ctx, `RDD unmanaged. ${error instanceof Error ? error.message : "Unexpected error"}`, true);
+      record(ctx, "unmanaged");
     }
   });
 }

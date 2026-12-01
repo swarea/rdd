@@ -134,6 +134,7 @@ pub fn frame(
     catalog: &str,
     layout: Layout,
     palette: Palette,
+    observing: bool,
 ) -> Frame {
     let views = reels
         .iter()
@@ -161,7 +162,7 @@ pub fn frame(
             available,
             rows >= 12,
             views,
-            elapsed.is_some(),
+            (elapsed.is_some(), observing),
             catalog,
             palette,
         )
@@ -169,7 +170,14 @@ pub fn frame(
         let width = available.min(43);
         (
             width,
-            compact(width, rows, views, elapsed.is_some(), catalog, palette),
+            compact(
+                width,
+                rows,
+                views,
+                (elapsed.is_some(), observing),
+                catalog,
+                palette,
+            ),
         )
     };
     place((columns, rows), width, lines)
@@ -188,7 +196,7 @@ fn wide(
     available: usize,
     tall: bool,
     views: &[ReelView<'_>],
-    started: bool,
+    (started, observing): (bool, bool),
     catalog: &str,
     palette: Palette,
 ) -> (usize, Vec<String>) {
@@ -246,7 +254,7 @@ fn wide(
     if tall {
         lines.push(String::new());
     }
-    lines.push(palette.dim(&controls(views, started, width)));
+    lines.push(palette.dim(&controls(views, started, observing, width)));
     (width, lines)
 }
 
@@ -254,11 +262,11 @@ fn compact(
     width: usize,
     rows: u16,
     views: &[ReelView<'_>],
-    started: bool,
+    (started, observing): (bool, bool),
     catalog: &str,
     palette: Palette,
 ) -> Vec<String> {
-    let hint = palette.dim(&controls(views, started, width));
+    let hint = palette.dim(&controls(views, started, observing, width));
     if usize::from(rows) < views.len() + 1 || width < 13 {
         let current = if started {
             views
@@ -293,14 +301,22 @@ fn compact(
     lines
 }
 
-fn controls(views: &[ReelView<'_>], started: bool, width: usize) -> String {
-    let (wide, compact, short) = if !started {
+fn controls(views: &[ReelView<'_>], started: bool, observing: bool, width: usize) -> String {
+    let complete = views.iter().all(|view| view.locked);
+    let (wide, compact, short) = if observing {
+        // The agent already runs with this draw. The instrument only replays it.
+        if complete {
+            ("Committed draw", "Committed", "Committed")
+        } else {
+            ("Replaying committed draw", "Replaying draw", "Replay")
+        }
+    } else if !started {
         (
             "Enter / Space  Spin     Esc  Cancel",
             "Enter Spin  Esc Cancel",
             "Enter Spin",
         )
-    } else if views.iter().all(|view| view.locked) {
+    } else if complete {
         ("Draw complete", "Draw complete", "Complete")
     } else {
         (
@@ -394,7 +410,12 @@ mod tests {
                 .collect::<Vec<_>>();
             for columns in 1..74 {
                 for rows in 1..16 {
-                    for layout in [Layout::Auto, Layout::Stacked, Layout::Focused] {
+                    for (layout, observing) in [
+                        (Layout::Auto, false),
+                        (Layout::Stacked, false),
+                        (Layout::Focused, false),
+                        (Layout::Auto, true),
+                    ] {
                         let frame = frame(
                             (columns, rows),
                             &reels,
@@ -402,6 +423,7 @@ mod tests {
                             "AGENT STARTUP",
                             layout,
                             palette,
+                            observing,
                         );
                         assert!(frame.top as usize + frame.lines.len() <= rows as usize);
                         for line in frame.lines {

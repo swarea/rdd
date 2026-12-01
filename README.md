@@ -57,6 +57,17 @@ request. Tool calls and queued continuations keep the current draw. Use
 `/rdd off` to pause sampling or `rdd integrate pi disable` to remove the
 extension. [Pi setup and profile](docs/pi.md)
 
+## Watch
+
+```sh
+rdd watch
+```
+
+Keep a pane open to see real draws from integrated agents as they happen.
+Each Pi request, Claude Code delegation, recovery, and `rdd run` replays
+its committed outcome on the reels or the wheel, while the agent carries
+on. [Observer and decision records](docs/observe.md)
+
 ## Recover
 
 An opt-in Claude Code hook can draw a recovery approach after a failed

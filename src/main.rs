@@ -3,6 +3,7 @@ mod entropy;
 mod hook;
 mod interaction;
 mod interrupt;
+mod journal;
 mod motion;
 mod pi;
 mod sample;
@@ -27,6 +28,7 @@ Usage: rdd [spin] [OPTIONS]
        rdd run <codex|claude|opencode>[,...] [OPTIONS] [-- NATIVE_OPTIONS]
        rdd wheel [--sectors FILE] [OPTIONS]
        rdd agents [--json]
+       rdd watch [--json]
        rdd hook claude --state-dir PATH [--chance 0..100]
        rdd hook claude-delegate --candidate MODEL[/EFFORT] ...
        rdd integrate pi [status|enable|disable] [--agent-dir PATH]
@@ -37,7 +39,8 @@ Usage: rdd [spin] [OPTIONS]
   --strategy-wheel Present startup strategy separately on a wheel
   --replay <FILE>  Reproduce an earlier JSON preview
   --no-animation   Use immediate presentation
-  --json           Write one result to stdout (spin, wheel, or run --dry-run)
+  --json           Write one result to stdout (spin, wheel, or run --dry-run),
+                   or stream decision records from rdd watch
   --seed <u64>     Replay against the same candidate catalog
   -h, --help       Print help
   -V, --version    Print version
@@ -83,6 +86,8 @@ enum Command {
     Delegate(io::Result<hook::delegation::Pool>),
     IntegratePi(pi::Action, Option<PathBuf>),
     PiDraw(PathBuf),
+    Watch(bool),
+    Record,
     Help,
     Version,
 }
@@ -108,6 +113,22 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
         Some("hook") => {
             args.next();
             return parse_hook(args);
+        }
+        Some("__record") => {
+            args.next();
+            return match args.next() {
+                None => Ok(Command::Record),
+                Some(_) => Err(invalid("__record reads one decision from stdin")),
+            };
+        }
+        Some("watch") => {
+            args.next();
+            return match (args.next(), args.next()) {
+                (None, None) => Ok(Command::Watch(false)),
+                (Some(flag), None) if flag == "--json" => Ok(Command::Watch(true)),
+                (Some(flag), None) if flag == "--help" || flag == "-h" => Ok(Command::Help),
+                _ => Err(invalid("use rdd watch or rdd watch --json")),
+            };
         }
         Some("agents") => {
             args.next();
@@ -699,12 +720,52 @@ fn launch(options: Options, run: RunOptions) -> io::Result<i32> {
         return Ok(i32::from(status));
     }
     let harness = draw.harness().unwrap();
+    let mut record = journal::Record::new(
+        harness.command(),
+        if launch.is_resume() {
+            journal::Event::Request
+        } else {
+            journal::Event::Startup
+        },
+        journal::State::Requested,
+        journal::Instrument::Reels,
+    )
+    .with_draw(&draw);
+    record.session = launch.session().map(str::to_owned);
+    journal::append(&record);
     agent::execute(command).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("could not start {}: {error}", harness.label()),
         )
     })
+}
+
+fn watch(machine: bool) -> io::Result<i32> {
+    let interrupts = Interrupts::new()?;
+    if !machine {
+        if !terminal::available() {
+            return Err(invalid(
+                "rdd watch needs a terminal. Use rdd watch --json for a stream",
+            ));
+        }
+        return terminal::watch(&interrupts);
+    }
+    // Stream decisions committed after the observer starts.
+    let (mut follower, _) = journal::Follower::open(0);
+    let mut output = io::stdout().lock();
+    while interrupts.status().is_none() {
+        for record in follower.poll() {
+            serde_json::to_writer(&mut output, &record)?;
+            writeln!(output)?;
+        }
+        match output.flush() {
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(0),
+            result => result?,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(0)
 }
 
 fn write_record(draw: &Draw<'_>, output: &mut impl Write) -> io::Result<()> {
@@ -740,6 +801,8 @@ fn main() {
         Command::Delegate(pool) => Ok(hook::delegation::run(pool)),
         Command::IntegratePi(action, directory) => pi::integrate(action, directory),
         Command::PiDraw(path) => pi::draw(&path),
+        Command::Watch(machine) => watch(machine),
+        Command::Record => journal::submit(),
         Command::Help => write!(io::stdout().lock(), "{HELP}").map(|()| 0),
         Command::Version => {
             writeln!(io::stdout().lock(), "rdd {}", env!("CARGO_PKG_VERSION")).map(|()| 0)

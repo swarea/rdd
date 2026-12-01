@@ -25,6 +25,7 @@ fn event() -> Value {
 fn deliver(event: &Value, candidates: &[&str], force: bool) -> Option<Value> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_rdd"));
     command
+        .env("RDD_JOURNAL", "off")
         .args(["hook", "claude-delegate"])
         .env_remove("CLAUDE_CODE_SUBAGENT_MODEL_FORCE")
         .stdin(Stdio::piped())
@@ -104,6 +105,7 @@ fn invalid_hook_configuration_cannot_block_the_native_tool_call() {
         &["--unknown"][..],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_rdd"))
+            .env("RDD_JOURNAL", "off")
             .args(["hook", "claude-delegate"])
             .args(options)
             .output()

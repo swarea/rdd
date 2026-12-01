@@ -92,14 +92,26 @@ impl View {
         }
     }
 
-    pub fn frame(&self, size: (u16, u16), elapsed: Option<f64>, palette: Palette) -> Frame {
+    pub fn frame(
+        &self,
+        size: (u16, u16),
+        elapsed: Option<f64>,
+        palette: Palette,
+        observing: bool,
+    ) -> Frame {
         let available = usize::from(size.0.saturating_sub(1));
         let width = available.min(56);
         let position = self.position(elapsed.unwrap_or(self.delay));
         let active = self.sector(0.0, position);
         let settled = elapsed.is_some_and(|time| time >= self.stop());
         let title = format!("RDD / {} WHEEL", self.dial.title);
-        let hint = if settled {
+        let hint = if observing {
+            if settled {
+                "Committed draw"
+            } else {
+                "Replaying committed draw"
+            }
+        } else if settled {
             "Draw complete"
         } else if elapsed.is_some() {
             "Enter / Space  Skip     Esc  Cancel"

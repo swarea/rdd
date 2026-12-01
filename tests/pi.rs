@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 fn setup(directory: &Path, action: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rdd"))
+        .env("RDD_JOURNAL", "off")
         .args(["integrate", "pi", action, "--agent-dir"])
         .arg(directory)
         .output()
@@ -19,6 +20,7 @@ fn draw(profile: &Path, elapsed: Option<u32>) -> Output {
 
 fn draw_holding(profile: &Path, elapsed: Option<u32>, retained: Value) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_rdd"))
+        .env("RDD_JOURNAL", "off")
         .arg("__pi-draw")
         .arg(profile)
         .stdin(Stdio::piped())

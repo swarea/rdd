@@ -2,6 +2,7 @@ mod dial;
 mod platform;
 mod scene;
 mod view;
+mod watch;
 
 use std::env;
 use std::io::{self, IsTerminal, Write};
@@ -14,6 +15,7 @@ pub use dial::Dial;
 use scene::Scene;
 pub use scene::{Exhibit, Strip};
 use view::{Frame, Palette};
+pub use watch::watch;
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(25);
 const IDLE_POLL: Duration = Duration::from_millis(100);

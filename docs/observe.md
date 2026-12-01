@@ -1,0 +1,55 @@
+# Watch decisions
+
+Open a spare terminal pane and run:
+
+```sh
+rdd watch
+```
+
+Integrated agents keep working in their own terminals. Each fresh draw
+from Pi requests, Claude Code delegations, Claude Code recovery, and
+`rdd run` appears in the pane through its instrument: reels for model,
+effort, and strategy, the wheel for recovery. The instrument replays the
+committed outcome. It does not draw again, and the agent never waits for
+it. When several draws arrive during one animation, the newest plays and
+the rest go straight to the history.
+
+The history lists recent decisions with their host, session, selection,
+and state. Held draws, native overrides, and unmanaged requests appear
+there without an animation, since no new draw took place. Use Up and Down
+to select an entry and Enter to replay it. Enter or Space also skips the
+current motion. Esc or `q` closes the pane. Closing it affects no agent.
+
+`rdd watch --json` streams new records as JSON lines for scripts.
+
+## States
+
+| State | Meaning |
+| --- | --- |
+| `requested` | Passed to the host as launch options or tool input |
+| `configured` | The host reported the drawn settings as set (Pi) |
+| `held` | An earlier draw stays in effect within the minimum interval |
+| `override` | A native selection replaced the drawn settings |
+| `advised` | Recovery guidance was sent to the agent |
+| `no action` | The recovery wheel landed on Continue |
+| `unmanaged` | The settings could not be applied. The host ran without RDD |
+
+A requested or configured setting is not proof of the provider's final
+request parameters.
+
+## Records
+
+Decisions are appended to `decisions.jsonl` in RDD's state directory:
+`$XDG_STATE_HOME/rdd` or `~/.local/state/rdd` on Linux,
+`~/Library/Application Support/rdd` on macOS, and `%LOCALAPPDATA%\rdd` on
+Windows. Set `RDD_STATE_DIR` to an absolute path to use another directory,
+or `RDD_JOURNAL=off` to stop recording.
+
+A record holds the host, session and parent identifiers, the event, the
+state, the presented candidates with the selected index, the exact
+selected identifiers, and the seed and fingerprint when available. Prompts,
+task text, tool content, and credentials are not recorded. The file is
+replaced by a fresh one after 256 KiB, keeping one previous file.
+
+Producers write under a short lock. If the lock is busy or the directory
+is unavailable, the record is dropped and the request continues.

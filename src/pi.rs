@@ -260,7 +260,10 @@ pub fn draw(path: &Path) -> io::Result<i32> {
         let draw = catalog
             .sample(crate::entropy::random_seed()?)
             .ok_or_else(|| invalid("no eligible Pi configurations"))?;
-        serde_json::to_writer(&mut output, &draw.record())?;
+        // The extension reports the applied state with these reels.
+        let mut record = serde_json::to_value(draw.record())?;
+        record["dimensions"] = serde_json::to_value(crate::journal::dimensions(&draw))?;
+        serde_json::to_writer(&mut output, &record)?;
         writeln!(output)?;
     }
     output.flush()?;

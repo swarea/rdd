@@ -20,6 +20,7 @@ pub struct Exhibit {
 pub struct Scene {
     reels: Vec<Reel>,
     dial: Option<View>,
+    observing: bool,
 }
 
 impl Scene {
@@ -34,7 +35,19 @@ impl Scene {
             .map(|reel| reel.motion.stop())
             .fold(0.0, f64::max);
         let dial = exhibit.dial.map(|dial| View::new(dial, delay));
-        Self { reels, dial }
+        Self {
+            reels,
+            dial,
+            observing: false,
+        }
+    }
+
+    /// Present an outcome that was already committed elsewhere.
+    pub fn observed(exhibit: Exhibit) -> Self {
+        Self {
+            observing: true,
+            ..Self::new(exhibit)
+        }
     }
 
     pub fn stop(&self) -> f64 {
@@ -69,9 +82,17 @@ impl Scene {
         if let Some(dial) = &self.dial
             && (self.reels.is_empty() || elapsed.is_some_and(|time| time >= dial.delay()))
         {
-            return dial.frame(size, elapsed, palette);
+            return dial.frame(size, elapsed, palette, self.observing);
         }
-        super::view::frame(size, &self.reels, elapsed, title, layout, palette)
+        super::view::frame(
+            size,
+            &self.reels,
+            elapsed,
+            title,
+            layout,
+            palette,
+            self.observing,
+        )
     }
 
     pub fn review(
