@@ -55,11 +55,13 @@ pub fn watch(interrupts: &Interrupts) -> io::Result<i32> {
     let (mut follower, recent) = Follower::open(HISTORY);
     let mut history = recent.into_iter().rev().collect::<VecDeque<_>>();
     let mut screen = Screen::enter()?;
+    interrupts.exit_when_stuck(Duration::from_millis(500));
     let mut showing: Option<Showing> = None;
     let mut pending: Option<Record> = None;
     let mut cursor: Option<usize> = None;
     loop {
-        if interrupts.status().is_some() {
+        // A closed pane hangs up the terminal. Stop before polling its input.
+        if interrupts.status().is_some() || super::platform::size().is_err() {
             return Ok(0);
         }
         for record in follower.poll() {

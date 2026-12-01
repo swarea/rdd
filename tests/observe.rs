@@ -180,13 +180,26 @@ fn watch_streams_records_committed_after_it_starts() {
         .spawn()
         .unwrap();
     let mut lines = BufReader::new(watch.stdout.take().unwrap()).lines();
-    // Give the observer time to reach the end of the existing journal.
-    std::thread::sleep(std::time::Duration::from_millis(400));
-    let mut command = rdd(state.path());
-    command.arg("__record");
-    assert!(send(command, &pi_record("after")).status.success());
+    // Keep committing until the observer reports one, without assuming its
+    // startup time. Everything it streams must postdate its start.
+    let state_dir = state.path().to_owned();
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = std::sync::Arc::clone(&done);
+    let writer = std::thread::spawn(move || {
+        for index in 0..50 {
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            let mut command = rdd(&state_dir);
+            command.arg("__record");
+            send(command, &pi_record(&format!("after-{index}")));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    });
     let line: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
-    assert_eq!(line["session"], "after");
+    assert!(line["session"].as_str().unwrap().starts_with("after-"));
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
     watch.kill().unwrap();
     watch.wait().unwrap();
+    writer.join().unwrap();
 }
