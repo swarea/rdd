@@ -1,0 +1,32 @@
+name: Records
+
+# Commits and pull requests carry no AI co-author trailer or tool footer.
+# This runs for every pull request, including documentation-only ones.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  attribution:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - name: Check commit messages and the pull request body
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          pattern='co-authored-by:.*(claude|anthropic|codex|openai|copilot|gemini|cursor|noreply@anthropic|noreply@openai)|generated (with|by) \[?(claude|codex|copilot|gemini|cursor|chatgpt)|🤖'
+          found=0
+          if git log --format='%H%n%B' "$BASE..$HEAD" | grep -inE "$pattern"; then found=1; fi
+          if printf '%s\n' "$BODY" | grep -inE "$pattern"; then found=1; fi
+          if [ "$found" = 1 ]; then
+            echo "::error::Remove AI co-author trailers and tool footers (see AGENTS.md)."
+            exit 1
+          fi

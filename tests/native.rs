@@ -99,7 +99,7 @@ impl Fixture {
             .args(["--dry-run", "--json"])
             .output()
             .unwrap();
-        assert!(output.status.success(), "{:?}", output);
+        assert!(output.status.success(), "{output:?}");
         assert!(output.stderr.is_empty());
         serde_json::from_slice(&output.stdout).unwrap()
     }
