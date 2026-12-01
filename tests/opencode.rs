@@ -217,3 +217,17 @@ fn custom_strategy_decks_deal_without_replacement_per_session() {
         );
     }
 }
+
+#[test]
+fn timed_redraws_are_an_opencode_policy() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    let value = decision(&draw("opencode", &profile, snapshot(false, Value::Null)));
+    assert!(value.get("redraw_after_seconds").is_none());
+    fs::write(&profile, r#"{"redraw_after_seconds":90}"#).unwrap();
+    let value = decision(&draw("opencode", &profile, snapshot(false, Value::Null)));
+    assert_eq!(value["redraw_after_seconds"], 90);
+    let pi = draw("pi", &profile, snapshot(false, Value::Null));
+    assert_eq!(pi.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&pi.stderr).contains("redraw_after_seconds"));
+}

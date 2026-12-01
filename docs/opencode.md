@@ -56,6 +56,19 @@ stays in place until the next draw. A held draw ends early when the profile
 no longer authorizes it. Without an interval, every independent request
 draws again, replacing a model chosen with `--model` or in the TUI.
 
+## Timed redraws
+
+Set `redraw_after_seconds` to let a long request change its settings
+while it runs. Once a draw has been in effect for that many seconds, the
+next finished tool call triggers a fresh draw, and the following model
+step uses it. Nothing is interrupted: a running generation, tool, or
+build completes under the earlier draw. A request without another tool
+call keeps its draw, and the next independent request draws as usual.
+Retries keep their settings because they run no tools. A model or variant
+you pick during the run stays in place. The policy is off by default, and
+`min_interval_seconds` stays a separate rule for independent requests.
+`rdd watch` shows each timed redraw as an `interval` event.
+
 ## Manage
 
 ```sh

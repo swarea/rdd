@@ -221,12 +221,16 @@ struct Profile {
     delegation: Delegation,
     strategies: Option<Vec<Strategy>>,
     strategy_deck: bool,
+    redraw_after_seconds: u32,
 }
 
 impl Profile {
     fn check(&self, host: Host) -> io::Result<()> {
         if host == Host::Pi && self.delegation != Delegation::Native {
             return Err(invalid("Pi profiles do not support delegation"));
+        }
+        if host == Host::Pi && self.redraw_after_seconds > 0 {
+            return Err(invalid("Pi profiles do not support redraw_after_seconds"));
         }
         if let Some(strategies) = &self.strategies {
             if strategies.is_empty() || strategies.len() > 24 {
@@ -276,6 +280,12 @@ impl Profile {
         }
         if self.strategy_deck {
             summary.push_str(". Strategies are dealt from a deck");
+        }
+        if self.redraw_after_seconds > 0 {
+            summary.push_str(&format!(
+                ". Long requests may redraw after {} s at a tool boundary",
+                self.redraw_after_seconds
+            ));
         }
         summary
     }
@@ -465,6 +475,10 @@ pub fn draw(host: Host, path: &Path) -> io::Result<i32> {
             }
         }
         record["dimensions"] = serde_json::to_value(dimensions)?;
+        if profile.redraw_after_seconds > 0 {
+            // The plugin needs the policy to know when a tool boundary qualifies.
+            record["redraw_after_seconds"] = profile.redraw_after_seconds.into();
+        }
         serde_json::to_writer(&mut output, &record)?;
         writeln!(output)?;
     }
