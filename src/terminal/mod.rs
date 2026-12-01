@@ -92,6 +92,7 @@ pub fn show<T>(
         Err(error) => return Err(error),
     };
 
+    interrupts.exit_when_stuck(Duration::from_millis(500));
     let mut proposal = proposal;
     let mut held = 0;
     let mut scene = Scene::new(display(&proposal, held));

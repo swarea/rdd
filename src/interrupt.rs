@@ -35,6 +35,29 @@ impl Interrupts {
         }
     }
 
+    /// End the process if a signal is not handled within `grace`. A
+    /// terminal that hangs up can leave terminal input polling spinning
+    /// without returning to the caller, so the caller cannot exit itself.
+    pub fn exit_when_stuck(&self, grace: std::time::Duration) {
+        #[cfg(unix)]
+        let signal = Arc::clone(&self.signal);
+        let _ = std::thread::Builder::new()
+            .name("rdd-signal".into())
+            .spawn(move || {
+                loop {
+                    #[cfg(unix)]
+                    let status = signal.load(Ordering::Relaxed);
+                    #[cfg(windows)]
+                    let status = WINDOWS_SIGNAL.load(Ordering::Relaxed);
+                    if status != 0 {
+                        std::thread::sleep(grace);
+                        std::process::exit(status as i32);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            });
+    }
+
     pub fn status(&self) -> Option<u8> {
         #[cfg(unix)]
         let signal = self.signal.load(Ordering::Relaxed);
