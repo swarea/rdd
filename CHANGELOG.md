@@ -19,7 +19,7 @@ links the pull requests that introduced it.
   integration is installed, current, or from another RDD build.
 - A getting-started guide, an architecture overview, research notes on
   the sampling semantics and findings, contributing and security notes,
-  and a recording of a real Pi session with `rdd watch`.
+  and a recording of a Pi session with `rdd watch`.
 
 ### Fixed
 

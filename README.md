@@ -42,13 +42,10 @@ lifecycles, and the open questions.
 
 **Let entropy decide.**
 
-> **Status: pre-release (0.6.0). Private, untagged, and not published to
-> any registry.** Each integration was exercised with its native agent:
-> Codex and Claude Code with real providers; Pi and OpenCode against a
-> local OpenAI-compatible fixture provider. RDD requests or configures
-> settings through each agent's own mechanisms. It does not see the final
-> provider request, and it is not a sandbox: an agent keeps every
-> permission and execution path it already had.
+> **Status: pre-release (0.6.0), not yet published.** Each integration
+> runs through its agent's own settings and permissions; the agent versions
+> it was exercised with are listed under
+> [compatibility](docs/agents.md#compatibility). RDD is not a sandbox.
 
 ## Spin
 
@@ -119,17 +116,12 @@ yourself is kept as an override. [Architecture](docs/architecture.md)
 
 ## Limitations
 
-- Claude Code and Codex sample in an open session only through
-  `rdd run --resume` for an explicit request. Their open interactive
-  sessions are not sampled per prompt.
-- Codex has no subagent or recovery integration.
-- Claude Code forks, agent teams, and resumed subagents are outside the
-  subagent hook.
-- The OpenCode plugin uses a young plugin API, parts of which are marked
-  experimental.
-- Release archives build for Linux, macOS, and Windows. CI smoke-tests
-  `--version` and a JSON draw on three targets and does not run the Intel
-  macOS build or any interactive session. No release has been published.
+- In Claude Code and Codex, RDD samples a request in an existing
+  conversation through `rdd run --resume`, not every prompt typed into an
+  open session.
+- The Claude Code subagent hook covers new `Agent` tool calls; forks,
+  agent teams, and resumed subagents keep their native settings.
+- There are no release builds yet. Build from a checkout.
 
 ## Documentation
 
