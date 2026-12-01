@@ -60,6 +60,30 @@ exit 23
 
 struct Fixture(PathBuf);
 
+#[test]
+fn a_fixed_strategy_keeps_model_selection_variable() {
+    let fixture = Fixture::new();
+    let picks = (0..12)
+        .map(|seed| {
+            let draw = fixture.draw(&[
+                "run",
+                "claude",
+                "--model",
+                "haiku",
+                "--model",
+                "sonnet",
+                "--strategy",
+                "direct",
+                "--seed",
+                &seed.to_string(),
+            ]);
+            assert_eq!(draw["strategy"], "Direct");
+            draw["model"].as_str().unwrap().to_owned()
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(picks, ["haiku".to_owned(), "sonnet".to_owned()].into());
+}
+
 impl Fixture {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);

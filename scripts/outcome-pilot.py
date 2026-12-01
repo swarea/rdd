@@ -202,7 +202,7 @@ def execute(args, provider, task, arm, seeds, row):
         for index, prompt in enumerate(task.requests):
             start_call = len(provider.calls)
             request_started = time.monotonic()
-            cmd = [args.rdd, "run", "claude", "--headless", "--seed", str(seeds[index])]
+            cmd = [args.rdd, "run", "claude", "--headless", "--strategy", "direct", "--seed", str(seeds[index])]
             if native_id:
                 cmd.extend(("--resume", native_id))
             for model in (fixed,) if fixed else MODELS:
@@ -276,7 +276,8 @@ def run(args):
                     row = {"task": task.name, "revision": task.revision(), "arm": arm,
                            "seed": args.seed, "replicate": replicate, "order": index,
                            "harness": claude_version, "rdd": rdd_version,
-                           "provider": "deterministic-loopback", "requests": [], "passed": None}
+                           "provider": "deterministic-loopback", "strategy": "Direct",
+                           "requests": [], "passed": None}
                     started = time.monotonic()
                     try:
                         row["status"] = trial(args, task, arm, seeds, row, args.inject_failure and not results)
@@ -305,7 +306,7 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True, help="new JSONL evidence file")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--replicates", type=int, default=1)
-    parser.add_argument("--timeout", type=float, default=30.0)
+    parser.add_argument("--timeout", type=float, default=60.0)
     parser.add_argument("--inject-failure", action="store_true", help="fail the first trial at the fixture provider")
     args = parser.parse_args()
     if args.replicates < 1 or args.timeout <= 0:

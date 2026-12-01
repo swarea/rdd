@@ -52,6 +52,9 @@ without submitting a task. Use the same native configuration overrides
 for catalog discovery and launch. Advertised models still depend on
 provider access at execution.
 
+`rdd run --strategy direct` fixes the built-in Direct strategy independently
+of model and effort selection. Use the same strategy when replaying a preview.
+
 `codex-live` launches the ordinary Codex TUI and a private App Server
 connected over Unix sockets. The experimental transport requires Codex
 0.172.0 and Linux or macOS. It starts a new conversation, or resumes a
@@ -231,10 +234,10 @@ mean the same reasoning budget, cost, or latency as `high` on another.
 
 | Agent | Setting | Where RDD gets the values | Documented requirement | Exercised |
 | --- | --- | --- | --- | --- |
-| Codex | Reasoning effort, per model | Discovered from the local app server (`model/list`) | — | 0.172.0 with a real provider: startup and saved-session requests |
-| Claude Code | Effort; models by alias or ID | The request module passes explicit candidates through `turn.step` and reads the effective effort cap. Startup passes model IDs to `--model`. The subagent hook accepts the Agent tool's aliases (`haiku`, `sonnet`, `opus`, `fable`) and efforts (`low` to `max`), maintained in `src/hook/delegation.rs` | Model forcing from 2.1.257; per-subagent effort from 2.1.292 | 2.1.330 with a real provider: startup, saved-session requests, recovery, and delegation. 2.1.333 with a real provider and 2.1.330 against a local fixture: request module and tool continuations |
+| Codex | Reasoning effort, per model | Discovered from the local app server (`model/list`) | — | 0.172.0 with a real provider: startup and saved-session requests. With a loopback provider: live TUI, tool continuation, approval, cancellation, and resume |
+| Claude Code | Effort; models by alias or ID | The request module passes explicit candidates through `turn.step` and reads the effective effort cap. Startup passes model IDs to `--model`. The subagent hook accepts the Agent tool's aliases (`haiku`, `sonnet`, `opus`, `fable`) and efforts (`low` to `max`), maintained in `src/hook/delegation.rs` | Model forcing from 2.1.257; per-subagent effort from 2.1.292 | 2.1.330 with a real provider: startup, saved-session requests, recovery, and delegation. 2.1.333 with a real provider and 2.1.330 against a local fixture: request module and tool continuations. 2.1.331 with a loopback provider: session pause and outcome pilot |
 | OpenCode | Variant, provider-specific; it can carry more than reasoning effort | The host's available model list and model variants. Startup leaves the variant to OpenCode | The OpenCode 2 plugin API | 2.4.1 against a local fixture provider: headless, TUI, and session controls via the native API |
-| Pi | Thinking level, per model | Pi's available model registry, session scope, and supported levels | — | 1.7.0 against a local fixture provider: TUI and RPC, including saved activation on resume |
+| Pi | Thinking level, per model | Pi's available model registry, session scope, and supported levels | — | 1.7.0 against a local fixture provider: TUI and RPC, including saved activation on resume and one-request restoration |
 
 Other versions have not been exercised. RDD does not refuse them. If an
 interface changed, the request runs unmanaged (Pi, OpenCode) or the
