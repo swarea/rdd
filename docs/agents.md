@@ -43,8 +43,9 @@ RDD options, including task and model selection, before that separator.
 - Codex accepts `--config`, `--cd`, `--sandbox`, `--ask-for-approval`,
   `--add-dir`, `--image`, feature overrides, and mode-specific output or
   presentation options. Discovery also receives `--config`, `--cd`, and
-  feature overrides. Use the ordinary CLI for a remote endpoint or a named
-  profile whose catalog RDD cannot resolve.
+  feature overrides. `--ask-for-approval` is interactive. For headless launches,
+  pass native settings with `--config`. Use the ordinary CLI for a remote endpoint
+  or a named profile whose catalog RDD cannot resolve.
 - Claude Code accepts `--settings`, `--setting-sources`, `--permission-mode`,
   tool options, `--add-dir`, and print options. A supplied
   `--append-system-prompt` is kept alongside the strategy.
