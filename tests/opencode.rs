@@ -263,3 +263,37 @@ fn hosts_keep_their_own_reasoning_identifiers() {
         Value::Null
     );
 }
+
+#[test]
+fn draws_can_be_held_for_a_number_of_requests_or_a_session() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    let held = json!({"provider": "fixture", "model": "m1", "effort": "low"});
+    let request = |used: u32, retained: &Value| {
+        let mut catalog = snapshot(false, retained.clone());
+        catalog["elapsed_seconds"] = json!(0);
+        catalog["requests_since"] = json!(used);
+        catalog
+    };
+    fs::write(&profile, r#"{"draw_every_requests":2}"#).unwrap();
+    // The draw served one request, so the second keeps it and the third draws.
+    assert_eq!(
+        decision(&draw("opencode", &profile, request(1, &held))),
+        Value::Null
+    );
+    assert_ne!(
+        decision(&draw("opencode", &profile, request(2, &held))),
+        Value::Null
+    );
+    fs::write(&profile, r#"{"draw_every_requests":0}"#).unwrap();
+    assert_eq!(
+        decision(&draw("pi", &profile, request(500, &held))),
+        Value::Null
+    );
+    // A held draw the catalog no longer offers is redrawn regardless.
+    let stale = json!({"provider": "fixture", "model": "m1", "effort": "gone"});
+    assert_ne!(
+        decision(&draw("pi", &profile, request(1, &stale))),
+        Value::Null
+    );
+}

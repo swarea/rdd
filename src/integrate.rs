@@ -259,6 +259,8 @@ enum Delegation {
 struct Profile {
     models: Vec<Preference>,
     min_interval_seconds: u32,
+    /// Draw at every Nth independent request; 0 draws once per session.
+    draw_every_requests: Option<u32>,
     delegation: Delegation,
     strategies: Option<Vec<Strategy>>,
     strategy_deck: bool,
@@ -322,6 +324,13 @@ impl Profile {
         if self.strategy_deck {
             summary.push_str(". Strategies are dealt from a deck");
         }
+        match self.draw_every_requests {
+            Some(0) => summary.push_str(". Draws once per session"),
+            Some(every) if every > 1 => {
+                summary.push_str(&format!(". Draws every {every} requests"))
+            }
+            _ => {}
+        }
         if self.redraw_after_seconds > 0 {
             summary.push_str(&format!(
                 ". Long requests may redraw after {} s at a tool boundary",
@@ -345,6 +354,9 @@ struct Snapshot {
     current: Candidate,
     models: Vec<Candidate>,
     elapsed_seconds: Option<f64>,
+    /// Independent requests since the held draw, this one included.
+    #[serde(default)]
+    requests_since: Option<u32>,
     retained: Option<Retained>,
     #[serde(default)]
     child: bool,
@@ -476,12 +488,18 @@ pub fn draw(host: Host, path: &Path) -> io::Result<i32> {
         return output.flush().map(|()| 0);
     }
     let elapsed = snapshot.elapsed_seconds;
+    let snapshot_requests = snapshot.requests_since;
     let retained = snapshot.retained.take();
     let dealt = std::mem::take(&mut snapshot.dealt);
     // Validate the profile and scope before honoring the interval. A held
     // draw survives only while the current catalog still authorizes it.
     let catalog = snapshot.catalog(host, &profile)?;
-    if elapsed.is_some_and(|elapsed| elapsed < f64::from(profile.min_interval_seconds))
+    // A held draw stays while either rule still holds it, and only while
+    // the current catalog authorizes it.
+    let every = profile.draw_every_requests.unwrap_or(1);
+    let counting = snapshot_requests.is_some_and(|count| every == 0 || count < every);
+    if (elapsed.is_some_and(|elapsed| elapsed < f64::from(profile.min_interval_seconds))
+        || counting)
         && retained.is_some_and(|held| authorizes(&catalog, &held))
     {
         writeln!(output, "null")?;
