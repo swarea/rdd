@@ -60,3 +60,5 @@ configuration and use the common RDD options on the command line.
 [Codex App Server](https://developers.openai.com/codex/app-server) ·
 [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) ·
 [OpenCode CLI](https://opencode.ai/docs/cli/)
+
+[Manual review and Claude Code recovery](interaction.md)
