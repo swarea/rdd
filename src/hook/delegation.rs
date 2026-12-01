@@ -67,6 +67,18 @@ impl Pool {
         (model, rng.random_range(0..efforts.len()))
     }
 
+    /// Draw a model alias and an optional effort, with the reels that
+    /// present the draw.
+    pub fn draw(&self, seed: u64) -> (String, Option<String>, Vec<Dimension>) {
+        let picked = self.select(seed);
+        let (model, efforts) = self.0.iter().nth(picked.0).unwrap();
+        (
+            model.clone(),
+            efforts[picked.1].clone(),
+            self.dimensions(picked),
+        )
+    }
+
     /// The reels that present a delegation draw.
     fn dimensions(&self, (model, effort): (usize, usize)) -> Vec<Dimension> {
         let mut dimensions = Vec::new();

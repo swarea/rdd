@@ -93,6 +93,7 @@ enum Command {
     Integrate(integrate::Host, integrate::Action, Option<PathBuf>),
     Draw(integrate::Host, PathBuf),
     IntegrateClaude(integrate::Action, Option<PathBuf>),
+    ClaudeDraw(PathBuf),
     Watch(bool, terminal::Watch),
     Record,
     Help,
@@ -108,6 +109,14 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
         Some("integrate") => {
             args.next();
             return parse_integration(args);
+        }
+        Some("__claude-draw") => {
+            args.next();
+            let path = PathBuf::from(next(&mut args, "profile path")?);
+            if args.next().is_some() || !path.is_absolute() {
+                return Err(invalid("expected one absolute profile path"));
+            }
+            return Ok(Command::ClaudeDraw(path));
         }
         Some(command @ ("__pi-draw" | "__opencode-draw")) => {
             let host = if command == "__pi-draw" {
@@ -620,7 +629,7 @@ fn agents(machine: bool) -> io::Result<i32> {
             label: "Claude Code",
             startup: true,
             resume: true,
-            session: None,
+            session: Some(claude),
             subagents: Some(claude),
             recovery: Some(claude),
         },
@@ -1009,6 +1018,7 @@ fn main() {
         Command::Draw(host, path) => integrate::draw(host, &path),
         Command::IntegrateClaude(action, settings) => hook::settings::integrate(action, settings),
         Command::HookProfile(path, delegate) => Ok(hook::run_profile(&path, delegate)),
+        Command::ClaudeDraw(path) => hook::settings::draw_request(&path),
         Command::Watch(machine, view) => watch(machine, view),
         Command::Record => journal::submit(),
         Command::Help => write!(io::stdout().lock(), "{HELP}").map(|()| 0),

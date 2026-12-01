@@ -88,9 +88,11 @@ sampling. [Pi](pi.md) · [OpenCode](opencode.md)
 rdd integrate claude enable
 ```
 
-This adds two hooks to your Claude Code user settings. They stay native
-until a profile turns them on: a pool for new subagents, a chance of
-recovery guidance after a failed build or test, or both.
+This adds a request module and two hooks to your Claude Code user
+settings. They stay native until a profile turns them on: a draw before
+each request you submit, a pool for new subagents, a chance of recovery
+guidance after a failed build or test, or any of these. Open a new
+Claude Code session afterwards.
 [Claude Code profile](agents.md#claude-code-delegation)
 
 ## 7. Watch the draws
@@ -116,6 +118,7 @@ the current model and leaves subagents and recovery native.
 | `draw_every_requests` | yes | yes | — | Draw at every Nth request; `0` draws once per session |
 | `strategies` | yes | yes | — | Your own strategy cards, drawn independently |
 | `strategy_deck` | yes | yes | — | Deal the strategy cards without repeats |
+| `requests` | — | — | yes | `sample` draws before each request you submit |
 | `delegation` | — | yes | yes | `recursive` draws for each new subagent |
 | `redraw_after_seconds` | — | yes | — | Redraw a long request at the next tool boundary |
 | `recovery_chance` | — | — | yes | Share of eligible failures that draw recovery guidance |

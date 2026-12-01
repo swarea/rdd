@@ -86,8 +86,9 @@ pool in a profile.
 rdd integrate claude enable
 ```
 
-The installer adds one subagent handler and one recovery handler to your
-user settings (`$CLAUDE_CONFIG_DIR/settings.json` or
+The installer writes a small request module (a Claude Code plugin) beside
+your settings, lists it in the settings' `CLAUDE_CODE_PLUGIN_DIRS`, and
+adds one subagent handler and one recovery handler to your user settings (`$CLAUDE_CONFIG_DIR/settings.json` or
 `~/.claude/settings.json`, or `--settings /path`). Re-running it replaces
 them, and `disable` removes only those two handlers. `status` reports the
 handlers and the profile. Other settings and hooks stay as they are. The
@@ -97,6 +98,7 @@ native.
 
 ```json
 {
+  "requests": "sample",
   "delegation": "recursive",
   "models": [
     { "model": "haiku", "efforts": ["low"] },
@@ -106,7 +108,12 @@ native.
 }
 ```
 
-`models` uses the aliases the Agent tool accepts (see
+With `"requests": "sample"`, the module draws a model and effort from
+`models` before each request you submit in the main conversation and
+applies them to every model call of that request, including those after
+tool calls. The status line shows the draw; Claude Code's own model
+indicator keeps showing the session's model. A `/model` choice is
+replaced at the next request while sampling is on. `models` uses the aliases the Agent tool accepts (see
 [compatibility](#compatibility)). A model without
 `efforts` keeps the native effort. `recovery_chance` enables the
 [recovery hook](interaction.md#claude-code-recovery-hook) for that share of
@@ -172,7 +179,7 @@ mean the same reasoning budget, cost, or latency as `high` on another.
 | Agent | Setting | Where RDD gets the values | Documented requirement | Exercised |
 | --- | --- | --- | --- | --- |
 | Codex | Reasoning effort, per model | Discovered from the local app server (`model/list`) | — | 0.172.0 with a real provider: startup and saved-session requests |
-| Claude Code | Effort; models by alias or ID | Startup passes any model ID to `--model`. The subagent hook accepts the Agent tool's aliases (`haiku`, `sonnet`, `opus`, `fable`) and efforts (`low` to `max`), maintained in `src/hook/delegation.rs` | Model forcing from 2.1.257; per-subagent effort from 2.1.292 | 2.1.330 with a real provider: startup, saved-session requests, recovery, and delegation. 2.1.333: the installed subagent hook |
+| Claude Code | Effort; models by alias or ID | The request module sets each model call's model and effort through the plugin `turn.step` event. Startup passes any model ID to `--model`. The subagent hook accepts the Agent tool's aliases (`haiku`, `sonnet`, `opus`, `fable`) and efforts (`low` to `max`), maintained in `src/hook/delegation.rs` | Model forcing from 2.1.257; per-subagent effort from 2.1.292 | 2.1.330 with a real provider: startup, saved-session requests, recovery, and delegation. 2.1.333 with a real provider: the request module (each step of a request ran on the drawn model and effort) and the installed subagent hook |
 | OpenCode | Variant, provider-specific; it can carry more than reasoning effort | Discovered per model from the plugin's model list. Startup leaves the variant to OpenCode | The OpenCode 2 plugin API | 2.4.1 against a local fixture provider: headless and TUI |
 | Pi | Thinking level, per model | Discovered per model from Pi's supported levels | — | 1.7.0 against a local fixture provider: TUI and RPC |
 

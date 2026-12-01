@@ -8,6 +8,10 @@ links the pull requests that introduced it.
 
 ### Added
 
+- Claude Code request sampling: `rdd integrate claude enable` also installs
+  a request module. With `"requests": "sample"` in the profile, it draws a
+  model and effort before each request in an open session and applies them
+  to every model call of that request.
 - Dice: `rdd dice NdM` rolls independent dice and shows the exact
   probability of the total. The recovery hook's activation chance is
   shown as a percentile die, followed by the wheel when it activates,
