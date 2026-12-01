@@ -13,6 +13,8 @@ returns its exit status.
 | Claude Code | Inherits the agent’s settings or samples explicitly supplied model IDs. An explicit effort requires a single model. | Appended to the default system prompt using the agent’s additive option. |
 | OpenCode 2 | Inherits the agent’s settings or samples explicitly supplied `provider/model` IDs. Effort is inherited. Interactive mode uses `opencode mini`. | Appended to the supplied task in the native prompt. |
 
+[Pi uses an extension](pi.md) to draw inside a native session.
+
 A harness can use more than one provider. A Codex draw uses the configured
 provider or an explicit `model_provider` config override. An OpenCode model
 ID identifies its provider separately from the OpenCode harness. Claude Code
@@ -100,8 +102,10 @@ RDD executable and merge the handler into existing hooks.
 ```
 
 The hook samples among the configured aliases, then among the explicit
-efforts for the selected alias. Supply just a model alias to leave that
-model's effort to Claude Code. Choose pairs available to your account
+efforts for the selected alias. A model-only candidate preserves the
+incoming Agent tool's effort if it has one. With no incoming effort,
+Claude Code resolves it from its native precedence rules, which may
+include the role definition or session effort. Choose pairs available to your account
 and provider. Claude Code resolves aliases, enforces availability and
 effort limits, and retains the tool's permission checks and role and
 task input. A host-wide effort override can take precedence. Model
