@@ -8,7 +8,10 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::journal::{Dimension, Event as Moment, Instrument, Record, State};
-use crate::{agent::invalid, entropy};
+use crate::{
+    agent::{invalid, valid_id},
+    entropy,
+};
 
 /// The values Claude Code's Agent tool accepts for `model` and `effort`, as
 /// declared in its input schema in Claude Code 2.1.333. Claude Code does not
@@ -42,21 +45,64 @@ impl Pool {
                 .or_default()
                 .push(effort.map(str::to_owned));
         }
+        Self::checked(models, "the delegation hook needs at least one --candidate")
+    }
+
+    pub fn root(candidates: impl Iterator<Item = (String, Option<String>)>) -> io::Result<Self> {
+        let mut models = BTreeMap::<String, Vec<Option<String>>>::new();
+        for (model, effort) in candidates {
+            if !valid_id(&model)
+                || effort
+                    .as_deref()
+                    .is_some_and(|level| !EFFORTS.contains(&level))
+            {
+                return Err(invalid(format!(
+                    "invalid Claude Code request candidate {model:?}"
+                )));
+            }
+            models.entry(model).or_default().push(effort);
+        }
+        Self::checked(models, "list at least one model in the profile's models")
+    }
+
+    fn checked(mut models: BTreeMap<String, Vec<Option<String>>>, empty: &str) -> io::Result<Self> {
         if models.is_empty() {
-            return Err(invalid(
-                "the delegation hook needs at least one --candidate",
-            ));
+            return Err(invalid(empty));
         }
         for efforts in models.values_mut() {
             efforts.sort_unstable();
             efforts.dedup();
             if efforts.len() > 1 && efforts[0].is_none() {
-                return Err(invalid(
-                    "choose native or explicit effort per delegation model",
-                ));
+                return Err(invalid("choose native or explicit effort per model"));
             }
         }
         Ok(Self(models))
+    }
+
+    pub fn authorizes(&self, model: &str, effort: &Option<String>) -> bool {
+        self.0
+            .get(model)
+            .is_some_and(|efforts| efforts.contains(effort))
+    }
+
+    pub fn cap(mut self, maximum: &str) -> io::Result<Self> {
+        let Some(limit) = EFFORTS.iter().position(|level| *level == maximum) else {
+            return Ok(self);
+        };
+        self.0.retain(|_, levels| {
+            levels.retain(|effort| {
+                effort
+                    .as_deref()
+                    .is_none_or(|level| EFFORTS[..=limit].contains(&level))
+            });
+            !levels.is_empty()
+        });
+        if self.0.is_empty() {
+            return Err(invalid(
+                "no Claude Code request candidate fits the native effort limit",
+            ));
+        }
+        Ok(self)
     }
 
     /// Select a model index, then an effort index within that model.

@@ -25,6 +25,7 @@ for flag do
         printf '%s\n' '{"id":1,"result":{}}'
         IFS= read -r initialized || exit 8
         IFS= read -r page || exit 8
+        printf '%s\n' "$page" > "$RDD_FIXTURE/model-list"
         case "$RDD_CASE" in
             empty)
                 printf '%s\n' '{"id":2,"result":{"data":[],"nextCursor":null}}'
@@ -198,6 +199,9 @@ fn resumes_catalog_pages_and_launches_codex_with_the_selected_pair() {
     let discovery = fixture.arguments("discovery");
     assert_eq!(discovery[0], child_dir);
     assert!(discovery.iter().any(|arg| arg == "model_provider=fixture"));
+    let list: Value =
+        serde_json::from_slice(&fs::read(fixture.0.join("model-list")).unwrap()).unwrap();
+    assert_eq!(list["params"]["modelProvider"], "fixture");
     let args = fixture.arguments("launched");
     assert_eq!(args[0], fixture.0);
     assert_eq!(args[1], "exec");

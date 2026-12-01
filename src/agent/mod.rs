@@ -142,7 +142,8 @@ impl Launch {
                     if let Some(dir) = &self.forwarded.directory {
                         command.current_dir(dir);
                     }
-                    let mut models = codex::models(command, interrupts)?;
+                    let mut models =
+                        codex::models(command, self.forwarded.provider.as_deref(), interrupts)?;
                     for model in &mut models {
                         model.provider.clone_from(&self.forwarded.provider);
                     }
@@ -260,6 +261,9 @@ impl Launch {
             Harness::Claude => {
                 if self.request.headless {
                     command.arg("--print");
+                }
+                if self.request.prompt.is_some() {
+                    command.env("RDD_CLAUDE_INITIAL_DRAW", "1");
                 }
                 command.args(&self.forwarded.launch);
                 if let Some(id) = &self.request.resume {
@@ -451,9 +455,22 @@ impl Forwarded {
                                 return Err(invalid("use RDD --model or --effort before --"));
                             }
                             if key == "model_provider" {
-                                let provider = value_text.trim().trim_matches(['"', '\'']);
-                                forwarded.provider =
-                                    valid_id(provider).then(|| provider.to_owned());
+                                let provider = value_text.trim();
+                                let bare = provider
+                                    .strip_prefix('"')
+                                    .and_then(|value| value.strip_suffix('"'))
+                                    .or_else(|| {
+                                        provider
+                                            .strip_prefix('\'')
+                                            .and_then(|value| value.strip_suffix('\''))
+                                    })
+                                    .unwrap_or(provider);
+                                // Leave complex TOML values to Codex's config parser.
+                                forwarded.provider = (!bare.is_empty()
+                                    && bare
+                                        .bytes()
+                                        .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)))
+                                .then(|| bare.to_owned());
                             }
                             push(&mut forwarded.discovery, name, value);
                         }

@@ -4,11 +4,11 @@ With OpenCode 2 installed and configured, enable the RDD plugin and open
 OpenCode. [Compatibility](agents.md#compatibility) lists the versions exercised.
 
 ```sh
-rdd integrate opencode enable
+rdd integrate opencode install
 opencode
 ```
 
-RDD draws before each independent request submitted to an idle session.
+Use `/rdd-on` to draw before each independent request submitted to the session.
 The plugin switches the session's model and variant through OpenCode's own
 session API, confirms the stored settings, and adds strategy guidance to
 every model call in that run. Tool continuations, retries, and input
@@ -16,8 +16,11 @@ queued or steered into a running session keep the current draw. Title and
 compaction requests stay with OpenCode. The TUI shows the drawn model and
 variant in its prompt footer.
 
-Use `rdd watch` to see each draw and its state. The plugin has no footer
-of its own. Disable the plugin and restart OpenCode to pause sampling.
+Use `/rdd-off` to pause or `/rdd-once` to draw for the next independent
+request only. These commands take effect at the next request boundary
+and are local to the native session ID while the plugin is loaded.
+Disabling leaves the session's stored model and variant in place. Use
+`rdd watch` to see each draw and its state.
 
 ## Configure
 
@@ -43,9 +46,9 @@ Unavailable choices leave the request to OpenCode and are recorded as
 unmanaged.
 
 Set `delegation` to `recursive` to draw independently for each new
-subagent session from the same pool. The child draws once before its first
-run. A resumed child keeps its settings. With `native`, subagents use
-OpenCode's own model resolution.
+subagent of an active request in the same plugin instance. The child
+draws once before its first run. A resumed child keeps its settings.
+With `native`, subagents use OpenCode's own model resolution.
 
 Add `strategies` to use your own strategy cards and `strategy_deck` to deal
 them without repeats. See [strategy cards and decks](interaction.md#strategy-cards-and-decks).
@@ -80,16 +83,22 @@ rdd integrate opencode status
 rdd integrate opencode disable
 ```
 
+Fresh installs start inactive. `enable` opts in to sampling by default,
+and `install --manual` sets the default back to inactive. Plain `install`
+preserves an existing installation's default, including older installs.
 The installer writes `plugins/rdd.ts` to OpenCode's user config directory:
 `OPENCODE_CONFIG_DIR`, `$XDG_CONFIG_HOME/opencode`, or `~/.config/opencode`.
 Pass `--config-dir /path` if you use another directory. It leaves
-`opencode.json`, other plugins, and your profile intact. Re-run enable
+`opencode.json`, other plugins, and your profile intact. Re-run install
 after moving or updating RDD.
 
 ## Limits
 
 The plugin uses OpenCode 2's plugin API, which is new and marks some hooks
-experimental. Two prompts submitted to an idle session before its run
+experimental. The live model list contains enabled models from the
+providers OpenCode considers available. A configured or unauthenticated
+provider can still advertise a model that fails at dispatch. Two prompts
+submitted to an idle session before its run
 starts are treated as one request. Input from automations and plugins
 that tag their prompts is left to OpenCode, but a slash command with a
 configured model looks like a user prompt and receives a draw. Each draw is

@@ -43,7 +43,11 @@ struct Effort {
     reasoning_effort: String,
 }
 
-pub fn models(mut command: Command, interrupts: &Interrupts) -> io::Result<Vec<Model>> {
+pub fn models(
+    mut command: Command,
+    provider: Option<&str>,
+    interrupts: &Interrupts,
+) -> io::Result<Vec<Model>> {
     command.args(["app-server", "--listen", "stdio://"]);
     let server = Server::start(command)?;
     let deadline = Instant::now() + TIMEOUT;
@@ -60,10 +64,14 @@ pub fn models(mut command: Command, interrupts: &Interrupts) -> io::Result<Vec<M
     let mut cursor: Option<String> = None;
     let mut seen = std::collections::HashSet::new();
     for id in 2..=65 {
+        let mut params = json!({"limit": 50, "includeHidden": false, "cursor": cursor});
+        if let Some(provider) = provider {
+            params["modelProvider"] = json!(provider);
+        }
         let page: Page = serde_json::from_value(server.request(
             id,
             "model/list",
-            json!({"limit": 50, "includeHidden": false, "cursor": cursor}),
+            params,
             deadline,
             interrupts,
         )?)

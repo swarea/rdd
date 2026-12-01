@@ -9,55 +9,171 @@ type Decision = {
   dimensions?: unknown[];
 };
 
-// Draws once for each new request in the main loop and applies the draw to
-// every model request of that turn: the first one, the steps after tool
-// calls, and retries. Subagent steps are left to the subagent hook.
+type Settings = { model: string; effort?: string | number };
+type Held = { decision: Decision; time: number; requests: number; native?: Settings };
+type Turn = { held: Held; fresh: boolean; baseline?: Settings; overridden?: boolean };
+type Activation = "default" | "on" | "off" | "once";
+
+async function profileMode(read: () => Promise<string | undefined>) {
+  const text = await read();
+  if (text === undefined) return "native";
+  try {
+    const profile = JSON.parse(text);
+    if (text.length > 65536 || !profile || typeof profile !== "object" || Array.isArray(profile)) return "invalid";
+    if (profile.requests === undefined || profile.requests === "native") return "native";
+    return profile.requests === "sample" ? "sample" : "invalid";
+  } catch {
+    return "invalid";
+  }
+}
+
+function record(sessionId: () => Promise<string>, write: (input: string) => Promise<unknown>,
+  state: string, decision?: Decision) {
+  void sessionId().then((session) => write(JSON.stringify({
+      v: 1, time_ms: 0, host: "claude", event: "request", session, state,
+      instrument: "reels",
+      dimensions: state === "requested" ? decision?.dimensions ?? [] : [],
+      selection: decision ? { model: decision.model, ...(decision.effort ? { effort: decision.effort } : {}) } : {},
+      ...(state === "requested" && decision?.seed ? { seed: decision.seed } : {}),
+  }))).catch(() => undefined);
+}
+
 export const register: Register = (on) => {
-  const held = new Map<string, Decision>();
+  let mode: Activation = "default";
+  let held: Held | undefined;
+  let reset = false;
+  let firstRequest = true;
+  const turns = new Map<string, Promise<Turn | undefined>>();
+
+  on("session.start", async ($, e, next) => {
+    if (e.isInteractive) {
+      await $.command.register({
+        name: "rdd",
+        description: "Show or change Claude Code request sampling for this session",
+        argumentHint: "on | off | once | default",
+      });
+    }
+    return next(e);
+  });
+
+  on("command.run", { command: "rdd" }, async ($, e, next) => {
+    if (e.origin.kind !== "composer" && e.origin.kind !== "bridge") return next(e);
+    const action = e.args.trim();
+    if (action === "on" || action === "off" || action === "once" || action === "default") {
+      if (mode !== action) {
+        mode = action;
+        reset = true;
+      }
+    } else if (action) {
+      return { text: "Use /rdd [on|off|once|default]." };
+    }
+    const profile = mode === "default" ? await profileMode(async () =>
+      await $.fs.exists(installation.profile) ? $.fs.read(installation.profile, { length: 65537 }) : undefined
+    ).catch(() => "invalid") : undefined;
+    const summary = profile === "invalid" ? "has an unreadable or invalid profile"
+      : profile === "sample" ? "is on by profile default"
+      : profile === "native" ? "is off by profile default"
+      : mode === "once" ? "is armed for one request" : `is ${mode}`;
+    return { text: `RDD installed. Request sampling ${summary}.` };
+  });
 
   on("turn.start", async ($, e, next) => {
-    // A continuation has no text; a subagent's loop has an agent id.
+    // Continuations without submitted text and the subagent loops stay native.
     if (e.agentId !== undefined || e.text === "") return next(e);
-    try {
-      const run = await $.process.run([installation.program, "__claude-draw", installation.profile], {
-        timeoutMs: 3000,
-      });
-      if (run.exitCode !== 0) {
-        throw new Error(run.stderr.trim().split("\n").at(-1) || "the sampler failed");
+    const turnId = e.turnId;
+    const existing = turns.get(turnId);
+    if (existing) {
+      await existing;
+      return next(e);
+    }
+    if (reset) {
+      held = undefined;
+      reset = false;
+    }
+    const activation = mode;
+    if (activation === "once") {
+      mode = "off";
+      reset = true;
+    }
+    const previous = held;
+    const initial = firstRequest;
+    firstRequest = false;
+    const draw = (async (): Promise<Turn | undefined> => {
+      try {
+        if (initial && await $.env.get("RDD_CLAUDE_INITIAL_DRAW") === "1") return;
+        if (activation === "off") return;
+        // The profile can change at an independent request boundary.
+        if (activation === "default" && await profileMode(async () =>
+          await $.fs.exists(installation.profile) ? $.fs.read(installation.profile, { length: 65537 }) : undefined
+        ) === "native") return;
+        const maximum = await $.settings.read({ key: "maxEffortLevel" });
+        const run = await $.process.run(
+          [installation.program, "__claude-draw", installation.profile, "--session-policy"],
+          {
+            timeoutMs: 1500,
+            stdin: JSON.stringify({
+              force: activation !== "default",
+              max_effort: typeof maximum === "string" ? maximum : undefined,
+              requests_since: previous?.requests,
+              elapsed_seconds: previous ? Math.max(0, Date.now() - previous.time) / 1000 : undefined,
+              retained: previous ? { model: previous.decision.model, effort: previous.decision.effort } : undefined,
+            }),
+          },
+        );
+        if (!turns.has(turnId) || next.signal.aborted) return;
+        if (run.exitCode !== 0) {
+          throw new Error(run.stderr.trim().split("\n").at(-1) || "the sampler failed");
+        }
+        const answer = JSON.parse(run.stdout) as Decision | "native" | null;
+        if (answer === "native") return;
+        if (answer === null) {
+          if (!previous) throw new Error("sampler held a draw that this session does not have");
+          return { held: { ...previous, requests: previous.requests + 1 }, fresh: false };
+        }
+        return { held: { decision: answer, time: Date.now(), requests: 1 }, fresh: true };
+      } catch (error) {
+        if (turns.has(turnId) && !next.signal.aborted) {
+          $.ui.status(`RDD unmanaged · ${error instanceof Error ? error.message : "sampler unavailable"}`);
+          record(() => $.session.id(), (stdin) =>
+            $.process.run([installation.program, "__record"], { timeoutMs: 3000, stdin }), "unmanaged");
+        }
       }
-      const answer = JSON.parse(run.stdout) as Decision | "native";
-      if (answer === "native") return next(e);
-      held.set(e.turnId, answer);
-      $.ui.status(`RDD · ${answer.model}${answer.effort ? ` · ${answer.effort}` : ""}`);
-      // Record the draw for rdd watch. Observation never fails the request.
-      const session = await $.session.id().catch(() => undefined);
-      await $.process
-        .run([installation.program, "__record"], {
-          timeoutMs: 3000,
-          stdin: JSON.stringify({
-            v: 1,
-            time_ms: 0,
-            host: "claude",
-            event: "request",
-            ...(session ? { session } : {}),
-            state: "requested",
-            instrument: "reels",
-            dimensions: answer.dimensions ?? [],
-            selection: { model: answer.model, ...(answer.effort ? { effort: answer.effort } : {}) },
-            ...(answer.seed ? { seed: answer.seed } : {}),
-          }),
-        })
-        .catch(() => undefined);
-    } catch (error) {
-      // Leave the request to Claude Code rather than keep an earlier draw.
-      $.ui.status(`RDD unmanaged · ${error instanceof Error ? error.message : "sampler unavailable"}`);
+    })();
+    turns.set(turnId, draw);
+    await draw;
+    if (!next.signal.aborted && turns.get(turnId) === draw) {
+      // A draw only becomes the reusable commitment when a step takes it.
+      held = undefined;
     }
     return next(e);
   });
 
   on("turn.step", async function* ($, e, next) {
-    const decision = e.agentId === undefined ? held.get(e.turnId) : undefined;
-    if (!decision) return yield* next(e);
+    const pending = e.agentId === undefined ? turns.get(e.turnId) : undefined;
+    const turn = pending && await pending;
+    if (!turn || turns.get(e.turnId) !== pending || next.signal.aborted) return yield* next(e);
+    const { decision } = turn.held;
+    const first = turn.baseline === undefined;
+    if (first) {
+      turn.baseline = { model: e.model, effort: e.effort };
+      if (turn.fresh) turn.held.native = turn.baseline;
+      held = turn.held;
+    }
+    const baseline = turn.baseline!;
+    const original = turn.held.native;
+    const overridden = !turn.fresh && original !== undefined
+      && (baseline.model !== original.model || baseline.effort !== original.effort);
+    // If the host changes the input model mid-turn, leave that path to it.
+    const native = overridden || e.model !== baseline.model;
+    if (first || (native && !turn.overridden)) {
+      const state = native ? "overridden" : turn.fresh ? "requested" : "held";
+      $.ui.status(native ? "RDD · native override"
+        : `RDD · ${turn.fresh ? "" : "held · "}${decision.model}${decision.effort ? ` · ${decision.effort}` : ""}`);
+      record(() => $.session.id(), (stdin) =>
+        $.process.run([installation.program, "__record"], { timeoutMs: 3000, stdin }), state, decision);
+    }
+    turn.overridden ||= native;
+    if (turn.overridden) return yield* next(e);
     return yield* next({
       ...e,
       model: decision.model,
@@ -65,9 +181,20 @@ export const register: Register = (on) => {
     });
   });
 
-  on("turn.complete", async ($, e, next) => {
-    const result = await next(e);
-    held.delete(e.turnId);
-    return result;
+  on("turn.complete", ($, e, next) => {
+    if (e.agentId === undefined) {
+      turns.delete(e.turnId);
+      $.ui.status(undefined);
+    }
+    return next(e);
+  });
+
+  on("session.end", ($, e, next) => {
+    turns.clear();
+    held = undefined;
+    mode = "default";
+    reset = false;
+    $.ui.status(undefined);
+    return next(e);
   });
 };

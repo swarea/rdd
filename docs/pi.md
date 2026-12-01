@@ -4,11 +4,11 @@ With Pi installed and configured, enable the RDD extension and open Pi.
 [Compatibility](agents.md#compatibility) lists the versions exercised.
 
 ```sh
-rdd integrate pi enable
+rdd integrate pi install
 pi
 ```
 
-Pi receives one automatic draw before each independent request submitted
+Use `/rdd on` to receive a draw before each independent request submitted
 while idle. Its native conversation, terminal, tools, and provider
 configuration stay in use. Tool calls, retries, steering, and queued
 follow-ups use the current settings. RDD also adds strategy guidance for
@@ -16,10 +16,13 @@ the request. The Pi footer shows the latest model, effort, and strategy
 after Pi reports the selected settings. Pi may still adjust them to
 provider limits when it sends the request.
 
-In Pi, use `/rdd` for status and `/rdd off` or `/rdd on` to change sampling
-for the current Pi process. Native model and thinking controls remain
-available. A fresh draw can replace those settings at the next eligible
-request.
+In Pi, use `/rdd` for status, `/rdd off` to pause, or `/rdd once` to
+sample one independent request and then turn sampling off. Controls
+take effect at the next independent request. Add `--save` to `on` or
+`off` to remember the preference when resuming that session file.
+New and forked sessions start from the installation default. Native
+model and thinking controls remain available. Turning sampling off
+leaves Pi's current settings in place.
 
 ## Commitment
 
@@ -91,11 +94,14 @@ rdd integrate pi disable
 Status also checks the profile and reports an extension installed by
 another RDD build.
 
+Fresh installs start inactive. `enable` opts in to sampling by default,
+and `install --manual` sets the default back to inactive. Plain `install`
+preserves an existing installation's default, including older installs.
 The installer writes `extensions/rdd.ts` to Pi's agent directory and
 leaves `settings.json` and your profile intact. It uses
 `PI_CODING_AGENT_DIR` or defaults to `~/.pi/agent`. Pass
 `--agent-dir /path` to RDD if you launch Pi with that directory. Re-run
-enable after moving the RDD binary or updating RDD. Restart Pi or use
+install after moving the RDD binary or updating RDD. Restart Pi or use
 `/reload` after installing or removing the extension. Pi's
 `--no-extensions` flag starts a session with extension discovery turned off.
 

@@ -1,6 +1,6 @@
 # Architecture
 
-RDD is one Rust binary plus two small host extensions. Every stochastic
+RDD is one Rust binary plus small native host integrations. Every stochastic
 choice is made in Rust. Hosts contribute their catalogs and apply the
 result through their own settings, and the terminal only presents
 decisions that already exist.
@@ -46,6 +46,21 @@ flowchart LR
 | New OpenCode subagent | `prompt` on a child session that has never run | A resumed child keeps its settings |
 | Recovery | `PostToolUseFailure` for a simple build or test command | A claim file rejects duplicates and enforces the cooldown |
 | Timed redraw | OpenCode `execute.after` once the draw is old enough | One redraw per step |
+
+Installation makes the hooks or commands available. Pi and OpenCode's
+installation default applies when a conversation has no session override.
+Claude Code takes the root default from the profile, and applies
+delegation and recovery independently. An explicit one-request
+activation turns root sampling off after that request. Changes are read
+at the next independent request and leave in-flight work alone.
+
+Pi can store activation in the native session file, keyed by the session
+ID, while deck and draw state are kept in memory. OpenCode keeps
+activation and decisions by native session ID in the running plugin.
+Claude Code holds per-turn decisions and resets root overrides when the
+native session ends. When a native model selection takes priority or a
+sampler fails, the host runs with its own settings. A held draw is checked
+against the currently authorized pool before it is reused.
 
 ## Randomness and replay
 

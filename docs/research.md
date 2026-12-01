@@ -198,6 +198,40 @@ the full procedure and evidence.
 These establish protocol and lifecycle behavior. None measures whether
 stochastic configuration helps or hurts development work.
 
+## Native capability evidence
+
+- **Codex.** App Server has separate account, configuration, model, and
+  thread interfaces. `account/updated` includes workspace-routing
+  changes, while `model/list` can target a configured provider and applies
+  managed provider requirements. RDD opens a fresh discovery process in the
+  launch environment for each invocation, so it keeps no account cache.
+  On the installed version, the App Server CLI rejects named profiles.
+  The native TUI's `--remote` connects to an App Server endpoint chosen at
+  launch. `turn/start` and thread settings are client requests. An
+  auxiliary client has no hook to rewrite turns submitted by an already
+  running TUI. [App Server protocol](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server/README.md)
+- **Claude Code.** The Agent SDK exposes `supportedModels()` and
+  `accountInfo()` for sessions it owns. Stream initialization with a
+  fixture gateway returned picker aliases and effort metadata without
+  inference. The in-session mod API exposes a native effort cap via
+  the effective settings, and `turn.step` accepts aliases and exact IDs.
+  The picker list is distinct from gateway inventory and successful
+  execution. `turn.start` carries a turn ID and text, while prompt
+  submission carries origin metadata. The request module uses distinct
+  nonempty root turns as its boundary. A host automation that reaches
+  that boundary with text can also receive a draw.
+  [Claude Code mod declarations](https://github.com/anthropics/claude-code/blob/v2.1.330/mods/types/claude-code.d.ts)
+  · [Agent SDK reference](https://platform.claude.com/docs/en/agent-sdk/typescript)
+- **OpenCode and Pi.** OpenCode's effective model list is built from
+  available providers and filters out disabled chat models. Its
+  provider registry separately has source definitions and connections,
+  including inventory tied to the connection that discovered it. Pi's
+  available model registry and session scope are read at the request
+  boundary. Both hosts can change what they advertise over time, and the
+  presence of a candidate does not guarantee its next request succeeds.
+  [OpenCode provider registry](https://github.com/anomalyco/opencode/blob/v2.4.1/packages/core/src/provider.ts)
+  · [Pi model configuration](https://docs.pi.dev/latest/models)
+
 ## Open questions
 
 - **Outcomes.** How do fixed, request-sampled, and session-sampled
@@ -223,3 +257,14 @@ stochastic configuration helps or hurts development work.
   should conflicting settings be prevented?
 - **Interaction.** How do automatic acceptance, bounded redraws, holds,
   and overrides change how people engage with a stochastic decision?
+
+For the outcome pilot, use one clean checkout per trial at the same base
+revision, one fixed sequence of requests, and a test suite outside the
+agent's workspace. Randomize arm order within each task and replicate
+from a recorded seed. Record task revision, draw and requested settings,
+harness version, provider, result of the hidden tests, elapsed time,
+input/output and cache tokens when available, and native errors. Keep
+failed, interrupted, and unavailable runs in the assigned arm and report
+them separately from test failures. Run the same protocol first against
+a deterministic local provider to check lifecycle, recording, and task
+reset. The fixture run checks the measurement procedure only.

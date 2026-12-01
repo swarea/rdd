@@ -8,6 +8,12 @@ links the pull requests that introduced it.
 
 ### Added
 
+- Fresh Pi and OpenCode installs can stay native until enabled in a
+  session. Their native commands support one-request sampling. Pi can
+  also save activation with the conversation.
+- Claude Code root request controls, request-count and interval holds,
+  exact model identifiers, and filtering by the native effort limit.
+
 - Claude Code request sampling: `rdd integrate claude enable` also installs
   a request module. With `"requests": "sample"` in the profile, it draws a
   model and effort before each request in an open session and applies them
@@ -40,6 +46,13 @@ links the pull requests that introduced it.
   and a recording of a Pi session with `rdd watch`.
 
 ### Fixed
+
+- Claude Code records decisions off the request-start path and clears
+  request status when a turn ends. Launches with an explicit RDD draw
+  keep that draw for the initial task.
+- OpenCode admits simultaneous input behind one draw and clears stale
+  strategy guidance when a request returns to native execution.
+- Codex catalog discovery scopes lists to an explicitly selected provider.
 
 - In a recovery replay, the wheel now starts turning when it appears
   instead of having already turned unseen behind the settled die.

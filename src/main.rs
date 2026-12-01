@@ -33,9 +33,9 @@ Usage: rdd [spin] [OPTIONS]
        rdd watch [--focus] [--host NAME] [--json]
        rdd hook claude --state-dir PATH [--chance 0..100]
        rdd hook claude-delegate --candidate MODEL[/EFFORT] ...
-       rdd integrate claude [status|enable|disable] [--settings PATH]
-       rdd integrate pi [status|enable|disable] [--agent-dir PATH]
-       rdd integrate opencode [status|enable|disable] [--config-dir PATH]
+       rdd integrate claude [status|install|enable|disable] [--settings PATH]
+       rdd integrate pi [status|install [--manual]|enable|disable] [--agent-dir PATH]
+       rdd integrate opencode [status|install [--manual]|enable|disable] [--config-dir PATH]
 
   --manual         Review and accept a proposal
   --attempts <N>   Allow 1 to 20 manual draws (default: 3)
@@ -93,7 +93,7 @@ enum Command {
     Integrate(integrate::Host, integrate::Action, Option<PathBuf>),
     Draw(integrate::Host, PathBuf),
     IntegrateClaude(integrate::Action, Option<PathBuf>),
-    ClaudeDraw(PathBuf),
+    ClaudeDraw(PathBuf, bool),
     Watch(bool, terminal::Watch),
     Record,
     Help,
@@ -113,10 +113,11 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
         Some("__claude-draw") => {
             args.next();
             let path = PathBuf::from(next(&mut args, "profile path")?);
+            let session_policy = args.next_if(|arg| arg == "--session-policy").is_some();
             if args.next().is_some() || !path.is_absolute() {
                 return Err(invalid("expected one absolute profile path"));
             }
-            return Ok(Command::ClaudeDraw(path));
+            return Ok(Command::ClaudeDraw(path, session_policy));
         }
         Some(command @ ("__pi-draw" | "__opencode-draw")) => {
             let host = if command == "__pi-draw" {
@@ -345,6 +346,11 @@ fn parse_integration(mut args: impl Iterator<Item = OsString>) -> io::Result<Com
     }
     let mut args = args.peekable();
     let action = match args.peek().and_then(|arg| arg.to_str()) {
+        Some("install") => {
+            args.next();
+            let manual = host.is_some() && args.next_if(|arg| arg == "--manual").is_some();
+            integrate::Action::Install { manual }
+        }
         Some("enable") => {
             args.next();
             integrate::Action::Enable
@@ -365,7 +371,7 @@ fn parse_integration(mut args: impl Iterator<Item = OsString>) -> io::Result<Com
         Some(arg) if arg == "--help" || arg == "-h" => return Ok(Command::Help),
         Some(_) => {
             return Err(invalid(format!(
-                "use rdd integrate {} [status|enable|disable] [{flag} PATH]",
+                "use rdd integrate {} [status|install|enable|disable] [{flag} PATH]",
                 target.to_string_lossy()
             )));
         }
@@ -690,7 +696,7 @@ fn agents(machine: bool) -> io::Result<i32> {
         }
         writeln!(
             output,
-            "\nStartup and saved requests use rdd run. In-session, subagent, and recovery\ndraws need rdd integrate <pi|opencode|claude> enable and a profile."
+            "\nStartup and saved requests use rdd run. Install a native integration with\nrdd integrate <pi|opencode|claude> install."
         )?;
     }
     output.flush()?;
@@ -1020,7 +1026,9 @@ fn main() {
         Command::Draw(host, path) => integrate::draw(host, &path),
         Command::IntegrateClaude(action, settings) => hook::settings::integrate(action, settings),
         Command::HookProfile(path, delegate) => Ok(hook::run_profile(&path, delegate)),
-        Command::ClaudeDraw(path) => hook::settings::draw_request(&path),
+        Command::ClaudeDraw(path, session_policy) => {
+            hook::settings::draw_request(&path, session_policy)
+        }
         Command::Watch(machine, view) => watch(machine, view),
         Command::Record => journal::submit(),
         Command::Help => write!(io::stdout().lock(), "{HELP}").map(|()| 0),
