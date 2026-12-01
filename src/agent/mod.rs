@@ -1,4 +1,6 @@
 mod codex;
+#[cfg(unix)]
+pub mod codex_live;
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -137,17 +139,10 @@ impl Launch {
             .iter()
             .map(|(harness, path)| {
                 let (mut models, source) = if *harness == Harness::Codex {
-                    let mut command = Command::new(path);
-                    command.args(&self.forwarded.discovery);
-                    if let Some(dir) = &self.forwarded.directory {
-                        command.current_dir(dir);
-                    }
-                    let mut models =
-                        codex::models(command, self.forwarded.provider.as_deref(), interrupts)?;
-                    for model in &mut models {
-                        model.provider.clone_from(&self.forwarded.provider);
-                    }
-                    (models, "advertised")
+                    (
+                        codex_models(path, &self.forwarded, interrupts)?,
+                        "advertised",
+                    )
                 } else if self.request.models.is_empty() {
                     (vec![Model::inherited()], "inherited")
                 } else {
@@ -324,6 +319,29 @@ impl Launch {
     }
 }
 
+pub fn codex_catalog(native: &[OsString], interrupts: &Interrupts) -> io::Result<Vec<Model>> {
+    let config = Forwarded::parse(Harness::Codex, false, false, native)?;
+    let program = which::which("codex").map_err(|_| invalid("codex is unavailable on PATH"))?;
+    codex_models(&program, &config, interrupts)
+}
+
+fn codex_models(
+    program: &std::path::Path,
+    config: &Forwarded,
+    interrupts: &Interrupts,
+) -> io::Result<Vec<Model>> {
+    let mut command = Command::new(program);
+    command.args(&config.discovery);
+    if let Some(directory) = &config.directory {
+        command.current_dir(directory);
+    }
+    let mut models = codex::models(command, config.provider.as_deref(), interrupts)?;
+    for model in &mut models {
+        model.provider.clone_from(&config.provider);
+    }
+    Ok(models)
+}
+
 fn task_prompt(task: &OsStr, guidance: &str) -> OsString {
     let mut prompt = task.to_os_string();
     prompt.push("\n\n");
@@ -364,7 +382,7 @@ pub fn valid_id(id: &str) -> bool {
         })
 }
 
-fn session_id(id: &str) -> bool {
+pub(crate) fn session_id(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(index, byte)| match index {
             8 | 13 | 18 | 23 => byte == b'-',

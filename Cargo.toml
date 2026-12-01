@@ -34,6 +34,7 @@ which = "8.0.0"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 signal-hook = { version = "0.3.18", default-features = false }
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 
 [target.'cfg(windows)'.dependencies]
 process-wrap = { version = "10.0.1", default-features = false, features = ["std", "job-object"] }

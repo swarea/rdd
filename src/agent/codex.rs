@@ -22,17 +22,17 @@ type DiscoveryChild = Box<dyn process_wrap::std::ChildWrapper>;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Page {
-    data: Vec<Entry>,
-    next_cursor: Option<String>,
+pub(super) struct Page {
+    pub(super) data: Vec<Entry>,
+    pub(super) next_cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Entry {
+pub(super) struct Entry {
     model: String,
     display_name: String,
-    hidden: bool,
+    pub(super) hidden: bool,
     supported_reasoning_efforts: Vec<Effort>,
     default_reasoning_effort: Option<String>,
 }
@@ -112,7 +112,7 @@ pub fn models(
 }
 
 impl Entry {
-    fn into_model(self) -> io::Result<Model> {
+    pub(super) fn into_model(self) -> io::Result<Model> {
         let safe_effort = |effort: &str| {
             valid_id(effort)
                 && effort

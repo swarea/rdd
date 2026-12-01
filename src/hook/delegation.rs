@@ -209,7 +209,7 @@ fn receive(input: impl Read, pool: &Pool) -> io::Result<Option<(Value, Record)>>
     let Some(mut event) = super::read_event::<Event>(input)? else {
         return Ok(None);
     };
-    if !event.eligible() {
+    if super::session_paused(&event.session_id) || !event.eligible() {
         return Ok(None);
     }
     let seed = entropy::seed(

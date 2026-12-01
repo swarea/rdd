@@ -2,6 +2,7 @@ mod card;
 mod dial;
 mod dice;
 mod platform;
+mod preferences;
 mod scene;
 mod view;
 mod watch;
@@ -16,6 +17,7 @@ use crate::interrupt::Interrupts;
 pub use card::Card;
 pub use dial::Dial;
 pub use dice::Roll;
+use preferences::{Preferences, Speed};
 use scene::Scene;
 pub use scene::{Exhibit, Strip};
 use view::{Frame, Palette};
@@ -85,7 +87,18 @@ pub fn show<T>(
     display: impl Fn(&T, u8) -> Exhibit,
     redraw: impl Fn(&T, u8) -> Option<T>,
 ) -> io::Result<Outcome<T>> {
-    let mut screen = match Screen::enter() {
+    let preferences = Preferences::load()?;
+    let animated = settings.animated && preferences.speed != Speed::Off;
+    if !animated && !settings.manual {
+        return Ok(interrupts
+            .status()
+            .map_or(Outcome::Accepted(proposal), Outcome::Cancelled));
+    }
+    let speed = preferences.speed.factor();
+    let dwell = preferences
+        .settle_ms
+        .map_or(LATCH_HOLD, |ms| Duration::from_millis(u64::from(ms)));
+    let mut screen = match Screen::enter(preferences.palette()) {
         Ok(screen) => screen,
         Err(_) if !settings.manual => {
             return Ok(match interrupts.status() {
@@ -114,7 +127,7 @@ pub fn show<T>(
             return Ok(Outcome::Cancelled(status));
         }
         if let Phase::Motion(start) = phase
-            && start.elapsed().as_secs_f64() >= scene.stop() + LATCH_HOLD.as_secs_f64()
+            && start.elapsed().as_secs_f64() >= scene.stop() / speed + dwell.as_secs_f64()
         {
             if settings.manual {
                 phase = Phase::Review;
@@ -133,7 +146,7 @@ pub fn show<T>(
             ),
             Phase::Ready | Phase::Motion(_) => {
                 let elapsed = match phase {
-                    Phase::Motion(start) => Some(start.elapsed().as_secs_f64()),
+                    Phase::Motion(start) => Some(start.elapsed().as_secs_f64() * speed),
                     _ => None,
                 };
                 scene.frame(
@@ -182,7 +195,7 @@ pub fn show<T>(
                 }
                 match (phase, code) {
                     (Phase::Ready, KeyCode::Enter | KeyCode::Char(' ')) => {
-                        phase = Phase::begin(settings.animated);
+                        phase = Phase::begin(animated);
                     }
                     (Phase::Motion(_), KeyCode::Enter | KeyCode::Char(' ')) => {
                         if !settings.manual {
@@ -192,7 +205,7 @@ pub fn show<T>(
                     }
                     (Phase::Review, KeyCode::Char('a')) => return Ok(Outcome::Accepted(proposal)),
                     (Phase::Review, KeyCode::Char('p')) => {
-                        phase = Phase::begin(settings.animated);
+                        phase = Phase::begin(animated);
                         notice = "Same proposal";
                     }
                     (Phase::Review, KeyCode::Char('r')) => {
@@ -202,7 +215,7 @@ pub fn show<T>(
                             proposal = next;
                             scene = Scene::new(display(&proposal, held));
                             attempt += 1;
-                            phase = Phase::begin(settings.animated);
+                            phase = Phase::begin(animated);
                             notice = "";
                         } else {
                             notice = "Release a hold to redraw";
@@ -253,16 +266,12 @@ struct Screen {
 }
 
 impl Screen {
-    fn enter() -> io::Result<Self> {
+    fn enter(palette: Palette) -> io::Result<Self> {
         let size = platform::size()?;
-        let color = env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
         let mut screen = Self {
             output: io::stderr().lock(),
             size,
-            palette: Palette {
-                color,
-                attributes: true,
-            },
+            palette,
             previous: None,
             _mode: platform::Mode::enter()?,
         };

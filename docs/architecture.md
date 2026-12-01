@@ -39,6 +39,7 @@ flowchart LR
 | --- | --- | --- |
 | Session start | `rdd run` | — |
 | Request in a saved session | `rdd run --resume` with the native session ID | A new invocation is a new draw |
+| Request in an experimental Codex session | The native TUI's user `turn/start` on a tracked idle thread | Busy starts and steering pass through |
 | Request in an open Pi session | Pi's `input` event while idle, then its pre-run hook | Continuations, steering, follow-ups, and retries keep the draw |
 | Request in an open OpenCode session | The session `prompt` hook while the session is idle | Busy-session input and input before the run starts keep the draw |
 | Request in an open Claude Code session | The plugin `turn.start` event on the main loop with submitted text | Every `turn.step` of that turn, including steps after tool calls, gets the same draw |
@@ -61,6 +62,11 @@ Claude Code holds per-turn decisions and resets root overrides when the
 native session ends. When a native model selection takes priority or a
 sampler fails, the host runs with its own settings. A held draw is checked
 against the currently authorized pool before it is reused.
+
+The Codex relay owns the App Server process and two Unix sockets. It sees
+thread state and provider IDs on the native session connection, uses
+separate request IDs for inventory queries, and forwards ordinary RPC
+messages in order per direction.
 
 ## Randomness and replay
 

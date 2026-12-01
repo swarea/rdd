@@ -119,7 +119,7 @@ export default {
       decision?: Decision, fresh = false, interval = false) => {
       run(["__record"], {
         v: 1,
-        time_ms: 0,
+        time_ms: Date.now(),
         host: "opencode",
         event: interval ? "interval" : session?.parentID ? "delegation" : "request",
         session: sessionID,

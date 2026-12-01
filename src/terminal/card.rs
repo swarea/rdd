@@ -153,7 +153,7 @@ impl View {
                 2 if face_up => {
                     let label = clip(self.selected_label(), span);
                     let text = center(&label, span);
-                    format!("│{}│", if settled { palette.bold(&text) } else { text })
+                    format!("│{}│", if settled { palette.result(&text) } else { text })
                 }
                 _ if face_up => format!("│{}│", " ".repeat(span)),
                 _ => format!("│{}│", palette.dim(&back(row))),

@@ -189,7 +189,7 @@ impl View {
         lines.push(bottom.join(" "));
         lines.push(String::new());
         lines.push(if settled {
-            palette.bold(&clip(&outcome, width))
+            palette.result(&clip(&outcome, width))
         } else {
             palette.dim(&clip(&outcome, width))
         });

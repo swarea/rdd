@@ -38,6 +38,40 @@ Use `--headless` for Codex `exec`, Claude Code `--print`, or OpenCode `run`.
 Codex and OpenCode require a task in `--prompt` so RDD can include the selected
 strategy. Interactive Claude Code can start before a task is entered.
 
+## Experimental Codex sessions
+
+```sh
+rdd catalog codex
+rdd catalog codex --json -- --config 'model_provider="my_provider"'
+rdd codex-live --model MODEL_A --model MODEL_B
+rdd codex-live --model MODEL_A --effort medium --resume SESSION_UUID
+```
+
+`catalog` lists native picker-visible model IDs and reasoning efforts
+without submitting a task. Use the same native configuration overrides
+for catalog discovery and launch. Advertised models still depend on
+provider access at execution.
+
+`codex-live` launches the ordinary Codex TUI and a private App Server
+connected over Unix sockets. The experimental transport requires Codex
+0.172.0 and Linux or macOS. It starts a new conversation, or resumes a
+saved conversation by UUID. Launch without `codex-live` for a native
+session without request sampling.
+
+RDD changes model and effort on new user turns in the default
+collaboration mode, including the same settings in its collaboration
+payload. A changed native model or effort takes priority for the next
+request. Plan mode, steering, tool continuations, and interruptions use
+Codex's own handling. Codex keeps its authentication, tool permissions
+and approval prompts. App Server traffic stays in memory, and the
+journal records only RDD decision metadata.
+
+Each thread uses the catalog for its reported provider. Wait for the
+native TUI to finish opening the thread. While a catalog is unavailable
+or still being refreshed, RDD forwards the request with native settings.
+The bridge closes on disconnect. Restart with `--resume` to continue the
+saved conversation through a fresh connection.
+
 ## Requests in a saved conversation
 
 ```sh
@@ -110,9 +144,10 @@ their own switches. `enable` is an alias for `install` for Claude Code.
 
 Use `/rdd` to inspect root request sampling, `/rdd on` to enable it in
 this conversation, or `/rdd once` to sample the next request and then turn
-it off. `/rdd off` pauses and `/rdd default` restores the profile setting.
-The controls apply at a new turn and reset on a new or resumed
-conversation. They leave delegation and recovery under the profile.
+it off. `/rdd off` pauses root sampling. `/rdd pause` suspends RDD
+request sampling, delegation, and recovery for this conversation.
+`/rdd default` restores the profile. Session overrides reset on a new
+or resumed conversation.
 `"requests": "sample"` enables root sampling by default.
 
 The module passes the selected model and effort at each model step of a

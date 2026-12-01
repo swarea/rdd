@@ -2,7 +2,7 @@ use super::Layout;
 use super::card::{self, Card};
 use super::dial::{Dial, View};
 use super::dice::{self, Roll};
-use super::view::{Frame, Palette, Reel, clean_label, clip, place};
+use super::view::{Frame, Palette, Reel, clean_label, clip, place, visible};
 
 /// How long settled dice stay visible before the instrument they enable.
 const DICE_HOLD: f64 = 0.8;
@@ -107,6 +107,48 @@ impl Scene {
         layout: Layout,
         palette: Palette,
     ) -> Frame {
+        if layout == Layout::Auto
+            && size.0 >= 104
+            && size.1 >= 12
+            && !self.reels.is_empty()
+            && self.dice.is_none()
+            && (self.card.is_some() || self.dial.is_some())
+        {
+            let left_width = size.0 / 2;
+            let rows = size.1 - u16::from(!self.observing);
+            let right_size = (size.0 - left_width, rows);
+            let reels = super::view::frame(
+                (left_width, rows),
+                &self.reels,
+                elapsed,
+                title,
+                layout,
+                palette,
+                true,
+            );
+            let time = elapsed.filter(|time| *time >= self.follow_delay());
+            let successor = time.and_then(|_| {
+                if let Some(card) = &self.card {
+                    Some(card.frame(right_size, time, palette, true))
+                } else {
+                    self.dial
+                        .as_ref()
+                        .map(|dial| dial.frame(right_size, time, palette, true))
+                }
+            });
+            let mut composed = side_by_side(rows, left_width, reels, successor);
+            if !self.observing {
+                let hint = match elapsed {
+                    None => "Enter / Space  Spin     Esc  Cancel",
+                    Some(time) if time < self.stop() => "Enter / Space  Skip     Esc  Cancel",
+                    Some(_) => "Draw complete",
+                };
+                composed
+                    .lines
+                    .push(palette.dim(&super::view::center(hint, usize::from(size.0 - 1))));
+            }
+            return composed;
+        }
         if let Some(dice) = &self.dice
             && self.reels.is_empty()
             && (self.dial.is_none() && self.card.is_none()
@@ -133,6 +175,14 @@ impl Scene {
             palette,
             self.observing,
         )
+    }
+
+    fn follow_delay(&self) -> f64 {
+        self.card
+            .as_ref()
+            .map(|card| card.delay())
+            .or_else(|| self.dial.as_ref().map(|dial| dial.delay()))
+            .unwrap_or(0.0)
     }
 
     pub fn review(
@@ -214,6 +264,30 @@ impl Scene {
     }
 }
 
+fn side_by_side(rows: u16, right_at: u16, left: Frame, right: Option<Frame>) -> Frame {
+    let mut lines = vec![String::new(); usize::from(rows)];
+    for (row, text) in left.lines.into_iter().enumerate() {
+        if !text.is_empty() {
+            lines[usize::from(left.top) + row] = format!("{}{text}", " ".repeat(left.left.into()));
+        }
+    }
+    if let Some(right) = right {
+        let column = usize::from(right_at + right.left);
+        for (row, text) in right.lines.into_iter().enumerate() {
+            if !text.is_empty() {
+                let line = &mut lines[usize::from(right.top) + row];
+                line.push_str(&" ".repeat(column.saturating_sub(visible(line))));
+                line.push_str(&text);
+            }
+        }
+    }
+    Frame {
+        left: 0,
+        top: 0,
+        lines,
+    }
+}
+
 fn format_choice(key: Option<u8>, title: &str, label: &str, held: bool) -> String {
     let number = key.map_or(String::from(" "), |key| (key + 1).to_string());
     let mark = if held { '*' } else { ' ' };
@@ -224,6 +298,47 @@ fn format_choice(key: Option<u8>, title: &str, label: &str, held: bool) -> Strin
 mod tests {
     use super::*;
     use crate::terminal::view::Palette;
+
+    #[test]
+    fn wide_composition_keeps_the_settled_reel_next_to_the_wheel() {
+        let scene = Scene::new(Exhibit {
+            strips: vec![Strip {
+                key: 0,
+                title: "MODEL",
+                labels: vec!["A".into(), "B".into()],
+                selected: 1,
+                follows: None,
+                held: false,
+            }],
+            dial: Some(Dial {
+                title: "STRATEGY",
+                key: Some(1),
+                held: false,
+                labels: vec!["Trace".into(), "Explore".into()],
+                weights: vec![1, 1],
+                selected: 1,
+            }),
+            ..Exhibit::default()
+        });
+        for (columns, wide) in [(104, true), (70, false)] {
+            let frame = scene.frame(
+                (columns, 20),
+                Some(scene.stop()),
+                "",
+                Layout::Auto,
+                Palette::plain(),
+            );
+            let text = frame.lines.join("\n");
+            assert!(text.contains("Explore"));
+            assert_eq!(text.contains("MODEL"), wide);
+            assert!(
+                frame
+                    .lines
+                    .iter()
+                    .all(|line| visible(line) < usize::from(columns))
+            );
+        }
+    }
 
     #[test]
     fn a_following_wheel_starts_turning_when_it_first_appears() {

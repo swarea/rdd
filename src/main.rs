@@ -27,6 +27,8 @@ const HELP: &str = "RDD — Roulette-Driven Development
 
 Usage: rdd [spin] [OPTIONS]
        rdd run <codex|claude|opencode>[,...] [OPTIONS] [-- NATIVE_OPTIONS]
+       rdd codex-live --model ID [--model ID ...] [--effort ID] [--resume UUID] [-- NATIVE_OPTIONS]
+       rdd catalog codex [--json] [-- NATIVE_OPTIONS]
        rdd wheel [--sectors FILE] [OPTIONS]
        rdd dice [NdM] [--seed N] [--json] [--no-animation]
        rdd agents [--json]
@@ -81,9 +83,18 @@ struct RunOptions {
     animate: bool,
 }
 
+struct LiveOptions {
+    models: Vec<String>,
+    effort: Option<String>,
+    resume: Option<String>,
+    native: Vec<OsString>,
+}
+
 enum Command {
     Spin(Options),
     Run(Options, RunOptions),
+    CodexLive(LiveOptions),
+    CodexCatalog(bool, Vec<OsString>),
     Wheel(Options, Option<PathBuf>),
     Dice(Options, dice::Dice),
     Agents(bool),
@@ -106,6 +117,25 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
     let mut wheel = false;
     let mut sectors = None;
     match args.peek().and_then(|arg| arg.to_str()) {
+        Some("catalog") => {
+            args.next();
+            if args.next().as_deref() != Some(std::ffi::OsStr::new("codex")) {
+                return Err(invalid("use rdd catalog codex"));
+            }
+            let json = args.next_if(|arg| arg == "--json").is_some();
+            return match args.next() {
+                None => Ok(Command::CodexCatalog(json, Vec::new())),
+                Some(arg) if arg == "--" => Ok(Command::CodexCatalog(json, args.collect())),
+                Some(arg) if arg == "-h" || arg == "--help" => Ok(Command::Help),
+                _ => Err(invalid(
+                    "use rdd catalog codex [--json] [-- NATIVE_OPTIONS]",
+                )),
+            };
+        }
+        Some("codex-live") => {
+            args.next();
+            return parse_codex_live(args);
+        }
         Some("integrate") => {
             args.next();
             return parse_integration(args);
@@ -339,6 +369,102 @@ fn parse_dice(args: impl Iterator<Item = OsString>) -> io::Result<Command> {
     }
     let dice = notation.unwrap_or(dice::Dice { count: 1, faces: 6 });
     Ok(Command::Dice(options, dice))
+}
+
+fn parse_codex_live(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
+    let mut options = LiveOptions {
+        models: Vec::new(),
+        effort: None,
+        resume: None,
+        native: Vec::new(),
+    };
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--model") => {
+                let model = utf8(next(&mut args, "--model")?, "model")?;
+                if !agent::valid_id(&model) {
+                    return Err(invalid("invalid Codex model identifier"));
+                }
+                options.models.push(model);
+            }
+            Some("--effort") if options.effort.is_none() => {
+                let effort = utf8(next(&mut args, "--effort")?, "effort")?;
+                if !agent::valid_id(&effort) {
+                    return Err(invalid("invalid reasoning effort"));
+                }
+                options.effort = Some(effort);
+            }
+            Some("--resume") if options.resume.is_none() => {
+                let resume = utf8(next(&mut args, "--resume")?, "session ID")?;
+                if !agent::session_id(&resume) {
+                    return Err(invalid("use a native Codex session UUID"));
+                }
+                options.resume = Some(resume);
+            }
+            Some("--") => {
+                options.native.extend(args);
+                break;
+            }
+            Some("-h" | "--help") => return Ok(Command::Help),
+            _ => return Err(invalid(format!("unknown codex-live option {arg:?}"))),
+        }
+    }
+    if options.models.is_empty() || options.models.len() > 32 {
+        return Err(invalid(
+            "codex-live requires 1 to 32 authorized --model entries",
+        ));
+    }
+    Ok(Command::CodexLive(options))
+}
+
+fn codex_live(options: LiveOptions) -> io::Result<i32> {
+    let LiveOptions {
+        models,
+        effort,
+        resume,
+        native,
+    } = options;
+    #[cfg(unix)]
+    return agent::codex_live::run(models, effort, resume, native);
+    #[cfg(not(unix))]
+    {
+        drop((models, effort, resume, native));
+        Err(invalid(
+            "codex-live requires Unix domain sockets on Linux or macOS",
+        ))
+    }
+}
+
+fn codex_catalog(machine: bool, native: &[OsString]) -> io::Result<i32> {
+    let interrupts = Interrupts::new()?;
+    let models = agent::codex_catalog(native, &interrupts);
+    if let Some(status) = interrupts.status() {
+        return Ok(i32::from(status));
+    }
+    let models = models?;
+    let mut output = io::stdout().lock();
+    if machine {
+        serde_json::to_writer(&mut output, &models)?;
+        writeln!(output)?;
+    } else {
+        for model in models {
+            let Some(choice) = model.choice else {
+                continue;
+            };
+            let efforts = model
+                .efforts
+                .iter()
+                .map(|effort| effort.id.as_str())
+                .collect::<Vec<_>>();
+            let efforts = if efforts.is_empty() {
+                "native effort".to_owned()
+            } else {
+                efforts.join(", ")
+            };
+            writeln!(output, "{}  {}", choice.id, efforts)?;
+        }
+    }
+    output.flush().map(|()| 0)
 }
 
 fn parse_integration(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
@@ -675,6 +801,7 @@ fn agents(machine: bool) -> io::Result<i32> {
                     "agent": row.id, "on_path": found(row), "startup": row.startup,
                     "saved_requests": row.resume, "in_session": row.session,
                     "subagents": row.subagents, "recovery": row.recovery,
+                    "experimental_live": cfg!(unix) && row.id == "codex",
                 })
             })
             .collect::<Vec<_>>();
@@ -696,7 +823,11 @@ fn agents(machine: bool) -> io::Result<i32> {
                 if found(row) { "found" } else { "not found" },
                 mark(row.startup),
                 mark(row.resume),
-                cell(row.session),
+                if cfg!(unix) && row.id == "codex" {
+                    "codex-live"
+                } else {
+                    cell(row.session)
+                },
                 cell(row.subagents),
                 cell(row.recovery),
             )?;
@@ -779,8 +910,9 @@ fn roll(options: Options, dice: dice::Dice) -> io::Result<i32> {
     let seed = seed(&options)?;
     let values = dice.roll(seed);
     let sum = values.iter().map(|&value| u32::from(value)).sum::<u32>();
-    let probability = dice.probability(sum);
-    let (ways, total) = dice.fraction(sum);
+    let counts = dice.counts(sum);
+    let probability = counts.0 as f64 / counts.1 as f64;
+    let (ways, total) = dice::reduce(counts);
     let mut output = io::stdout().lock();
     let animated = !options.no_animation;
     if presentation(&options, animated, output.is_terminal())? {
@@ -1022,6 +1154,8 @@ fn main() {
     let result = match command {
         Command::Spin(options) => spin(options),
         Command::Run(options, run) => launch(options, run),
+        Command::CodexLive(options) => codex_live(options),
+        Command::CodexCatalog(machine, native) => codex_catalog(machine, &native),
         Command::Wheel(options, sectors) => recovery(options, sectors),
         Command::Dice(options, dice) => roll(options, dice),
         Command::Agents(machine) => agents(machine),

@@ -60,6 +60,8 @@ pub enum State {
     Held,
     /// A native selection replaced the drawn settings.
     Overridden,
+    /// The session explicitly returned to native settings.
+    Native,
     /// Guidance was sent to the agent.
     Advised,
     /// The draw landed on an outcome that needs no action.
@@ -77,6 +79,7 @@ impl State {
             Self::Configured => "configured",
             Self::Held => "held",
             Self::Overridden => "override",
+            Self::Native => "native",
             Self::Advised => "advised",
             Self::Declined => "no action",
             Self::Unmanaged => "unmanaged",
@@ -445,7 +448,12 @@ pub fn submit() -> io::Result<i32> {
     let mut record: Record = serde_json::from_slice(&bytes)
         .map_err(|error| invalid(format!("invalid decision record: {error}")))?;
     record.validate()?;
-    record.time_ms = now_ms();
+    let now = now_ms();
+    record.time_ms = if record.time_ms == 0 {
+        now
+    } else {
+        record.time_ms.min(now)
+    };
     append(&record);
     Ok(0)
 }

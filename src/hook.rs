@@ -69,6 +69,13 @@ pub fn run_profile(profile: &std::path::Path, delegate: bool) -> i32 {
     }
 }
 
+/// The native module sets this for the host process that owns the paused
+/// conversation. Other native sessions may still inherit the environment.
+fn session_paused(session: &str) -> bool {
+    !session.is_empty()
+        && std::env::var("RDD_CLAUDE_PAUSED_SESSION").is_ok_and(|paused| paused == session)
+}
+
 pub fn run(options: Options) -> i32 {
     respond(observe(receive(
         io::stdin().lock(),
@@ -126,7 +133,7 @@ fn receive(
     let Some(event) = read_event::<Event>(input)? else {
         return Ok((None, None));
     };
-    if !event.eligible() || options.chance == 0 {
+    if session_paused(&event.session_id) || !event.eligible() || options.chance == 0 {
         return Ok((None, None));
     }
     let session_id = event.session_id.clone();
