@@ -113,6 +113,61 @@ pub enum Action {
     Disable,
 }
 
+/// Whether an integration is in place, as `rdd agents` reports it.
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Installed {
+    Absent,
+    Current,
+    /// Installed by another RDD build or for another path. Re-run enable.
+    Outdated,
+    /// A file at RDD's path that RDD does not own.
+    Foreign,
+}
+
+impl Installed {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Absent => "not installed",
+            Self::Current => "installed",
+            Self::Outdated => "outdated",
+            Self::Foreign => "path in use",
+        }
+    }
+}
+
+/// The extension that `enable` writes for this host and directory.
+fn contents(host: Host, directory: &Path) -> io::Result<String> {
+    let program = env::current_exe()?;
+    let profile = directory.join("rdd.json");
+    let config = serde_json::json!({
+        "program": program.to_str().ok_or_else(|| invalid("RDD executable path must be Unicode"))?,
+        "profile": profile.to_str().ok_or_else(|| invalid("profile path must be Unicode"))?,
+    });
+    let extension = host.source().replacen(
+        "const installation = { program: \"\", profile: \"\" };",
+        &format!("const installation = {config};"),
+        1,
+    );
+    Ok(format!("{}{extension}", host.marker()))
+}
+
+pub fn installed(host: Host) -> Installed {
+    let Ok(directory) = host.directory(None) else {
+        return Installed::Absent;
+    };
+    let Ok(bytes) = fs::read(host.extension(&directory)) else {
+        return Installed::Absent;
+    };
+    if !bytes.starts_with(host.marker().as_bytes()) {
+        Installed::Foreign
+    } else if contents(host, &directory).is_ok_and(|expected| expected.as_bytes() == bytes) {
+        Installed::Current
+    } else {
+        Installed::Outdated
+    }
+}
+
 pub fn integrate(host: Host, action: Action, directory: Option<PathBuf>) -> io::Result<i32> {
     let directory = host.directory(directory)?;
     let path = host.extension(&directory);
@@ -132,19 +187,7 @@ pub fn integrate(host: Host, action: Action, directory: Option<PathBuf>) -> io::
         Err(error) => return Err(error),
     };
     let profile = directory.join("rdd.json");
-    let expected = || -> io::Result<String> {
-        let program = env::current_exe()?;
-        let config = serde_json::json!({
-            "program": program.to_str().ok_or_else(|| invalid("RDD executable path must be Unicode"))?,
-            "profile": profile.to_str().ok_or_else(|| invalid("profile path must be Unicode"))?,
-        });
-        let extension = host.source().replacen(
-            "const installation = { program: \"\", profile: \"\" };",
-            &format!("const installation = {config};"),
-            1,
-        );
-        Ok(format!("{marker}{extension}"))
-    };
+    let expected = || contents(host, &directory);
     let mut outdated = false;
     let state = match action {
         Action::Enable => {
