@@ -143,3 +143,77 @@ fn opencode_integration_manages_only_its_plugin_file() {
         .unwrap();
     assert_eq!(wrong.status.code(), Some(2));
 }
+
+#[test]
+fn custom_strategy_decks_deal_without_replacement_per_session() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    fs::write(
+        &profile,
+        r#"{"strategies":[
+            {"name":"Test first","guidance":"Write a failing test before the change."},
+            {"name":"Sketch","guidance":"Outline the design before editing."},
+            {"name":"Pair","guidance":"Explain each step as if pairing."}
+        ],"strategy_deck":true}"#,
+    )
+    .unwrap();
+    let mut state = json!([]);
+    for cycle in 0..3 {
+        let mut seen = Vec::new();
+        for left in (1..=3).rev() {
+            let mut request = snapshot(false, Value::Null);
+            request["dealt"] = state.clone();
+            let value = decision(&draw("opencode", &profile, request));
+            let deck = value["dimensions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["name"] == "deck")
+                .unwrap();
+            assert_eq!(
+                deck["labels"].as_array().unwrap().len(),
+                left,
+                "cycle {cycle}"
+            );
+            assert_eq!(deck["total"], 3);
+            let name = value["strategy"].as_str().unwrap().to_owned();
+            assert_eq!(
+                deck["labels"][deck["selected"].as_u64().unwrap() as usize],
+                name
+            );
+            assert!(!seen.contains(&name));
+            assert!(value["guidance"].as_str().unwrap().ends_with('.'));
+            seen.push(name);
+            state = value["dealt"].clone();
+        }
+        // The last card empties the deck, so the next draw reshuffles.
+        assert_eq!(state, json!([]));
+    }
+
+    // Without a deck, dealt cards are ignored and strategies stay independent.
+    fs::write(
+        &profile,
+        r#"{"strategies":[{"name":"Only","guidance":"Do it."}]}"#,
+    )
+    .unwrap();
+    let mut single = snapshot(false, Value::Null);
+    single["dealt"] = json!(["Only"]);
+    let value = decision(&draw("opencode", &profile, single));
+    assert_eq!(value["strategy"], "Only");
+    assert!(value.get("dealt").is_none());
+
+    for invalid in [
+        r#"{"strategies":[]}"#,
+        r#"{"strategies":[{"name":"A","guidance":"x"},{"name":"A","guidance":"y"}]}"#,
+        r#"{"strategies":[{"name":"","guidance":"x"}]}"#,
+    ] {
+        fs::write(&profile, invalid).unwrap();
+        assert_eq!(
+            draw("pi", &profile, snapshot(false, Value::Null))
+                .status
+                .code(),
+            Some(2),
+            "{invalid}"
+        );
+    }
+}

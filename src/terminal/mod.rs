@@ -1,3 +1,4 @@
+mod card;
 mod dial;
 mod platform;
 mod scene;
@@ -11,6 +12,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 
 use crate::interrupt::Interrupts;
+pub use card::Card;
 pub use dial::Dial;
 use scene::Scene;
 pub use scene::{Exhibit, Strip};

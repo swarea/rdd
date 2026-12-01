@@ -16,6 +16,7 @@ type Decision = {
   seed?: string;
   fingerprint?: string;
   dimensions?: unknown[];
+  dealt?: string[];
 };
 
 // committed: applied by this draw. retained: a held draw confirmed or restored
@@ -110,12 +111,15 @@ export default function rdd(pi: ExtensionAPI) {
   let enabled = true;
   let submitted = false;
   let commitment: Commitment | undefined;
+  // Strategy cards dealt in this session when the profile uses a deck.
+  let dealt: string[] = [];
   // Pi delivers selection events for RDD's own setters asynchronously.
   let applying = 0;
 
   const reset = () => {
     submitted = false;
     commitment = undefined;
+    dealt = [];
   };
   pi.on("session_start", (_event, ctx) => {
     reset();
@@ -232,9 +236,11 @@ export default function rdd(pi: ExtensionAPI) {
         models: available.map(catalogEntry),
         elapsed_seconds: commitment ? (performance.now() - commitment.time) / 1000 : null,
         retained: held ? { provider: held.provider, model: held.model, effort: held.effort } : null,
+        dealt,
       }, ctx.signal);
       if (decision) {
         commitment = undefined;
+        dealt = decision.dealt ?? [];
         await apply(ctx, decision, available);
         commitment = { decision, time: performance.now(), state: "committed", selected: false, mismatch: false };
       } else if (commitment) {

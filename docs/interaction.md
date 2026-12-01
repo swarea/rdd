@@ -51,6 +51,36 @@ two to nine sectors.
 Weights are positive integers and default to one. A custom wheel returns
 the chosen ID and label. Its sectors carry no commands or agent permissions.
 
+## Strategy cards and decks
+
+Pi and OpenCode profiles can replace the six built-in strategies with your
+own cards and deal them from a deck.
+
+```json
+{
+  "strategies": [
+    { "name": "Test first", "guidance": "Write a failing test before the change." },
+    { "name": "Sketch", "guidance": "Outline the design before editing." },
+    { "name": "Pair", "guidance": "Explain each step as if pairing." }
+  ],
+  "strategy_deck": true
+}
+```
+
+List 1 to 24 cards with unique names of up to 24 characters and guidance
+of up to 400. Without `strategy_deck`, each request draws a card uniformly
+and independently. With it, each session deals cards without replacement:
+a card returns only after every card has been dealt, and then the whole
+deck is reshuffled. Without knowing the earlier cards, each draw is
+equally likely to be any card, but within one pass through the deck no
+card repeats. Only the first card
+after a reshuffle can match the last card before it, with probability
+1/n for n cards. A held draw deals no card. A new Pi or OpenCode session
+starts with a full deck.
+
+`rdd watch` shows a dealt card after the model and effort reels: the
+remaining stack, the card turning face up, and how many cards are left.
+
 ## Replay
 
 Save a preview with `--json` and use `--replay FILE` on the same command.

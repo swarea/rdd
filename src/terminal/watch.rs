@@ -1,18 +1,20 @@
 //! A live surface for decisions that integrations have already committed.
 //!
 //! The observer never samples. It replays each recorded outcome through
-//! the instrument that presents it, and a backlog collapses to the newest
-//! fresh draw because the agents never wait for this display.
+//! the instrument that presents it. Each session gets its own lane, so
+//! concurrent sessions animate side by side, and a session's backlog
+//! collapses to its newest draw because agents never wait for this display.
 
 use std::collections::VecDeque;
 use std::io;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use unicode_width::UnicodeWidthStr;
 
 use super::scene::Scene;
 use super::view::{Frame, Palette, clip};
-use super::{Dial, Exhibit, FRAME_INTERVAL, IDLE_POLL, Layout, Screen, Strip};
+use super::{Card, Dial, Exhibit, FRAME_INTERVAL, IDLE_POLL, Layout, Screen, Strip};
 use crate::interrupt::Interrupts;
 use crate::journal::{Follower, Instrument, Record};
 use crate::sample::Dimension;
@@ -20,6 +22,8 @@ use crate::sample::Dimension;
 const HISTORY: usize = 200;
 // Leave a settled outcome readable before the next replay replaces it.
 const DWELL: f64 = 1.5;
+const LANES: usize = 4;
+const LANE_WIDTH: usize = 46;
 
 struct Showing {
     record: Record,
@@ -49,6 +53,84 @@ impl Showing {
     fn moving(&self) -> bool {
         self.elapsed() < self.scene.stop()
     }
+
+    fn dwelling(&self) -> bool {
+        self.elapsed() < self.scene.stop() + DWELL
+    }
+
+    fn skip(&mut self) {
+        if self.moving() {
+            self.start = Instant::now() - Duration::from_secs_f64(self.scene.stop());
+        }
+    }
+}
+
+/// One session's instrument and the newest draw waiting behind it.
+struct Lane {
+    host: String,
+    session: Option<String>,
+    showing: Showing,
+    next: Option<Record>,
+}
+
+impl Lane {
+    fn holds(&self, record: &Record) -> bool {
+        self.host == record.host && self.session == record.session
+    }
+}
+
+#[derive(Default)]
+struct Stage {
+    lanes: Vec<Lane>,
+}
+
+impl Stage {
+    /// Queue a fresh draw behind its session's lane, or open a lane for it.
+    fn offer(&mut self, record: Record) {
+        if let Some(lane) = self.lanes.iter_mut().find(|lane| lane.holds(&record)) {
+            lane.next = Some(record);
+            return;
+        }
+        if self.lanes.len() == LANES {
+            // Retire the lane that settled longest ago, else the oldest.
+            let index = self
+                .lanes
+                .iter()
+                .position(|lane| !lane.showing.dwelling() && lane.next.is_none())
+                .unwrap_or(0);
+            self.lanes.remove(index);
+        }
+        self.lanes.push(Lane {
+            host: record.host.clone(),
+            session: record.session.clone(),
+            showing: Showing::new(record),
+            next: None,
+        });
+    }
+
+    /// Replay an earlier decision immediately in its session's lane.
+    fn replay(&mut self, record: Record) {
+        if let Some(lane) = self.lanes.iter_mut().find(|lane| lane.holds(&record)) {
+            lane.showing = Showing::new(record);
+            lane.next = None;
+        } else {
+            self.offer(record);
+        }
+    }
+
+    fn advance(&mut self) {
+        for lane in &mut self.lanes {
+            if !lane.showing.dwelling()
+                && let Some(record) = lane.next.take()
+            {
+                lane.showing = Showing::new(record);
+            }
+        }
+    }
+
+    fn moving(&self) -> bool {
+        self.lanes.iter().any(|lane| lane.showing.moving())
+    }
 }
 
 pub fn watch(interrupts: &Interrupts) -> io::Result<i32> {
@@ -56,8 +138,7 @@ pub fn watch(interrupts: &Interrupts) -> io::Result<i32> {
     let mut history = recent.into_iter().rev().collect::<VecDeque<_>>();
     let mut screen = Screen::enter()?;
     interrupts.exit_when_stuck(Duration::from_millis(500));
-    let mut showing: Option<Showing> = None;
-    let mut pending: Option<Record> = None;
+    let mut stage = Stage::default();
     let mut cursor: Option<usize> = None;
     loop {
         // A closed pane hangs up the terminal. Stop before polling its input.
@@ -66,30 +147,28 @@ pub fn watch(interrupts: &Interrupts) -> io::Result<i32> {
         }
         for record in follower.poll() {
             if presentable(&record) {
-                pending = Some(record.clone());
+                stage.offer(record.clone());
             }
             history.push_front(record);
             history.truncate(HISTORY);
             cursor = cursor.map(|index| (index + 1).min(HISTORY - 1));
         }
-        if showing
-            .as_ref()
-            .is_none_or(|current| current.elapsed() >= current.scene.stop() + DWELL)
-            && let Some(record) = pending.take()
-        {
-            showing = Some(Showing::new(record));
-        }
+        stage.advance();
 
         screen.render(compose(
             screen.size,
             screen.palette,
-            showing.as_ref(),
+            &stage,
             &history,
             cursor,
         ))?;
 
-        let moving = showing.as_ref().is_some_and(Showing::moving);
-        let ready = match event::poll(if moving { FRAME_INTERVAL } else { IDLE_POLL }) {
+        let interval = if stage.moving() {
+            FRAME_INTERVAL
+        } else {
+            IDLE_POLL
+        };
+        let ready = match event::poll(interval) {
             Ok(ready) => ready,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
@@ -118,13 +197,12 @@ pub fn watch(interrupts: &Interrupts) -> io::Result<i32> {
                         .filter(|record| presentable(record))
                     {
                         // Inspect an earlier decision. Replay never draws again.
-                        showing = Some(Showing::new(record.clone()));
+                        stage.replay(record.clone());
                         cursor = None;
-                    } else if let Some(current) =
-                        showing.as_mut().filter(|current| current.moving())
-                    {
-                        current.start =
-                            Instant::now() - Duration::from_secs_f64(current.scene.stop());
+                    } else {
+                        for lane in &mut stage.lanes {
+                            lane.showing.skip();
+                        }
                     }
                 }
                 _ => {}
@@ -167,6 +245,7 @@ pub fn exhibit(record: &Record) -> Exhibit {
             let wheel = &record.dimensions[0];
             Exhibit {
                 strips: Vec::new(),
+                card: None,
                 dial: Some(Dial {
                     title: title(&wheel.name),
                     key: None,
@@ -181,13 +260,16 @@ pub fn exhibit(record: &Record) -> Exhibit {
             }
         }
         Instrument::Reels => {
-            let kinds = record
+            // A deck dimension becomes a card dealt after the reels settle.
+            let (decks, reels): (Vec<_>, Vec<_>) = record
                 .dimensions
+                .iter()
+                .partition(|item| item.name == "deck");
+            let kinds = reels
                 .iter()
                 .map(|item| dimension(&item.name))
                 .collect::<Vec<_>>();
-            let strips = record
-                .dimensions
+            let strips = reels
                 .iter()
                 .enumerate()
                 .map(|(index, item)| Strip {
@@ -203,7 +285,22 @@ pub fn exhibit(record: &Record) -> Exhibit {
                     held: false,
                 })
                 .collect();
-            Exhibit { strips, dial: None }
+            let context = reels
+                .iter()
+                .map(|item| item.labels[item.selected].as_str())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let card = decks.first().map(|deck| Card {
+                labels: deck.labels.clone(),
+                selected: deck.selected,
+                total: deck.total.unwrap_or(deck.labels.len()),
+                context: (!context.is_empty()).then_some(context),
+            });
+            Exhibit {
+                strips,
+                dial: None,
+                card,
+            }
         }
     }
 }
@@ -265,10 +362,37 @@ pub fn line(record: &Record, now: u64) -> String {
     )
 }
 
+/// Display width of styled text, skipping ANSI escape sequences.
+fn visible(text: &str) -> usize {
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            plain.push(c);
+        }
+    }
+    plain.width()
+}
+
+/// How many lanes fit side by side.
+fn capacity(columns: u16, stage: usize) -> usize {
+    if stage < 8 {
+        1
+    } else {
+        (usize::from(columns.saturating_sub(1)) / LANE_WIDTH).clamp(1, LANES)
+    }
+}
+
 fn compose(
     (columns, rows): (u16, u16),
     palette: Palette,
-    showing: Option<&Showing>,
+    stage: &Stage,
     history: &VecDeque<Record>,
     cursor: Option<usize>,
 ) -> Frame {
@@ -300,37 +424,57 @@ fn compose(
     } else {
         0
     };
-    let stage = rows.saturating_sub(1 + usize::from(shown > 0) + shown);
-    if let Some(current) = showing {
-        let frame = current.scene.frame(
-            (columns, stage as u16),
-            Some(current.elapsed()),
-            &current.title,
-            Layout::Auto,
-            palette,
-        );
-        let caption = format!(
-            "{} · {}",
-            session(&current.record),
-            current.record.state.label()
-        );
-        let pad = " ".repeat(usize::from(frame.left));
-        let top = 1 + usize::from(frame.top);
-        let below = top + frame.lines.len();
-        for (index, text) in frame.lines.into_iter().enumerate() {
-            lines[top + index] = format!("{pad}{text}");
+    let height = rows.saturating_sub(1 + usize::from(shown > 0) + shown);
+    // The newest lanes fit first. Each lane renders into its own column.
+    let visible_lanes = &stage.lanes[stage.lanes.len().saturating_sub(capacity(columns, height))..];
+    if visible_lanes.is_empty() {
+        if height >= 1 {
+            let note = if history.is_empty() {
+                "Waiting for decisions from integrated agents"
+            } else {
+                "Waiting for the next draw"
+            };
+            lines[1 + height / 2] = palette.dim(&super::view::center(note, width));
         }
-        // The stage spans rows 1..=stage. Name the session under the instrument.
-        if below <= stage {
-            lines[below] = format!("{pad}{}", palette.dim(&clip(&caption, width)));
+    } else {
+        let slot = (width + 1) / visible_lanes.len();
+        for (index, lane) in visible_lanes.iter().enumerate() {
+            let current = &lane.showing;
+            let frame = current.scene.frame(
+                (slot as u16, height as u16),
+                Some(current.elapsed()),
+                &current.title,
+                Layout::Auto,
+                palette,
+            );
+            let mut column = vec![String::new(); height + 1];
+            let pad = " ".repeat(usize::from(frame.left));
+            let top = 1 + usize::from(frame.top);
+            let below = top + frame.lines.len();
+            for (offset, text) in frame.lines.into_iter().enumerate() {
+                column[top + offset - 1] = format!("{pad}{text}");
+            }
+            let caption = format!(
+                "{} · {}",
+                session(&current.record),
+                current.record.state.label()
+            );
+            if below <= height {
+                column[below - 1] = format!(
+                    "{pad}{}",
+                    palette.dim(&clip(&caption, slot.saturating_sub(pad.len() + 1)))
+                );
+            }
+            let last = index + 1 == visible_lanes.len();
+            for (row, text) in column.into_iter().take(height).enumerate() {
+                let line = &mut lines[1 + row];
+                line.push_str(&text);
+                if !last {
+                    let fill = slot.saturating_sub(visible(&text));
+                    line.push_str(&" ".repeat(fill));
+                }
+            }
         }
-    } else if stage >= 1 {
-        let note = if history.is_empty() {
-            "Waiting for decisions from integrated agents"
-        } else {
-            "Waiting for the next draw"
-        };
-        lines[1 + stage / 2] = palette.dim(&super::view::center(note, width));
     }
 
     if shown > 0 {
@@ -379,12 +523,14 @@ mod tests {
                 labels: vec!["alpha".into(), "a-very-long-model-identifier-界".into()],
                 selected: 1,
                 weights: None,
+                total: None,
             },
             Reel {
                 name: "effort".into(),
                 labels: vec!["low".into(), "high".into()],
                 selected: 0,
                 weights: None,
+                total: None,
             },
         ];
         let mut wheel = Record::new("claude", Event::Recovery, State::Advised, Instrument::Wheel);
@@ -393,6 +539,7 @@ mod tests {
             labels: vec!["Continue".into(), "Isolate".into(), "Rethink".into()],
             selected: 2,
             weights: Some(vec![3, 1, 1]),
+            total: None,
         }];
         let exhibit = exhibit(&reels);
         assert_eq!(exhibit.strips[1].follows, Some(0));
@@ -400,17 +547,28 @@ mod tests {
 
         let history = VecDeque::from(vec![reels.clone(), wheel.clone()]);
         let palette = Palette { color: false };
-        for record in [reels, wheel] {
-            let mut showing = Showing::new(record);
+        for lanes in 1..=LANES {
+            let mut stage = Stage::default();
+            for index in 0..lanes {
+                let mut record = if index % 2 == 0 {
+                    reels.clone()
+                } else {
+                    wheel.clone()
+                };
+                record.session = Some(format!("session-{index}"));
+                stage.offer(record);
+            }
+            assert_eq!(stage.lanes.len(), lanes);
             for settled in [false, true] {
                 if settled {
-                    showing.start = Instant::now() - Duration::from_secs(30);
+                    for lane in &mut stage.lanes {
+                        lane.showing.start = Instant::now() - Duration::from_secs(30);
+                    }
                 }
-                for columns in 1..90 {
+                for columns in (1..200).step_by(if lanes == 1 { 1 } else { 7 }) {
                     for rows in 1..32 {
                         for cursor in [None, Some(1)] {
-                            let frame =
-                                compose((columns, rows), palette, Some(&showing), &history, cursor);
+                            let frame = compose((columns, rows), palette, &stage, &history, cursor);
                             assert_eq!(frame.lines.len(), usize::from(rows));
                             for line in &frame.lines {
                                 assert!(line.width() < usize::from(columns).max(1), "{line}");
@@ -420,5 +578,29 @@ mod tests {
                 }
             }
         }
+
+        // A session's newer draw waits behind its lane, and a full stage
+        // retires the lane that settled longest ago.
+        let mut stage = Stage::default();
+        for index in 0..LANES {
+            let mut record = reels.clone();
+            record.session = Some(format!("s{index}"));
+            stage.offer(record);
+        }
+        let mut again = reels.clone();
+        again.session = Some("s2".into());
+        stage.offer(again);
+        assert_eq!(stage.lanes.len(), LANES);
+        assert!(stage.lanes[2].next.is_some());
+        stage.lanes[1].showing.start = Instant::now() - Duration::from_secs(30);
+        let mut fresh = wheel.clone();
+        fresh.session = Some("new".into());
+        stage.offer(fresh);
+        let sessions = stage
+            .lanes
+            .iter()
+            .map(|lane| lane.session.clone().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(sessions, ["s0", "s2", "s3", "new"]);
     }
 }

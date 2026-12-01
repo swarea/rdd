@@ -164,6 +164,7 @@ fn receive(
             .collect(),
         selected: draw.selected,
         weights: Some(wheel.sectors().iter().map(|sector| sector.weight).collect()),
+        total: None,
     });
     record.selection.outcome = Some(draw.sector().id.clone());
     record.seed = Some(draw.seed.to_string());

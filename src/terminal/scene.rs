@@ -1,4 +1,5 @@
 use super::Layout;
+use super::card::{self, Card};
 use super::dial::{Dial, View};
 use super::view::{Frame, Palette, Reel, clean_label, clip, place};
 
@@ -15,11 +16,13 @@ pub struct Strip {
 pub struct Exhibit {
     pub strips: Vec<Strip>,
     pub dial: Option<Dial>,
+    pub card: Option<Card>,
 }
 
 pub struct Scene {
     reels: Vec<Reel>,
     dial: Option<View>,
+    card: Option<card::View>,
     observing: bool,
 }
 
@@ -35,9 +38,11 @@ impl Scene {
             .map(|reel| reel.motion.stop())
             .fold(0.0, f64::max);
         let dial = exhibit.dial.map(|dial| View::new(dial, delay));
+        let card = exhibit.card.map(|card| card::View::new(card, delay));
         Self {
             reels,
             dial,
+            card,
             observing: false,
         }
     }
@@ -51,6 +56,9 @@ impl Scene {
     }
 
     pub fn stop(&self) -> f64 {
+        if let Some(card) = &self.card {
+            return card.stop();
+        }
         self.dial.as_ref().map_or_else(
             || {
                 self.reels
@@ -68,7 +76,7 @@ impl Scene {
     }
 
     pub fn len(&self) -> usize {
-        self.reels.len() + usize::from(self.dial.is_some())
+        self.reels.len() + usize::from(self.dial.is_some()) + usize::from(self.card.is_some())
     }
 
     pub fn frame(
@@ -79,6 +87,11 @@ impl Scene {
         layout: Layout,
         palette: Palette,
     ) -> Frame {
+        if let Some(card) = &self.card
+            && (self.reels.is_empty() || elapsed.is_some_and(|time| time >= card.delay()))
+        {
+            return card.frame(size, elapsed, palette, self.observing);
+        }
         if let Some(dial) = &self.dial
             && (self.reels.is_empty() || elapsed.is_some_and(|time| time >= dial.delay()))
         {
@@ -117,6 +130,9 @@ impl Scene {
                 dial.selected_label(),
                 dial.held(),
             ));
+        }
+        if let Some(card) = &self.card {
+            choices.push(format_choice(None, "DECK", card.selected_label(), false));
         }
         let visible = usize::from(size.1)
             .saturating_sub(4)

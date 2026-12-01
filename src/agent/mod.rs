@@ -214,6 +214,7 @@ impl Launch {
         Ok(Catalog {
             source: "live",
             agents,
+            strategies: crate::sample::builtin_strategies(),
         })
     }
 

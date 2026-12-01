@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::agent::{invalid, valid_id};
-use crate::sample::{Agent, Catalog, Choice, Model};
+use crate::sample::{Agent, Catalog, Choice, Model, Strategy, builtin_strategies};
 
 const PI_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -219,6 +219,8 @@ struct Profile {
     models: Vec<Preference>,
     min_interval_seconds: u32,
     delegation: Delegation,
+    strategies: Option<Vec<Strategy>>,
+    strategy_deck: bool,
 }
 
 impl Profile {
@@ -226,7 +228,34 @@ impl Profile {
         if host == Host::Pi && self.delegation != Delegation::Native {
             return Err(invalid("Pi profiles do not support delegation"));
         }
+        if let Some(strategies) = &self.strategies {
+            if strategies.is_empty() || strategies.len() > 24 {
+                return Err(invalid("list 1 to 24 strategies"));
+            }
+            for (index, strategy) in strategies.iter().enumerate() {
+                let text = |value: &str, limit: usize| {
+                    !value.trim().is_empty()
+                        && value.chars().count() <= limit
+                        && !value.chars().any(char::is_control)
+                };
+                if !text(&strategy.name, 24) || !text(&strategy.guidance, 400) {
+                    return Err(invalid(
+                        "each strategy needs a name of up to 24 characters and guidance of up to 400",
+                    ));
+                }
+                if strategies[..index]
+                    .iter()
+                    .any(|other| other.name == strategy.name)
+                {
+                    return Err(invalid(format!("duplicate strategy {}", strategy.name)));
+                }
+            }
+        }
         Ok(())
+    }
+
+    fn strategies(&self) -> Vec<Strategy> {
+        self.strategies.clone().unwrap_or_else(builtin_strategies)
     }
 
     fn summary(&self) -> String {
@@ -241,6 +270,12 @@ impl Profile {
         };
         if self.delegation == Delegation::Recursive {
             summary.push_str(" and draws for new subagents");
+        }
+        if let Some(strategies) = &self.strategies {
+            summary.push_str(&format!(". {} custom strategies", strategies.len()));
+        }
+        if self.strategy_deck {
+            summary.push_str(". Strategies are dealt from a deck");
         }
         summary
     }
@@ -262,6 +297,9 @@ struct Snapshot {
     retained: Option<Retained>,
     #[serde(default)]
     child: bool,
+    /// Strategy cards already dealt in this session's deck.
+    #[serde(default)]
+    dealt: Vec<String>,
 }
 
 /// The settings of the draw that the extension currently holds.
@@ -372,6 +410,7 @@ impl Snapshot {
                 source: host.name(),
                 models,
             }],
+            strategies: profile.strategies(),
         })
     }
 }
@@ -398,6 +437,7 @@ pub fn draw(host: Host, path: &Path) -> io::Result<i32> {
     }
     let elapsed = snapshot.elapsed_seconds;
     let retained = snapshot.retained.take();
+    let dealt = std::mem::take(&mut snapshot.dealt);
     // Validate the profile and scope before honoring the interval. A held
     // draw survives only while the current catalog still authorizes it.
     let catalog = snapshot.catalog(host, &profile)?;
@@ -406,17 +446,70 @@ pub fn draw(host: Host, path: &Path) -> io::Result<i32> {
     {
         writeln!(output, "null")?;
     } else {
+        let dealt = if profile.strategy_deck {
+            dealt
+        } else {
+            Vec::new()
+        };
         let draw = catalog
-            .sample(crate::entropy::random_seed()?)
+            .deal(crate::entropy::random_seed()?, &dealt)
             .ok_or_else(|| invalid(format!("no eligible {} configurations", host.label())))?;
         // The extension reports the applied state with these reels.
+        let mut dimensions = crate::journal::dimensions(&draw);
         let mut record = serde_json::to_value(draw.record())?;
-        record["dimensions"] = serde_json::to_value(crate::journal::dimensions(&draw))?;
+        if profile.strategy_deck {
+            let deck = deck(&catalog, &dealt, draw.strategy().0);
+            record["dealt"] = serde_json::to_value(&deck.1)?;
+            if let Some(slot) = dimensions.iter_mut().find(|item| item.name == "strategy") {
+                *slot = deck.0;
+            }
+        }
+        record["dimensions"] = serde_json::to_value(dimensions)?;
         serde_json::to_writer(&mut output, &record)?;
         writeln!(output)?;
     }
     output.flush()?;
     Ok(0)
+}
+
+/// The cards that were in the deck for this draw, and the session's dealt
+/// cards after it. Dealing the last card reshuffles for the next draw.
+fn deck(
+    catalog: &Catalog,
+    dealt: &[String],
+    drawn: &str,
+) -> (crate::journal::Dimension, Vec<String>) {
+    let remaining = catalog.remaining(dealt);
+    let labels = remaining
+        .iter()
+        .map(|&index| catalog.strategies[index].name.clone())
+        .collect::<Vec<_>>();
+    let selected = labels.iter().position(|name| name == drawn).unwrap_or(0);
+    let total = catalog.strategies.len();
+    let mut after = if remaining.len() == total {
+        Vec::new()
+    } else {
+        catalog
+            .strategies
+            .iter()
+            .filter(|card| dealt.contains(&card.name))
+            .map(|card| card.name.clone())
+            .collect()
+    };
+    after.push(drawn.to_owned());
+    if after.len() >= total {
+        after.clear();
+    }
+    (
+        crate::journal::Dimension {
+            name: "deck".into(),
+            labels,
+            selected,
+            weights: None,
+            total: Some(total),
+        },
+        after,
+    )
 }
 
 fn authorizes(catalog: &Catalog, held: &Retained) -> bool {

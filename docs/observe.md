@@ -11,8 +11,11 @@ from Pi and OpenCode requests, OpenCode and Claude Code subagents, Claude
 Code recovery, and `rdd run` appears in the pane through its instrument: reels for model,
 effort, and strategy, the wheel for recovery. The instrument replays the
 committed outcome. It does not draw again, and the agent never waits for
-it. When several draws arrive during one animation, the newest plays and
-the rest go straight to the history.
+it. Each session gets its own lane, so draws from several sessions
+animate side by side when the pane is wide enough, up to four lanes. When
+one session draws again before its lane settles, only its newest draw
+plays next. A dealt strategy card appears after the reels of the same
+decision.
 
 The history lists recent decisions with their host, session, selection,
 and state. Held draws, native overrides, and unmanaged requests appear

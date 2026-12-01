@@ -68,6 +68,7 @@ impl Pool {
                 labels: self.0.keys().cloned().collect(),
                 selected: model,
                 weights: None,
+                total: None,
             });
         }
         let efforts = self.0.values().nth(model).unwrap();
@@ -80,6 +81,7 @@ impl Pool {
                     .collect(),
                 selected: effort,
                 weights: None,
+                total: None,
             });
         }
         dimensions
