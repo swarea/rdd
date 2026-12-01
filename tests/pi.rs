@@ -14,6 +14,10 @@ fn setup(directory: &Path, action: &str) -> Output {
 }
 
 fn draw(profile: &Path, elapsed: Option<u32>) -> Output {
+    draw_holding(profile, elapsed, Value::Null)
+}
+
+fn draw_holding(profile: &Path, elapsed: Option<u32>, retained: Value) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_rdd"))
         .arg("__pi-draw")
         .arg(profile)
@@ -32,6 +36,7 @@ fn draw(profile: &Path, elapsed: Option<u32>) -> Output {
                 { "model": "local/beta", "provider": "other", "efforts": ["low", "high"] }
             ],
             "elapsed_seconds": elapsed,
+            "retained": retained,
         })
     )
     .unwrap();
@@ -103,18 +108,35 @@ fn native_catalog_controls_model_and_effort_and_rejects_unavailable_candidates()
             "min_interval_seconds":10}"#,
     )
     .unwrap();
-    let held = draw(&profile, Some(9));
+    let beta = json!({"provider": "other", "model": "local/beta", "effort": "high"});
+    let held = draw_holding(&profile, Some(9), beta.clone());
     assert!(held.status.success(), "{held:?}");
     assert_eq!(
         serde_json::from_slice::<Value>(&held.stdout).unwrap(),
         Value::Null
     );
+    // Within the interval, only a draw that the profile still authorizes is held.
+    let alpha = json!({"provider": "local", "model": "alpha", "effort": "off"});
+    for retained in [
+        Value::Null,
+        alpha,
+        json!({"provider": "other", "model": "local/beta", "effort": "low"}),
+    ] {
+        let fresh = draw_holding(&profile, Some(9), retained);
+        let fresh: Value = serde_json::from_slice(&fresh.stdout).unwrap();
+        assert_eq!(
+            (&fresh["model"], &fresh["effort"]),
+            (&json!("local/beta"), &json!("high"))
+        );
+    }
     let elapsed = draw(&profile, Some(10));
     let elapsed: Value = serde_json::from_slice(&elapsed.stdout).unwrap();
     assert_eq!(elapsed["provider"], "other");
     assert_eq!(elapsed["model"], "local/beta");
     assert_eq!(elapsed["effort"], "high");
 
+    fs::write(&profile, "{ not json").unwrap();
+    assert_eq!(draw_holding(&profile, Some(1), beta).status.code(), Some(2));
     for model in [
         r#"{"provider":"other","model":"missing"}"#,
         r#"{"provider":"other","model":"local/beta","efforts":["medium"]}"#,

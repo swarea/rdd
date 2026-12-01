@@ -35,20 +35,24 @@ pub fn integrate(action: Action, directory: Option<PathBuf>) -> io::Result<i32> 
         Err(error) if error.kind() == io::ErrorKind::NotFound => false,
         Err(error) => return Err(error),
     };
-    let installed = match action {
+    let expected = || -> io::Result<String> {
+        let program = env::current_exe()?;
+        let profile = directory.join("rdd.json");
+        let config = serde_json::json!({
+            "program": program.to_str().ok_or_else(|| invalid("RDD executable path must be Unicode for Pi"))?,
+            "profile": profile.to_str().ok_or_else(|| invalid("Pi profile path must be Unicode"))?,
+        });
+        let extension = EXTENSION.replacen(
+            "const installation = { program: \"\", profile: \"\" };",
+            &format!("const installation = {config};"),
+            1,
+        );
+        Ok(format!("{MARKER}{extension}"))
+    };
+    let mut outdated = false;
+    let state = match action {
         Action::Enable => {
-            let program = env::current_exe()?;
-            let profile = directory.join("rdd.json");
-            let config = serde_json::json!({
-                "program": program.to_str().ok_or_else(|| invalid("RDD executable path must be Unicode for Pi"))?,
-                "profile": profile.to_str().ok_or_else(|| invalid("Pi profile path must be Unicode"))?,
-            });
-            let extension = EXTENSION.replacen(
-                "const installation = { program: \"\", profile: \"\" };",
-                &format!("const installation = {config};"),
-                1,
-            );
-            let contents = format!("{MARKER}{extension}");
+            let contents = expected()?;
             let parent = path.parent().unwrap();
             fs::create_dir_all(parent)?;
             let mut file = tempfile::Builder::new()
@@ -60,25 +64,45 @@ pub fn integrate(action: Action, directory: Option<PathBuf>) -> io::Result<i32> 
             } else {
                 file.persist_noclobber(&path)?;
             }
-            true
+            "installed"
         }
-        Action::Status => installed,
+        Action::Status if installed => {
+            outdated = fs::read(&path)? != expected()?.as_bytes();
+            "installed"
+        }
+        Action::Status => "not installed",
         Action::Disable => {
             if installed {
                 fs::remove_file(&path)?;
             }
-            false
+            "not installed"
         }
     };
-    println!(
-        "Pi request sampling {} at {}",
-        if installed {
-            "installed"
-        } else {
-            "not installed"
-        },
-        path.display(),
-    );
+    println!("Pi request sampling {state} at {}", path.display());
+    if outdated {
+        println!(
+            "The extension comes from another RDD build. Run rdd integrate pi enable to update it."
+        );
+    }
+    if !matches!(action, Action::Disable) {
+        let profile = directory.join("rdd.json");
+        let summary = match File::open(&profile) {
+            Ok(file) => match decode::<Profile>(file, 64 * 1024, "Pi profile") {
+                Ok(profile) if profile.models.is_empty() => "keeps the current model".to_owned(),
+                Ok(profile) => format!(
+                    "authorizes {} model{}",
+                    profile.models.len(),
+                    if profile.models.len() == 1 { "" } else { "s" }
+                ),
+                Err(error) => error.to_string(),
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                "absent. Draws keep the current model".to_owned()
+            }
+            Err(error) => error.to_string(),
+        };
+        println!("Profile {} {summary}", profile.display());
+    }
     Ok(0)
 }
 
@@ -121,6 +145,15 @@ struct Snapshot {
     current: Candidate,
     models: Vec<Candidate>,
     elapsed_seconds: Option<f64>,
+    retained: Option<Retained>,
+}
+
+/// The settings of the draw that the extension currently holds.
+#[derive(Deserialize)]
+struct Retained {
+    provider: String,
+    model: String,
+    effort: String,
 }
 
 #[derive(Deserialize)]
@@ -212,15 +245,18 @@ pub fn draw(path: &Path) -> io::Result<i32> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Profile::default(),
         Err(error) => return Err(error),
     };
-    let snapshot: Snapshot = decode(io::stdin().lock(), 1024 * 1024, "Pi catalog")?;
+    let mut snapshot: Snapshot = decode(io::stdin().lock(), 1024 * 1024, "Pi catalog")?;
+    let elapsed = snapshot.elapsed_seconds;
+    let retained = snapshot.retained.take();
+    // Validate the profile and scope before honoring the interval. A held
+    // draw survives only while the current catalog still authorizes it.
+    let catalog = snapshot.catalog(&profile)?;
     let mut output = io::stdout().lock();
-    if snapshot
-        .elapsed_seconds
-        .is_some_and(|elapsed| elapsed < f64::from(profile.min_interval_seconds))
+    if elapsed.is_some_and(|elapsed| elapsed < f64::from(profile.min_interval_seconds))
+        && retained.is_some_and(|held| authorizes(&catalog, &held))
     {
         writeln!(output, "null")?;
     } else {
-        let catalog = snapshot.catalog(&profile)?;
         let draw = catalog
             .sample(crate::entropy::random_seed()?)
             .ok_or_else(|| invalid("no eligible Pi configurations"))?;
@@ -229,6 +265,17 @@ pub fn draw(path: &Path) -> io::Result<i32> {
     }
     output.flush()?;
     Ok(0)
+}
+
+fn authorizes(catalog: &Catalog, held: &Retained) -> bool {
+    catalog.agents[0].models.iter().any(|model| {
+        model.provider.as_deref() == Some(held.provider.as_str())
+            && model
+                .choice
+                .as_ref()
+                .is_some_and(|choice| choice.id == held.model)
+            && model.efforts.iter().any(|effort| effort.id == held.effort)
+    })
 }
 
 fn decode<T: serde::de::DeserializeOwned>(
