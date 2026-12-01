@@ -9,19 +9,23 @@ const CELL_PITCH: i32 = 2;
 pub struct Reel {
     pub dimension: Dimension,
     labels: Vec<String>,
+    label_width: usize,
     opens_after: Option<f64>,
     pub motion: Motion,
 }
 
 impl Reel {
     pub fn new(selection: &Selection<'_>, index: usize, opens_after: Option<f64>) -> Self {
+        let labels: Vec<_> = selection
+            .labels
+            .iter()
+            .map(|label| clean_label(label))
+            .collect();
+        let label_width = labels.iter().map(|label| label.width()).max().unwrap_or(0);
         Self {
             dimension: selection.dimension,
-            labels: selection
-                .labels
-                .iter()
-                .map(|label| clean_label(label))
-                .collect(),
+            labels,
+            label_width,
             opens_after,
             motion: Motion::new(
                 selection.labels.len(),
@@ -164,13 +168,13 @@ fn wide(
     } else {
         2
     };
+    let min_cell = if views.len() == 1 { 22 } else { 16 };
     let max_cell = views
         .iter()
-        .flat_map(|view| &view.reel.labels)
-        .map(|label| label.width() + 2)
+        .map(|view| view.reel.label_width + 2)
         .max()
-        .unwrap_or(16)
-        .clamp(16, 25);
+        .unwrap_or(min_cell)
+        .clamp(min_cell, 25);
     let cell = ((available - gap * gaps) / views.len()).min(max_cell);
     let width = cell * views.len() + gap * gaps;
     let gutter = " ".repeat(gap);
@@ -260,14 +264,29 @@ fn compact(
 }
 
 fn controls(views: &[ReelView<'_>], started: bool, width: usize) -> String {
-    let (wide, short) = if !started {
-        ("Enter / Space  Spin     Esc  Cancel", "Enter Spin")
+    let (wide, compact, short) = if !started {
+        (
+            "Enter / Space  Spin     Esc  Cancel",
+            "Enter Spin  Esc Cancel",
+            "Enter Spin",
+        )
     } else if views.iter().all(|view| view.locked) {
-        ("Draw complete", "Complete")
+        ("Draw complete", "Draw complete", "Complete")
     } else {
-        ("Enter / Space  Skip     Esc  Cancel", "Enter Skip")
+        (
+            "Enter / Space  Skip     Esc  Cancel",
+            "Enter Skip  Esc Cancel",
+            "Enter Skip",
+        )
     };
-    clip(if width >= wide.len() { wide } else { short }, width)
+    let hint = if width >= wide.len() {
+        wide
+    } else if width >= compact.len() {
+        compact
+    } else {
+        short
+    };
+    clip(hint, width)
 }
 
 fn clean_label(label: &str) -> String {
@@ -354,6 +373,7 @@ mod tests {
                             "{line}"
                         );
                         assert!(!line.contains('\x1b'));
+                        assert!(!line.contains("RDDAGENT"));
                     }
                 }
             }
