@@ -1,4 +1,6 @@
+mod dial;
 mod platform;
+mod scene;
 mod view;
 
 use std::env;
@@ -8,8 +10,10 @@ use std::time::{Duration, Instant};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 
 use crate::interrupt::Interrupts;
-use crate::sample::Selection;
-use view::{Frame, Palette, Reel};
+pub use dial::Dial;
+use scene::Scene;
+pub use scene::{Exhibit, Strip};
+use view::{Frame, Palette};
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(25);
 const IDLE_POLL: Duration = Duration::from_millis(100);
@@ -35,65 +39,108 @@ pub fn guidance_fits(guidance: &str) -> bool {
     })
 }
 
-pub fn show(
-    selections: &[Selection<'_>],
-    catalog: &str,
-    manual: bool,
-    animated: bool,
-    interrupts: &Interrupts,
-) -> io::Result<Option<u8>> {
-    let mut screen = match Screen::enter() {
-        Ok(screen) => screen,
-        // An automatic draw can still succeed on a terminal without VT support.
-        Err(_) if !manual => return Ok(interrupts.status()),
-        Err(error) => return Err(error),
-    };
-    let result = play(
-        selections,
-        catalog,
-        manual,
-        animated,
-        &mut screen,
-        interrupts,
-    );
-    drop(screen);
-    result.map(|status| interrupts.status().or(status))
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    #[default]
+    Auto,
+    Stacked,
+    Focused,
 }
 
-fn play(
-    selections: &[Selection<'_>],
-    catalog: &str,
-    manual: bool,
-    animated: bool,
-    screen: &mut Screen,
-    interrupts: &Interrupts,
-) -> io::Result<Option<u8>> {
-    let mut reels: Vec<Reel> = Vec::with_capacity(selections.len());
-    for (index, selection) in selections.iter().enumerate() {
-        let opens_after = reels
-            .iter()
-            .rev()
-            .find(|previous| selection.dimension.depends_on(previous.dimension))
-            .map(|previous| previous.motion.stop());
-        reels.push(Reel::new(selection, index, opens_after));
+impl Layout {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "auto" => Some(Self::Auto),
+            "stacked" => Some(Self::Stacked),
+            "focused" => Some(Self::Focused),
+            _ => None,
+        }
     }
-    let mut start = if manual { None } else { Some(Instant::now()) };
-    let mut latched = None;
+}
+
+pub struct Presentation {
+    pub title: &'static str,
+    pub manual: bool,
+    pub animated: bool,
+    pub attempts: u8,
+    pub layout: Layout,
+}
+
+pub enum Outcome<T> {
+    Accepted(T),
+    Bypassed,
+    Cancelled(u8),
+}
+
+pub fn show<T>(
+    proposal: T,
+    settings: Presentation,
+    interrupts: &Interrupts,
+    display: impl Fn(&T, u8) -> Exhibit,
+    redraw: impl Fn(&T, u8) -> Option<T>,
+) -> io::Result<Outcome<T>> {
+    let mut screen = match Screen::enter() {
+        Ok(screen) => screen,
+        Err(_) if !settings.manual => {
+            return Ok(match interrupts.status() {
+                Some(status) => Outcome::Cancelled(status),
+                None => Outcome::Accepted(proposal),
+            });
+        }
+        Err(error) => return Err(error),
+    };
+
+    let mut proposal = proposal;
+    let mut held = 0;
+    let mut scene = Scene::new(display(&proposal, held));
+    let mut attempt = 1;
+    let mut notice = "";
+    let mut scroll: usize = 0;
+    let mut phase = if settings.manual {
+        Phase::Ready
+    } else {
+        Phase::Motion(Instant::now())
+    };
 
     loop {
         if let Some(status) = interrupts.status() {
-            return Ok(Some(status));
+            return Ok(Outcome::Cancelled(status));
         }
-        let elapsed = start.map(|time| time.elapsed().as_secs_f64());
-        if elapsed.is_some_and(|time| reels.iter().all(|reel| reel.motion.stopped(time))) {
-            let since = latched.get_or_insert_with(Instant::now);
-            if since.elapsed() >= LATCH_HOLD {
-                return Ok(None);
+        if let Phase::Motion(start) = phase
+            && start.elapsed().as_secs_f64() >= scene.stop() + LATCH_HOLD.as_secs_f64()
+        {
+            if settings.manual {
+                phase = Phase::Review;
+            } else {
+                return Ok(Outcome::Accepted(proposal));
             }
         }
-        screen.render(&reels, elapsed, catalog)?;
+        let frame = match phase {
+            Phase::Review => scene.review(
+                screen.size,
+                attempt,
+                settings.attempts,
+                scroll,
+                notice,
+                screen.palette,
+            ),
+            Phase::Ready | Phase::Motion(_) => {
+                let elapsed = match phase {
+                    Phase::Motion(start) => Some(start.elapsed().as_secs_f64()),
+                    _ => None,
+                };
+                scene.frame(
+                    screen.size,
+                    elapsed,
+                    settings.title,
+                    settings.layout,
+                    screen.palette,
+                )
+            }
+        };
+        screen.render(frame)?;
 
-        let interval = if start.is_some() {
+        let interval = if matches!(phase, Phase::Motion(_)) {
             FRAME_INTERVAL
         } else {
             IDLE_POLL
@@ -108,23 +155,84 @@ fn play(
         }
         match event::read()? {
             Event::Resize(_, _) => screen.resize()?,
-            Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
-                KeyCode::Esc => return Ok(Some(130)),
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    return Ok(Some(130));
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                let code = match key.code {
+                    KeyCode::Char(c) => KeyCode::Char(c.to_ascii_lowercase()),
+                    other => other,
+                };
+                let plain = (key.modifiers - KeyModifiers::SHIFT).is_empty();
+                if code == KeyCode::Esc
+                    || code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)
+                    || code == KeyCode::Char('q') && plain
+                {
+                    return Ok(Outcome::Cancelled(130));
                 }
-                KeyCode::Char('q') if key.modifiers.is_empty() => return Ok(Some(130)),
-                KeyCode::Enter | KeyCode::Char(' ') if key.modifiers.is_empty() => {
-                    // In manual mode the first press starts the spin. The next
-                    // press reveals the same draw immediately.
-                    if start.is_some() || !animated {
-                        return Ok(None);
+                if !plain {
+                    continue;
+                }
+                if code == KeyCode::Char('b') && settings.manual {
+                    return Ok(Outcome::Bypassed);
+                }
+                match (phase, code) {
+                    (Phase::Ready, KeyCode::Enter | KeyCode::Char(' ')) => {
+                        phase = Phase::begin(settings.animated);
                     }
-                    start = Some(Instant::now());
+                    (Phase::Motion(_), KeyCode::Enter | KeyCode::Char(' ')) => {
+                        if !settings.manual {
+                            return Ok(Outcome::Accepted(proposal));
+                        }
+                        phase = Phase::Review;
+                    }
+                    (Phase::Review, KeyCode::Char('a')) => return Ok(Outcome::Accepted(proposal)),
+                    (Phase::Review, KeyCode::Char('p')) => {
+                        phase = Phase::begin(settings.animated);
+                        notice = "Same proposal";
+                    }
+                    (Phase::Review, KeyCode::Char('r')) => {
+                        if attempt >= settings.attempts {
+                            notice = "Draw limit reached";
+                        } else if let Some(next) = redraw(&proposal, held) {
+                            proposal = next;
+                            scene = Scene::new(display(&proposal, held));
+                            attempt += 1;
+                            phase = Phase::begin(settings.animated);
+                            notice = "";
+                        } else {
+                            notice = "Release a hold to redraw";
+                        }
+                    }
+                    (Phase::Review, KeyCode::Char(digit @ '1'..='4'))
+                        if scene.selects(digit as u8 - b'1') =>
+                    {
+                        held ^= 1 << (digit as u8 - b'1');
+                        scene = Scene::new(display(&proposal, held));
+                        notice = "";
+                    }
+                    (Phase::Review, KeyCode::Up) => scroll = scroll.saturating_sub(1),
+                    (Phase::Review, KeyCode::Down) => {
+                        scroll = (scroll + 1).min(scene.len().saturating_sub(1))
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Phase {
+    Ready,
+    Motion(Instant),
+    Review,
+}
+
+impl Phase {
+    fn begin(animated: bool) -> Self {
+        if animated {
+            Self::Motion(Instant::now())
+        } else {
+            Self::Review
         }
     }
 }
@@ -159,8 +267,12 @@ impl Screen {
         Ok(())
     }
 
-    fn render(&mut self, reels: &[Reel], elapsed: Option<f64>, catalog: &str) -> io::Result<()> {
-        let frame = view::frame(self.size, reels, elapsed, catalog, self.palette);
+    fn render(&mut self, frame: Frame) -> io::Result<()> {
+        if self.previous.as_ref().is_some_and(|old| {
+            (old.left, old.top, old.lines.len()) != (frame.left, frame.top, frame.lines.len())
+        }) {
+            self.previous = None;
+        }
         if self.previous.as_ref() == Some(&frame) {
             return Ok(());
         }

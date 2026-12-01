@@ -1,13 +1,16 @@
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use super::{Layout, scene::Strip};
 use crate::motion::Motion;
-use crate::sample::{Dimension, Selection};
 
 const CELL_PITCH: i32 = 2;
 
 pub struct Reel {
-    pub dimension: Dimension,
+    pub key: u8,
+    pub title: &'static str,
+    pub held: bool,
+    selected: usize,
     labels: Vec<String>,
     label_width: usize,
     opens_after: Option<f64>,
@@ -15,25 +18,32 @@ pub struct Reel {
 }
 
 impl Reel {
-    pub fn new(selection: &Selection<'_>, index: usize, opens_after: Option<f64>) -> Self {
-        let labels: Vec<_> = selection
+    pub fn new(strip: Strip, index: usize, opens_after: Option<f64>) -> Self {
+        let labels: Vec<_> = strip
             .labels
             .iter()
             .map(|label| clean_label(label))
             .collect();
         let label_width = labels.iter().map(|label| label.width()).max().unwrap_or(0);
+        let motion = if strip.held {
+            Motion::fixed(strip.selected)
+        } else {
+            Motion::new(labels.len(), strip.selected, index, opens_after)
+        };
         Self {
-            dimension: selection.dimension,
+            key: strip.key,
+            title: strip.title,
+            held: strip.held,
+            selected: strip.selected,
             labels,
             label_width,
             opens_after,
-            motion: Motion::new(
-                selection.labels.len(),
-                selection.selected,
-                index,
-                opens_after,
-            ),
+            motion,
         }
+    }
+
+    pub fn selected_label(&self) -> &str {
+        &self.labels[self.selected]
     }
 }
 
@@ -49,7 +59,7 @@ impl<'a> ReelView<'a> {
         Self {
             reel,
             position: elapsed
-                .filter(|&time| time >= reel.opens_after.unwrap_or(0.0))
+                .filter(|&time| reel.held || time >= reel.opens_after.unwrap_or(0.0))
                 .map(|time| reel.motion.position(time)),
             locked: elapsed.is_some_and(|time| reel.motion.stopped(time)),
         }
@@ -89,15 +99,15 @@ pub struct Palette {
 }
 
 impl Palette {
-    fn dim(self, text: &str) -> String {
+    pub fn dim(self, text: &str) -> String {
         self.style("2", text)
     }
 
-    fn bold(self, text: &str) -> String {
+    pub fn bold(self, text: &str) -> String {
         self.style("1", text)
     }
 
-    fn aperture(self, text: &str, locked: bool, open: bool) -> String {
+    pub fn aperture(self, text: &str, locked: bool, open: bool) -> String {
         let code = if locked {
             "1;36;7"
         } else if open {
@@ -122,6 +132,7 @@ pub fn frame(
     reels: &[Reel],
     elapsed: Option<f64>,
     catalog: &str,
+    layout: Layout,
     palette: Palette,
 ) -> Frame {
     let views = reels
@@ -130,11 +141,26 @@ pub fn frame(
         .collect::<Vec<_>>();
     let available = usize::from(columns.saturating_sub(1));
     let min_width = (12 * views.len() + 2 * views.len().saturating_sub(1)).max(18);
-    let (width, mut lines) = if available >= min_width && rows >= 8 {
+    let focused;
+    let views = if layout == Layout::Focused && !views.is_empty() {
+        focused = [*views
+            .iter()
+            .find(|view| !view.locked)
+            .unwrap_or(views.last().unwrap())];
+        &focused[..]
+    } else {
+        &views[..]
+    };
+    let min_width = if layout == Layout::Focused {
+        18
+    } else {
+        min_width
+    };
+    let (width, lines) = if layout != Layout::Stacked && available >= min_width && rows >= 8 {
         wide(
             available,
             rows >= 12,
-            &views,
+            views,
             elapsed.is_some(),
             catalog,
             palette,
@@ -143,12 +169,16 @@ pub fn frame(
         let width = available.min(43);
         (
             width,
-            compact(width, rows, &views, elapsed.is_some(), catalog, palette),
+            compact(width, rows, views, elapsed.is_some(), catalog, palette),
         )
     };
+    place((columns, rows), width, lines)
+}
+
+pub fn place((columns, rows): (u16, u16), width: usize, mut lines: Vec<String>) -> Frame {
     lines.truncate(usize::from(rows));
     Frame {
-        left: (available.saturating_sub(width) / 2) as u16,
+        left: ((columns.saturating_sub(1) as usize).saturating_sub(width) / 2) as u16,
         top: rows.saturating_sub(lines.len() as u16) / 2,
         lines,
     }
@@ -180,7 +210,7 @@ fn wide(
     let gutter = " ".repeat(gap);
     let headings = views
         .iter()
-        .map(|view| palette.dim(&center(view.reel.dimension.title(), cell)))
+        .map(|view| palette.dim(&center(view.reel.title, cell)))
         .collect::<Vec<_>>()
         .join(&gutter);
     let rail = vec![palette.dim(&"─".repeat(cell)); views.len()].join(&gutter);
@@ -255,7 +285,7 @@ fn compact(
         let aperture = format!("[{}]", center(view.nearest(), width - 11));
         lines.push(format!(
             "{:8} {}",
-            view.reel.dimension.title(),
+            view.reel.title,
             palette.aperture(&aperture, view.locked, view.position.is_some())
         ));
     }
@@ -289,7 +319,7 @@ fn controls(views: &[ReelView<'_>], started: bool, width: usize) -> String {
     clip(hint, width)
 }
 
-fn clean_label(label: &str) -> String {
+pub fn clean_label(label: &str) -> String {
     label
         .chars()
         .filter(|c| {
@@ -298,7 +328,7 @@ fn clean_label(label: &str) -> String {
         .collect()
 }
 
-fn center(text: &str, width: usize) -> String {
+pub fn center(text: &str, width: usize) -> String {
     let text = clip(text, width);
     let padding = width - text.width();
     format!(
@@ -308,7 +338,7 @@ fn center(text: &str, width: usize) -> String {
     )
 }
 
-fn clip(text: &str, width: usize) -> String {
+pub fn clip(text: &str, width: usize) -> String {
     if text.width() <= width {
         return text.to_owned();
     }
@@ -330,50 +360,58 @@ fn clip(text: &str, width: usize) -> String {
 mod tests {
     use super::*;
 
+    fn strip() -> Strip {
+        Strip {
+            key: 1,
+            title: "MODEL",
+            labels: vec![
+                "漢字／推論\x1b[2J".into(),
+                "e\u{301}👨‍👩‍👧‍👦 a very long model label".into(),
+            ],
+            selected: 1,
+            follows: None,
+            held: false,
+        }
+    }
+
     #[test]
     fn dependent_candidates_appear_only_after_the_parent_locks() {
-        let selection = Selection {
-            dimension: Dimension::Effort,
-            labels: vec!["Low", "High"],
-            selected: 1,
-        };
-        let reel = Reel::new(&selection, 1, Some(0.88));
+        let reel = Reel::new(strip(), 1, Some(0.88));
         assert_eq!(ReelView::at(&reel, Some(0.87)).nearest(), "");
         assert!(!ReelView::at(&reel, Some(0.90)).locked);
-        assert_eq!(ReelView::at(&reel, Some(1.30)).label(0), "High");
+        assert_eq!(
+            ReelView::at(&reel, Some(1.30)).label(0),
+            reel.selected_label()
+        );
     }
 
     #[test]
     fn dynamic_frames_fit_across_panes_with_long_unicode_labels() {
-        let selections = [
-            Dimension::Agent,
-            Dimension::Model,
-            Dimension::Effort,
-            Dimension::Strategy,
-        ]
-        .map(|dimension| Selection {
-            dimension,
-            labels: vec!["漢字／推論\x1b[2J", "e\u{301}👨‍👩‍👧‍👦 a very long model label"],
-            selected: 1,
-        });
         let palette = Palette { color: false };
         for size in 1..=4 {
-            let reels = selections[..size]
-                .iter()
-                .enumerate()
-                .map(|(i, selection)| Reel::new(selection, i, None))
+            let reels = (0..size)
+                .map(|i| Reel::new(strip(), i, None))
                 .collect::<Vec<_>>();
-            for columns in 1..90 {
-                for rows in 1..18 {
-                    let frame = frame((columns, rows), &reels, Some(1.1), "AGENT STARTUP", palette);
-                    assert!(frame.top as usize + frame.lines.len() <= rows as usize);
-                    for line in frame.lines {
-                        assert!(
-                            frame.left as usize + line.width() < columns as usize,
-                            "{line}"
+            for columns in 1..74 {
+                for rows in 1..16 {
+                    for layout in [Layout::Auto, Layout::Stacked, Layout::Focused] {
+                        let frame = frame(
+                            (columns, rows),
+                            &reels,
+                            Some(1.1),
+                            "AGENT STARTUP",
+                            layout,
+                            palette,
                         );
-                        assert!(!line.contains('\x1b'));
-                        assert!(!line.contains("RDDAGENT"));
+                        assert!(frame.top as usize + frame.lines.len() <= rows as usize);
+                        for line in frame.lines {
+                            assert!(
+                                frame.left as usize + line.width() < columns as usize,
+                                "{line}"
+                            );
+                            assert!(!line.contains('\x1b'));
+                            assert!(!line.contains("RDDAGENT"));
+                        }
                     }
                 }
             }

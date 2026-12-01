@@ -26,6 +26,15 @@ impl Motion {
         }
     }
 
+    pub fn fixed(selected: usize) -> Self {
+        Self {
+            start: selected,
+            target: selected,
+            delay: 0.0,
+            stop: 0.0,
+        }
+    }
+
     pub fn position(&self, elapsed: f64) -> f64 {
         if self.stopped(elapsed) {
             return self.target as f64;

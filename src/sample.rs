@@ -1,9 +1,9 @@
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Harness {
     Codex,
@@ -107,7 +107,8 @@ const STRATEGIES: [(&str, &str); 6] = [
     ),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Dimension {
     Agent,
     Model,
@@ -125,6 +126,10 @@ impl Dimension {
         }
     }
 
+    pub fn key(self) -> u8 {
+        self as u8
+    }
+
     pub fn depends_on(self, other: Self) -> bool {
         matches!(
             (self, other),
@@ -139,6 +144,7 @@ pub struct Selection<'a> {
     pub selected: usize,
 }
 
+#[derive(Clone)]
 pub struct Draw<'a> {
     catalog: &'a Catalog,
     seed: u64,
@@ -146,6 +152,7 @@ pub struct Draw<'a> {
     model: usize,
     effort: Option<usize>,
     strategy: usize,
+    rerolls: Vec<Vec<Dimension>>,
 }
 
 impl Catalog {
@@ -186,15 +193,17 @@ impl Catalog {
             model,
             effort: pick(&mut rng, models[model].efforts.len()),
             strategy: rng.random_range(0..STRATEGIES.len()),
+            rerolls: Vec::new(),
         })
     }
 
-    fn fingerprint(&self) -> String {
+    pub fn fingerprint(&self) -> String {
         let serialized = serde_json::to_vec(self).expect("catalog contains only serializable data");
         // Include the sampling semantics so a future algorithm can change its domain.
         let mut digest = Sha256::new();
-        digest.update(b"rdd/uniform-hierarchy/v1\0");
+        digest.update(b"rdd/uniform-hierarchy/v2\0");
         digest.update(serialized);
+        digest.update(serde_json::to_vec(&STRATEGIES).expect("strategies are serializable"));
         format!("sha256:{:x}", digest.finalize())
     }
 }
@@ -225,6 +234,8 @@ pub struct ResultRecord<'a> {
     pub default_effort: Option<&'a str>,
     pub strategy: &'static str,
     pub guidance: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rerolls: Vec<Vec<Dimension>>,
     pub applied: bool,
 }
 
@@ -260,7 +271,7 @@ impl<'a> Draw<'a> {
         ResultRecord {
             catalog: self.catalog.source,
             seed: self.seed.to_string(),
-            fingerprint: harness.map(|_| self.catalog.fingerprint()),
+            fingerprint: Some(self.catalog.fingerprint()),
             agent: harness,
             source: harness.map(|_| self.agent().source),
             provider: self.model().provider.as_deref(),
@@ -269,7 +280,71 @@ impl<'a> Draw<'a> {
             default_effort: self.model().default_effort.as_deref(),
             strategy,
             guidance,
+            rerolls: self.rerolls.clone(),
             applied: false,
+        }
+    }
+
+    pub fn redraw(&self, retained: &[Dimension]) -> Option<Self> {
+        let hold = |dimension| {
+            retained
+                .iter()
+                .any(|&keep| keep == dimension || keep.depends_on(dimension))
+        };
+        let keep_agent = hold(Dimension::Agent);
+        let keep_model = hold(Dimension::Model);
+        let keep_effort = hold(Dimension::Effort);
+        let keep_strategy = hold(Dimension::Strategy);
+
+        let alternative_exists = !keep_strategy
+            || !keep_agent && self.catalog.agents.len() > 1
+            || !keep_model && self.agent().models.len() > 1
+            || !keep_effort && self.model().efforts.len() > 1;
+        if !alternative_exists {
+            return None;
+        }
+
+        let attempt = (self.rerolls.len() as u64 + 1).to_le_bytes();
+        let seed = crate::entropy::seed(b"redraw-v1", &[&self.seed.to_le_bytes(), &attempt]);
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        loop {
+            let agent = if keep_agent {
+                self.agent
+            } else {
+                pick(&mut rng, self.catalog.agents.len())?
+            };
+            let models = &self.catalog.agents[agent].models;
+            let model = if keep_model {
+                self.model
+            } else {
+                pick(&mut rng, models.len())?
+            };
+            let effort = if keep_effort {
+                self.effort
+            } else {
+                pick(&mut rng, models[model].efforts.len())
+            };
+            let strategy = if keep_strategy {
+                self.strategy
+            } else {
+                rng.random_range(0..STRATEGIES.len())
+            };
+            // Condition on a different proposal. Whenever an alternative exists,
+            // a uniform branch with at least two choices bounds repeat odds by 1/2.
+            if (agent, model, effort, strategy)
+                != (self.agent, self.model, self.effort, self.strategy)
+            {
+                let mut rerolls = self.rerolls.clone();
+                rerolls.push(retained.to_vec());
+                return Some(Self {
+                    agent,
+                    model,
+                    effort,
+                    strategy,
+                    rerolls,
+                    ..self.clone()
+                });
+            }
         }
     }
 
@@ -385,5 +460,34 @@ mod tests {
                 assert_eq!(draw.selections().len(), 2);
             }
         }
+    }
+
+    #[test]
+    fn redraw_preserves_exact_held_dependencies_and_only_advances_on_change() {
+        let mut catalog = Catalog::demo();
+        catalog.agents[0].harness = Some(Harness::Codex);
+        catalog.agents.push(Agent {
+            harness: Some(Harness::Claude),
+            source: "fixture",
+            models: vec![Model::inherited()],
+        });
+        let draw = (0..100)
+            .map(|seed| catalog.sample(seed).unwrap())
+            .find(|draw| draw.harness() == Some(Harness::Codex))
+            .unwrap();
+        assert!(
+            draw.redraw(&[Dimension::Effort, Dimension::Strategy])
+                .is_none()
+        );
+        let next = draw.redraw(&[Dimension::Effort]).unwrap();
+        assert_eq!(next.harness(), draw.harness());
+        assert_eq!(next.model_id(), draw.model_id());
+        assert_eq!(next.effort_id(), draw.effort_id());
+        assert_ne!(next.strategy(), draw.strategy());
+        assert_eq!(
+            next.record(),
+            draw.redraw(&[Dimension::Effort]).unwrap().record()
+        );
+        assert_eq!(next.record().rerolls, vec![vec![Dimension::Effort]]);
     }
 }
