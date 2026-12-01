@@ -271,6 +271,7 @@ and exercises two coding tasks. Each trial starts with a clean copy of
 the task, two fixed requests in the same native session, and scoring
 tests outside the agent's workspace. The four arms use fixed Haiku,
 fixed Sonnet, a draw held for the session, or a draw at each request.
+All four arms use the same strategy guidance through `--strategy direct`.
 Arm order is randomized within each task and replicate. The JSONL file
 records task revision, request seeds, requested and provider-observed
 settings, elapsed time, native usage, and test outcomes. Use

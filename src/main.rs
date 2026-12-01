@@ -55,6 +55,7 @@ Run options:
   --prompt <TASK>  Set the initial task (optional for interactive Claude Code)
   --model <ID>     Restrict a fixed agent to this model (repeatable)
   --effort <ID>    Fix the effort for a supported model
+  --strategy <NAME> Fix a built-in strategy by name
   --headless       Use the agent's noninteractive command
   --resume <UUID>  Submit a new Codex or Claude Code request in a saved session
   --delegation <P> Use native delegation or inherit selected Claude Code settings
@@ -79,6 +80,7 @@ struct Options {
 
 struct RunOptions {
     request: Request,
+    strategy: Option<sample::Strategy>,
     dry_run: bool,
     animate: bool,
 }
@@ -243,6 +245,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
                     delegation: Delegation::Native,
                     forwarded: Vec::new(),
                 },
+                strategy: None,
                 dry_run: false,
                 animate: false,
             });
@@ -290,6 +293,18 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
                         .push(utf8(next(&mut args, arg)?, "model ID")?),
                     "--effort" => {
                         run.request.effort = Some(utf8(next(&mut args, arg)?, "effort ID")?)
+                    }
+                    "--strategy" => {
+                        let name = utf8(next(&mut args, arg)?, "strategy name")?;
+                        let choice = sample::builtin_strategies()
+                            .into_iter()
+                            .find(|strategy| strategy.name.eq_ignore_ascii_case(&name))
+                            .ok_or_else(|| {
+                                invalid(format!("unknown built-in strategy {name:?}"))
+                            })?;
+                        if run.strategy.replace(choice).is_some() {
+                            return Err(invalid("supply --strategy once"));
+                        }
                     }
                     "--headless" => run.request.headless = true,
                     "--resume" => {
@@ -1028,7 +1043,10 @@ fn launch(options: Options, run: RunOptions) -> io::Result<i32> {
     if let Some(status) = interrupts.status() {
         return Ok(i32::from(status));
     }
-    let catalog = catalog?;
+    let mut catalog = catalog?;
+    if let Some(strategy) = run.strategy {
+        catalog.strategies = vec![strategy];
+    }
     let mut draw = startup_draw(&catalog, &options)?;
     if show {
         match accepted(present_startup(

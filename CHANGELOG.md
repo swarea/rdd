@@ -19,7 +19,8 @@ links the pull requests that introduced it.
   speed, and result dwell. Wide compositions keep the settled reels
   visible next to a wheel or strategy card.
 - The outcome pilot can run fixed, session-sampled, and request-sampled
-  arms through native Claude Code against a loopback fixture.
+  arms through native Claude Code against a loopback fixture. Use
+  `rdd run --strategy` to fix a built-in strategy while drawing settings.
 
 - Fresh Pi and OpenCode installs can stay native until enabled in a
   session. Their native commands support one-request sampling. Pi can
