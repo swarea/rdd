@@ -343,6 +343,22 @@ fn claude_receives_additive_guidance_and_preserves_os_arguments() {
             .starts_with("User guidance\n\nRDD approach")
     );
     assert_eq!(args.last().unwrap(), "Task text without changes");
+
+    let mut attached = OsString::from("--settings=");
+    attached.push(&path);
+    let output = fixture
+        .command()
+        .args(["run", "claude", "--"])
+        .arg(attached)
+        .output()
+        .unwrap();
+    assert_launch(&output);
+    assert!(
+        fixture
+            .arguments("launched")
+            .windows(2)
+            .any(|pair| pair[0] == "--settings" && pair[1] == path)
+    );
 }
 
 #[test]
