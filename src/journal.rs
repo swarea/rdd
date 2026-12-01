@@ -309,13 +309,15 @@ fn write(directory: &Path, record: &Record) -> io::Result<()> {
     // A separate lock file lets the journal rotate under writers.
     let lock = private(OpenOptions::new().create(true).truncate(false).write(true))
         .open(directory.join(LOCK))?;
+    // Writers hold the lock for one append. Wait up to about 300 ms under
+    // heavy contention, then drop the record rather than delay the host.
     let mut tries = 0;
     while !FileExt::try_lock_exclusive(&lock)? {
         tries += 1;
-        if tries == 20 {
+        if tries == 100 {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "journal busy"));
         }
-        std::thread::sleep(Duration::from_millis(2));
+        std::thread::sleep(Duration::from_millis(3));
     }
     let path = directory.join(FILE);
     if fs::metadata(&path).is_ok_and(|metadata| metadata.len() > MAX_JOURNAL) {

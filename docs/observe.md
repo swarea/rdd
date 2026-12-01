@@ -51,5 +51,6 @@ selected identifiers, and the seed and fingerprint when available. Prompts,
 task text, tool content, and credentials are not recorded. The file is
 replaced by a fresh one after 256 KiB, keeping one previous file.
 
-Producers write under a short lock. If the lock is busy or the directory
-is unavailable, the record is dropped and the request continues.
+Producers write under a short lock and wait up to about 300 ms for it.
+If the lock stays busy or the directory is unavailable, the record is
+dropped and the request continues.
