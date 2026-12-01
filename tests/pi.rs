@@ -28,7 +28,8 @@ fn draw_holding(profile: &Path, elapsed: Option<u32>, retained: Value) -> Output
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    writeln!(
+    // An invalid profile ends the sampler before it reads the catalog.
+    let _ = writeln!(
         child.stdin.take().unwrap(),
         "{}",
         json!({
@@ -40,8 +41,7 @@ fn draw_holding(profile: &Path, elapsed: Option<u32>, retained: Value) -> Output
             "elapsed_seconds": elapsed,
             "retained": retained,
         })
-    )
-    .unwrap();
+    );
     child.wait_with_output().unwrap()
 }
 

@@ -20,7 +20,8 @@ fn draw(host: &str, profile: &Path, snapshot: Value) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    writeln!(child.stdin.take().unwrap(), "{snapshot}").unwrap();
+    // An invalid profile ends the sampler before it reads the catalog.
+    let _ = writeln!(child.stdin.take().unwrap(), "{snapshot}");
     child.wait_with_output().unwrap()
 }
 
