@@ -545,4 +545,71 @@ mod tests {
         );
         assert_eq!(next.record().rerolls, vec![vec![Dimension::Effort]]);
     }
+
+    /// The documented distribution: an agent is uniform regardless of its
+    /// catalog size, then a model within it, then an effort of that model.
+    #[test]
+    fn hierarchical_draws_match_the_documented_marginals() {
+        let mut catalog = Catalog::demo();
+        catalog.agents[0].harness = Some(Harness::Codex);
+        catalog.agents[0].models.truncate(4);
+        for model in &mut catalog.agents[0].models {
+            model.efforts.truncate(3);
+        }
+        catalog.agents.push(Agent {
+            harness: Some(Harness::Claude),
+            source: "inherited",
+            models: vec![Model::inherited()],
+        });
+        let trials = 20_000;
+        let mut claude = 0;
+        let mut kestrel_high = 0;
+        for seed in 0..trials {
+            let draw = catalog.sample(seed).unwrap();
+            if draw.harness() == Some(Harness::Claude) {
+                claude += 1;
+            }
+            if (draw.model_id(), draw.effort_id()) == (Some("Kestrel"), Some("High")) {
+                kestrel_high += 1;
+            }
+        }
+        // Expected 1/2 and 1/2 · 1/4 · 1/3 = 1/24; bounds are over 5 sigma.
+        let share = |count: u64| count as f64 / trials as f64;
+        assert!((share(claude) - 0.5).abs() < 0.02, "{}", share(claude));
+        assert!(
+            (share(kestrel_high) - 1.0 / 24.0).abs() < 0.008,
+            "{}",
+            share(kestrel_high)
+        );
+    }
+
+    #[test]
+    fn decks_deal_permutations_and_redraws_exclude_the_proposal() {
+        let mut catalog = Catalog::demo();
+        catalog.strategies.truncate(3);
+        let mut first = [0u32; 3];
+        for seed in 0..3_000u64 {
+            let mut dealt = Vec::new();
+            for step in 0..3u64 {
+                let draw = catalog.deal(seed * 7 + step, &dealt).unwrap();
+                let name = draw.strategy().0.to_owned();
+                assert!(!dealt.contains(&name));
+                if step == 0 {
+                    first[draw.strategy] += 1;
+                }
+                dealt.push(name);
+            }
+            let redraw = catalog.sample(seed).unwrap();
+            let next = redraw.redraw(&[]).unwrap();
+            assert_ne!(
+                (next.model, next.effort, next.strategy),
+                (redraw.model, redraw.effort, redraw.strategy)
+            );
+        }
+        // Each card opens a pass with probability 1/3 (1000 expected).
+        assert!(
+            first.iter().all(|&count| (850..1150).contains(&count)),
+            "{first:?}"
+        );
+    }
 }
