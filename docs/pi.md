@@ -21,6 +21,26 @@ for the current Pi process. Native model and thinking controls remain
 available. A fresh draw can replace those settings at the next eligible
 request.
 
+## Commitment
+
+The footer shows what RDD holds for the current request.
+
+| Footer | Meaning |
+| --- | --- |
+| `RDD · provider/model · level · Strategy` | A fresh draw that Pi reports as configured |
+| `RDD · held · …` | A draw kept within the minimum interval |
+| `RDD · native override · Strategy` | A model or thinking selection made after the draw stays in place until the next draw. The strategy still applies |
+| `RDD · mismatch · …` | Pi recorded a response from other settings than the draw |
+| `RDD unmanaged. …` | The draw or its settings could not be applied. Pi runs the request with its current settings and no RDD guidance |
+
+Pi reports each selection's model or level but not who made it. A `/model`
+choice, the model cycle key, and another extension's setter look the same.
+RDD therefore treats every native selection after a draw as an explicit
+override. A held draw that drifted without any selection is restored before
+the request. The mismatch check compares the provider, model, and Pi
+thinking level that Pi records on each response. Provider-side
+substitution after dispatch is outside that record.
+
 ## Configure
 
 By default, RDD keeps the current model and draws among its supported
@@ -45,6 +65,8 @@ the request to Pi. The profile is read at each independent submission.
 
 Set a positive `min_interval_seconds` to retain a draw across requests.
 After the interval elapses, the next independent request may draw again.
+A held draw ends early when the profile or the active model scope no longer
+authorizes it. An invalid profile leaves the request unmanaged.
 Elapsed time is local to the current Pi session in this process. Nothing
 wakes up or interrupts an active request. A fresh session or history
 branch starts with a fresh draw at its next independent submission.
@@ -58,6 +80,9 @@ other Pi extensions stays with those extensions.
 rdd integrate pi status
 rdd integrate pi disable
 ```
+
+Status also checks the profile and reports an extension installed by
+another RDD build.
 
 The installer writes `extensions/rdd.ts` to Pi's agent directory and
 leaves `settings.json` and your profile intact. It uses

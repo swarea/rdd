@@ -5,12 +5,29 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 const installation = { program: "", profile: "" };
 
+type Level = ReturnType<typeof getSupportedThinkingLevels>[number];
+
 type Decision = {
   provider: string;
   model: string;
-  effort: ReturnType<typeof getSupportedThinkingLevels>[number];
+  effort: Level;
   strategy: string;
   guidance: string;
+};
+
+// committed: applied by this draw. retained: a held draw confirmed or restored
+// at a later request. overridden: a native selection replaced the model or level
+// after the draw, and RDD leaves it in place until the next draw.
+type State = "committed" | "retained" | "overridden";
+
+type Commitment = {
+  decision: Decision;
+  time: number;
+  state: State;
+  // A native model or thinking selection changed the settings since the draw.
+  selected: boolean;
+  // The last response Pi recorded under this commitment used other settings.
+  mismatch: boolean;
 };
 
 function catalogEntry(model: Model<Api>) {
@@ -43,11 +60,19 @@ function sample(snapshot: object, signal?: AbortSignal): Promise<Decision | null
   });
 }
 
-function report(ctx: ExtensionContext, message: string, error = false) {
+function describe(commitment: Commitment) {
+  const { decision, state } = commitment;
+  if (state === "overridden") return `RDD · native override · ${decision.strategy}`;
+  const settings = `${decision.provider}/${decision.model} · ${decision.effort} · ${decision.strategy}`;
+  if (commitment.mismatch) return `RDD · mismatch · ${settings}`;
+  return state === "retained" ? `RDD · held · ${settings}` : `RDD · ${settings}`;
+}
+
+function report(ctx: ExtensionContext, message: string | undefined, error = false) {
   if (ctx.mode === "tui") {
     ctx.ui.setStatus("rdd", message);
-    if (error) ctx.ui.notify(message, "warning");
-  } else if (error) {
+    if (error && message) ctx.ui.notify(message, "warning");
+  } else if (error && message) {
     process.stderr.write(message + "\n");
   }
 }
@@ -55,7 +80,9 @@ function report(ctx: ExtensionContext, message: string, error = false) {
 export default function rdd(pi: ExtensionAPI) {
   let enabled = true;
   let submitted = false;
-  let commitment: { decision: Decision; time: number } | undefined;
+  let commitment: Commitment | undefined;
+  // Pi delivers selection events for RDD's own setters asynchronously.
+  let applying = 0;
 
   const reset = () => {
     submitted = false;
@@ -68,6 +95,64 @@ export default function rdd(pi: ExtensionAPI) {
   pi.on("session_tree", (_event, ctx) => {
     reset();
     if (enabled) report(ctx, "RDD ready");
+  });
+
+  const holds = (ctx: ExtensionContext, decision: Decision) =>
+    ctx.model?.provider === decision.provider
+    && ctx.model?.id === decision.model
+    && pi.getThinkingLevel() === decision.effort;
+
+  // Set the native model and thinking level, then confirm what Pi reports.
+  async function apply(ctx: ExtensionContext, decision: Decision, available: Model<Api>[]) {
+    const current = ctx.model!;
+    const target = current.provider === decision.provider && current.id === decision.model
+      ? current
+      : available.find((model) => model.provider === decision.provider && model.id === decision.model);
+    if (!target || !getSupportedThinkingLevels(target).includes(decision.effort)) {
+      throw new Error("selected settings are outside Pi's available catalog");
+    }
+    applying++;
+    try {
+      if (target !== current && !await pi.setModel(target)) {
+        throw new Error("Pi rejected the selected model");
+      }
+      if (ctx.model?.provider !== target.provider || ctx.model?.id !== target.id) {
+        throw new Error("Pi reports a different model");
+      }
+      pi.setThinkingLevel(decision.effort);
+      if (pi.getThinkingLevel() !== decision.effort) {
+        throw new Error("Pi reports a different thinking level");
+      }
+    } finally {
+      await new Promise((resolve) => setImmediate(resolve));
+      applying--;
+    }
+  }
+
+  const selected = (differs: boolean) => {
+    if (commitment && applying === 0 && differs) commitment.selected = true;
+  };
+  pi.on("model_select", (event) => {
+    // A restored model comes from session history, not a new selection.
+    if (event.source === "restore" || !commitment) return;
+    selected(event.model.provider !== commitment.decision.provider
+      || event.model.id !== commitment.decision.model);
+  });
+  pi.on("thinking_level_select", (event) => {
+    if (commitment) selected(event.level !== commitment.decision.effort);
+  });
+
+  pi.on("message_end", (event, ctx) => {
+    const message = event.message;
+    if (message.role !== "assistant" || !commitment || commitment.state === "overridden"
+      || commitment.selected) return;
+    const { decision } = commitment;
+    const mismatch = message.provider !== decision.provider || message.model !== decision.model
+      || (message.thinkingLevel !== undefined && message.thinkingLevel !== decision.effort);
+    if (mismatch !== commitment.mismatch) {
+      commitment.mismatch = mismatch;
+      report(ctx, describe(commitment));
+    }
   });
 
   pi.registerCommand("rdd", {
@@ -83,7 +168,12 @@ export default function rdd(pi: ExtensionAPI) {
         ctx.ui.notify("Use /rdd, /rdd on, or /rdd off", "warning");
         return;
       }
-      ctx.ui.notify(enabled ? "RDD request sampling is on" : "RDD request sampling is off", "info");
+      const status = !enabled
+        ? "RDD request sampling is off"
+        : commitment
+          ? `RDD request sampling is on. Current: ${describe(commitment).slice(6)}`
+          : "RDD request sampling is on";
+      ctx.ui.notify(status, "info");
       if (command) ctx.ui.setStatus("rdd", enabled ? "RDD ready" : undefined);
     },
   });
@@ -107,38 +197,43 @@ export default function rdd(pi: ExtensionAPI) {
           scoped.provider === model.provider && scoped.id === model.id,
         ),
       );
+      const held = commitment?.decision;
       const decision = await sample({
         current: catalogEntry(current),
         models: available.map(catalogEntry),
         elapsed_seconds: commitment ? (performance.now() - commitment.time) / 1000 : null,
+        retained: held ? { provider: held.provider, model: held.model, effort: held.effort } : null,
       }, ctx.signal);
       if (decision) {
-        const target = current.provider === decision.provider && current.id === decision.model
-          ? current
-          : available.find((model) => model.provider === decision.provider && model.id === decision.model);
-        if (!target || !getSupportedThinkingLevels(target).includes(decision.effort)) {
-          throw new Error("selected settings are outside Pi's available catalog");
+        commitment = undefined;
+        await apply(ctx, decision, available);
+        commitment = { decision, time: performance.now(), state: "committed", selected: false, mismatch: false };
+      } else if (commitment) {
+        // The sampler confirmed that the held draw is still authorized.
+        if (holds(ctx, commitment.decision)) {
+          commitment.state = "retained";
+          commitment.selected = false;
+        } else if (commitment.selected || commitment.state === "overridden") {
+          commitment.state = "overridden";
+        } else {
+          // Settings drifted without a native selection. Restore the draw.
+          const restoring = commitment;
+          commitment = undefined;
+          await apply(ctx, restoring.decision, available);
+          commitment = { ...restoring, state: "retained" };
         }
-        if (target !== current && !await pi.setModel(target)) {
-          throw new Error("Pi rejected the selected model");
-        }
-        if (ctx.model?.provider !== target.provider || ctx.model?.id !== target.id) {
-          throw new Error("Pi reports a different model");
-        }
-        pi.setThinkingLevel(decision.effort);
-        if (pi.getThinkingLevel() !== decision.effort) {
-          throw new Error("Pi reports a different thinking level");
-        }
-        commitment = { decision, time: performance.now() };
-        report(ctx, `RDD · ${decision.provider}/${decision.model} · ${decision.effort} · ${decision.strategy}`);
+        commitment.mismatch = false;
+      } else {
+        throw new Error("sampler held a draw that this session does not have");
       }
-      if (commitment) {
-        event.systemPromptOptions.promptGuidelines.push(
-          `RDD approach for this request. ${commitment.decision.guidance} Apply this guidance within the user's task, requested output format, repository instructions, and existing permissions.`,
-        );
-      }
+      report(ctx, describe(commitment));
+      event.systemPromptOptions.promptGuidelines.push(
+        `RDD approach for this request. ${commitment.decision.guidance} Apply this guidance within the user's task, requested output format, repository instructions, and existing permissions.`,
+      );
     } catch (error) {
-      report(ctx, `RDD could not complete the draw. ${error instanceof Error ? error.message : "Unexpected error"}`, true);
+      // Leave the request to Pi and show it as unmanaged rather than keep an old draw.
+      commitment = undefined;
+      report(ctx, `RDD unmanaged. ${error instanceof Error ? error.message : "Unexpected error"}`, true);
     }
   });
 }
