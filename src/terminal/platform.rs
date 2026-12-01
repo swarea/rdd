@@ -21,9 +21,9 @@ impl Drop for Mode {
 
 #[cfg(unix)]
 pub fn foreground() -> bool {
-    // A background job must leave the foreground shell's terminal mode alone.
+    // The foreground process group is available only on our controlling terminal.
     let foreground = unsafe { libc::tcgetpgrp(libc::STDIN_FILENO) };
-    foreground == -1 || foreground == unsafe { libc::getpgrp() }
+    foreground == unsafe { libc::getpgrp() }
 }
 
 #[cfg(unix)]
