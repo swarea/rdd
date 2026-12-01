@@ -11,7 +11,8 @@ from Pi and OpenCode requests, OpenCode timed redraws, OpenCode and
 Claude Code subagents, Claude Code recovery, and `rdd run` appears in the pane through its instrument: reels for model,
 effort, and strategy, the wheel for recovery. The instrument replays the
 committed outcome. It does not draw again, and the agent never waits for
-it. Each session gets its own lane, so draws from several sessions
+it. Each agent session gets its own lane (`rdd run` launches of one
+agent share one), so draws from several sessions
 animate side by side when the pane is wide enough, up to four lanes. When
 one session draws again before its lane settles, only its newest draw
 plays next. A dealt strategy card appears after the reels of the same
@@ -19,7 +20,9 @@ decision.
 
 The history lists recent decisions with their host, session, selection,
 and state. Held draws, native overrides, and unmanaged requests appear
-there without an animation, since no new draw took place. Use Up and Down
+there without an animation, since no new draw took place. So does a
+decision with a single candidate in every dimension, which has nothing to
+spin. Use Up and Down
 to select an entry and Enter to replay it. Enter or Space also skips the
 current motion. Esc or `q` closes the pane. Closing it affects no agent.
 
@@ -29,13 +32,15 @@ current motion. Esc or `q` closes the pane. Closing it affects no agent.
 
 | State | Meaning |
 | --- | --- |
-| `requested` | Passed to the host as launch options or tool input |
-| `configured` | The host reported the drawn settings as set (Pi, OpenCode) |
-| `held` | An earlier draw stays in effect within the minimum interval |
-| `override` | A native selection replaced the drawn settings |
-| `advised` | Recovery guidance was sent to the agent |
-| `no action` | The recovery wheel landed on Continue |
-| `unmanaged` | The settings could not be applied. The host ran without RDD |
+| State in records | Shown as | Meaning |
+| --- | --- | --- |
+| `requested` | requested | Passed to the host as launch options or tool input |
+| `configured` | configured | The host reported the drawn settings as set (Pi, OpenCode) |
+| `held` | held | An earlier draw stays in effect within the minimum interval |
+| `overridden` | override | A native selection replaced the drawn settings |
+| `advised` | advised | Recovery guidance was sent to the agent |
+| `declined` | no action | The recovery wheel landed on Continue |
+| `unmanaged` | unmanaged | The settings could not be applied, so the host ran without RDD (Pi, OpenCode) |
 
 A requested or configured setting is not proof of the provider's final
 request parameters.

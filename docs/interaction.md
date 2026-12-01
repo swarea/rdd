@@ -9,7 +9,7 @@ rdd wheel --json --seed 42
 
 Automatic operation commits one draw. In manual mode, Enter or Space
 reveals a proposal and skips any motion already in progress. In review,
-press **A** to accept, **R** to redraw, or **P** to replay the same motion.
+press **A** to accept, **R** to redraw, or **P** to replay the motion of the same proposal.
 Press **B** to end the intervention without launching a session, or **Esc**
 to cancel with status 130. A proposal can be accepted as soon as it appears.
 After three total draws by default, the final proposal remains available for
@@ -32,11 +32,11 @@ and one acceptance. Changing presentation keeps the draw unchanged.
 
 The recovery wheel uses four sectors with weights 4, 3, 2, and 1.
 Its manual redraw recomputes the relative weights after excluding the
-current sector. A preferred result therefore changes the distribution of
-committed decisions. For example, Isolate has a 40% first-draw chance.
+current sector. Redrawing until a preferred result appears therefore skews committed
+decisions toward it. For example, Isolate has a 40% first-draw chance.
 Accepting it immediately and otherwise drawing once more raises the chance
-of committing Isolate to about 71.6%. This follows from the distinct weight
-removed by each possible first result.
+of committing Isolate to about 71.6%. The gain depends on how much
+weight each possible first result removes.
 
 Use `rdd wheel --sectors wheel.json` for a custom decision. A file contains
 two to nine sectors.
@@ -125,7 +125,9 @@ the generated state directory after its sessions end.
 The hook recognizes simple foreground Cargo, Go, npm, and pytest build or
 test commands with a reported failure exit code. It skips compound commands,
 interruption, and recognizable permission, authentication, timeout, or
-rate-limit errors. An eligible event has a 50% activation chance by default.
+rate-limit errors. A hand-configured hook acts on 50% of eligible events by default
+(`--chance 0..100`); the installed hook uses the profile's
+`recovery_chance`, which defaults to 0.
 Adjust it with `--chance 0..100`. Outcome weights apply after activation.
 
 Each session can commit up to three decisions, separated by at least

@@ -1,7 +1,7 @@
 # Pi request sampling
 
 With Pi installed and configured, enable the RDD extension and open Pi.
-The integration was exercised on Pi 1.7.0.
+[Compatibility](agents.md#compatibility) lists the versions exercised.
 
 ```sh
 rdd integrate pi enable
@@ -13,8 +13,8 @@ while idle. Its native conversation, terminal, tools, and provider
 configuration stay in use. Tool calls, retries, steering, and queued
 follow-ups use the current settings. RDD also adds strategy guidance for
 the request. The Pi footer shows the latest model, effort, and strategy
-after Pi reports the selected settings. Pi can resolve provider limits
-again at dispatch.
+after Pi reports the selected settings. Pi may still adjust them to
+provider limits when it sends the request.
 
 In Pi, use `/rdd` for status and `/rdd off` or `/rdd on` to change sampling
 for the current Pi process. Native model and thinking controls remain
@@ -30,7 +30,7 @@ The footer shows what RDD holds for the current request.
 | `RDD · provider/model · level · Strategy` | A fresh draw that Pi reports as configured |
 | `RDD · held · …` | A draw kept within the minimum interval |
 | `RDD · native override · Strategy` | A model or thinking selection made after the draw stays in place until the next draw. The strategy still applies |
-| `RDD · mismatch · …` | Pi recorded a response from other settings than the draw |
+| `RDD · mismatch · …` | Pi recorded a response that used settings other than the drawn ones |
 | `RDD unmanaged. …` | The draw or its settings could not be applied. Pi runs the request with its current settings and no RDD guidance |
 
 Pi reports each selection's model or level but not who made it. A `/model`
