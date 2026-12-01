@@ -178,7 +178,9 @@ impl View {
                             ),
                             width - 25,
                         );
-                        if index == active {
+                        if index == active && settled {
+                            palette.result(&text)
+                        } else if index == active {
                             palette.bold(&text)
                         } else {
                             palette.dim(&text)

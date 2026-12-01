@@ -95,8 +95,8 @@ pub struct Frame {
 
 #[derive(Clone, Copy)]
 pub struct Palette {
-    /// Colors, which NO_COLOR turns off.
-    pub color: bool,
+    /// ANSI accent for a settled result. NO_COLOR clears it.
+    pub accent: Option<u8>,
     /// Bold, dim, and reverse video, which mark state and stay without color.
     pub attributes: bool,
 }
@@ -110,22 +110,32 @@ impl Palette {
         self.style("1", text)
     }
 
+    pub fn result(self, text: &str) -> String {
+        self.highlight(text, false)
+    }
+
     pub fn aperture(self, text: &str, locked: bool, open: bool) -> String {
-        let code = if locked {
-            "1;36;7"
-        } else if open {
-            "7"
+        if locked {
+            self.highlight(text, true)
         } else {
-            "2"
-        };
-        self.style(code, text)
+            self.style(if open { "7" } else { "2" }, text)
+        }
+    }
+
+    fn highlight(self, text: &str, reverse: bool) -> String {
+        match (self.accent, reverse) {
+            (Some(color), true) => self.style(&format!("1;{color};7"), text),
+            (Some(color), false) => self.style(&format!("1;{color}"), text),
+            (None, true) => self.style("1;7", text),
+            (None, false) => self.bold(text),
+        }
     }
 
     /// A palette with no escape sequences at all.
     #[cfg(test)]
     pub fn plain() -> Self {
         Self {
-            color: false,
+            accent: None,
             attributes: false,
         }
     }
@@ -134,20 +144,7 @@ impl Palette {
         if !self.attributes || text.is_empty() {
             return text.to_owned();
         }
-        // Without color, keep the attributes and drop color parameters.
-        let code = if self.color {
-            code.to_owned()
-        } else {
-            code.split(';')
-                .filter(|part| !matches!(part.parse::<u8>(), Ok(30..=49 | 90..=107)))
-                .collect::<Vec<_>>()
-                .join(";")
-        };
-        if code.is_empty() {
-            text.to_owned()
-        } else {
-            format!("\x1b[{code}m{text}\x1b[0m")
-        }
+        format!("\x1b[{code}m{text}\x1b[0m")
     }
 }
 
@@ -350,6 +347,23 @@ fn controls(views: &[ReelView<'_>], started: bool, observing: bool, width: usize
     clip(hint, width)
 }
 
+pub(super) fn visible(text: &str) -> usize {
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            plain.push(c);
+        }
+    }
+    plain.width()
+}
+
 pub fn clean_label(label: &str) -> String {
     label
         .chars()
@@ -419,13 +433,13 @@ mod tests {
     #[test]
     fn no_color_keeps_the_attributes_that_mark_state() {
         let mono = Palette {
-            color: false,
+            accent: None,
             attributes: true,
         };
         assert_eq!(mono.aperture("x", true, true), "\x1b[1;7mx\x1b[0m");
         assert_eq!(mono.dim("x"), "\x1b[2mx\x1b[0m");
         let color = Palette {
-            color: true,
+            accent: Some(36),
             attributes: true,
         };
         assert_eq!(color.aperture("x", true, true), "\x1b[1;36;7mx\x1b[0m");

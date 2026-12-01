@@ -10,10 +10,10 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-use unicode_width::UnicodeWidthStr;
 
+use super::preferences::{Preferences, Speed};
 use super::scene::Scene;
-use super::view::{Frame, Palette, clip};
+use super::view::{Frame, Palette, clip, visible};
 use super::{Card, Dial, Exhibit, FRAME_INTERVAL, IDLE_POLL, Layout, Roll, Screen, Strip};
 use crate::interrupt::Interrupts;
 use crate::journal::{Follower, Instrument, Record, State};
@@ -31,10 +31,12 @@ struct Showing {
     title: String,
     start: Instant,
     settled: bool,
+    speed: f64,
+    dwell: f64,
 }
 
 impl Showing {
-    fn new(record: Record, settled: bool) -> Self {
+    fn new(record: Record, settled: bool, preferences: Preferences) -> Self {
         Self {
             scene: Scene::observed(exhibit(&record)),
             title: format!(
@@ -45,11 +47,16 @@ impl Showing {
             record,
             start: Instant::now(),
             settled,
+            speed: preferences.speed.factor(),
+            dwell: preferences
+                .settle_ms
+                .map_or(DWELL, |ms| f64::from(ms) / 1000.0),
         }
     }
 
     fn elapsed(&self) -> f64 {
-        self.start.elapsed().as_secs_f64() + if self.settled { self.scene.stop() } else { 0.0 }
+        self.start.elapsed().as_secs_f64() * self.speed
+            + if self.settled { self.scene.stop() } else { 0.0 }
     }
 
     fn moving(&self) -> bool {
@@ -57,7 +64,7 @@ impl Showing {
     }
 
     fn dwelling(&self) -> bool {
-        self.elapsed() < self.scene.stop() + DWELL
+        self.elapsed() < self.scene.stop() + self.dwell * self.speed
     }
 
     fn skip(&mut self) {
@@ -91,6 +98,8 @@ struct Stage {
     /// Show only the newest lane, at full width.
     focus: bool,
     no_animation: bool,
+    preferences: Preferences,
+    latest: VecDeque<(String, Option<String>, u64)>,
 }
 
 /// What the observer shows.
@@ -110,9 +119,25 @@ impl Watch {
 
 impl Stage {
     fn observe(&mut self, record: &Record) {
+        let previous = self
+            .latest
+            .iter()
+            .position(|(host, session, _)| host == &record.host && session == &record.session);
+        if let Some(index) = previous {
+            if self.latest[index].2 > record.time_ms {
+                return;
+            }
+            self.latest.remove(index);
+        }
+        self.latest
+            .push_front((record.host.clone(), record.session.clone(), record.time_ms));
+        self.latest.truncate(HISTORY);
         if presentable(record) {
             self.offer(record.clone());
-        } else if matches!(record.state, State::Unmanaged | State::Overridden) {
+        } else if matches!(
+            record.state,
+            State::Unmanaged | State::Overridden | State::Native
+        ) {
             self.lanes.retain(|lane| !lane.holds(record));
         }
     }
@@ -121,7 +146,7 @@ impl Stage {
     fn offer(&mut self, record: Record) {
         if let Some(lane) = self.lanes.iter_mut().find(|lane| lane.holds(&record)) {
             if self.no_animation {
-                lane.showing = Showing::new(record, true);
+                lane.showing = Showing::new(record, true, self.preferences);
             } else {
                 lane.next = Some(record);
             }
@@ -139,7 +164,7 @@ impl Stage {
         self.lanes.push(Lane {
             host: record.host.clone(),
             session: record.session.clone(),
-            showing: Showing::new(record, self.no_animation),
+            showing: Showing::new(record, self.no_animation, self.preferences),
             next: None,
         });
     }
@@ -147,7 +172,7 @@ impl Stage {
     /// Replay an earlier decision immediately in its session's lane.
     fn replay(&mut self, record: Record) {
         if let Some(lane) = self.lanes.iter_mut().find(|lane| lane.holds(&record)) {
-            lane.showing = Showing::new(record, self.no_animation);
+            lane.showing = Showing::new(record, self.no_animation, self.preferences);
             lane.next = None;
         } else {
             self.offer(record);
@@ -159,7 +184,7 @@ impl Stage {
             if !lane.showing.dwelling()
                 && let Some(record) = lane.next.take()
             {
-                lane.showing = Showing::new(record, self.no_animation);
+                lane.showing = Showing::new(record, self.no_animation, self.preferences);
             }
         }
     }
@@ -211,11 +236,13 @@ pub fn watch(interrupts: &Interrupts, view: &Watch) -> io::Result<i32> {
         .rev()
         .filter(|record| view.shows(record))
         .collect::<VecDeque<_>>();
-    let mut screen = Screen::enter()?;
+    let preferences = Preferences::load()?;
+    let mut screen = Screen::enter(preferences.palette())?;
     interrupts.exit_when_stuck(Duration::from_millis(500));
     let mut stage = Stage {
         focus: view.focus,
-        no_animation: view.no_animation,
+        no_animation: view.no_animation || preferences.speed == Speed::Off,
+        preferences,
         ..Stage::default()
     };
     let mut cursor: Option<usize> = None;
@@ -485,23 +512,6 @@ pub fn line(record: &Record, now: u64) -> String {
 }
 
 /// Display width of styled text, skipping ANSI escape sequences.
-fn visible(text: &str) -> usize {
-    let mut plain = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            plain.push(c);
-        }
-    }
-    plain.width()
-}
-
 /// How many lanes fit side by side.
 fn capacity(columns: u16, stage: usize) -> usize {
     if stage < 8 {
@@ -663,6 +673,7 @@ mod tests {
             ..Stage::default()
         };
         let mut first = Record::new("pi", Event::Request, State::Configured, Instrument::Reels);
+        first.time_ms = 99;
         first.session = Some("one".into());
         first.dimensions.push(Reel {
             name: "model".into(),
@@ -678,6 +689,11 @@ mod tests {
         assert!(stage.lanes[0].next.is_none());
         assert_eq!(stage.lanes[0].showing.record.dimensions[0].selected, 1);
         first.state = State::Overridden;
+        first.time_ms = 100;
+        stage.observe(&first);
+        assert!(stage.lanes.is_empty());
+        first.state = State::Configured;
+        first.time_ms = 99;
         stage.observe(&first);
         assert!(stage.lanes.is_empty());
     }

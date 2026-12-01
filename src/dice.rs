@@ -49,10 +49,13 @@ impl Dice {
         let mut ways = vec![1u128; faces];
         for _ in 1..self.count {
             let mut next = vec![0u128; ways.len() + faces - 1];
-            for (index, &count) in ways.iter().enumerate() {
-                for face in 0..faces {
-                    next[index + face] += count;
+            let mut window = 0;
+            for (index, count) in next.iter_mut().enumerate() {
+                if index >= faces {
+                    window -= ways[index - faces];
                 }
+                window += ways.get(index).copied().unwrap_or(0);
+                *count = window;
             }
             ways = next;
         }
@@ -61,30 +64,33 @@ impl Dice {
 
     /// The exact probability that the dice total `sum`, as a reduced
     /// fraction: ways to roll it over all equally likely rolls.
+    #[cfg(test)]
     pub fn fraction(self, sum: u32) -> (u128, u128) {
-        let ways = self.ways();
-        let total = ways.iter().sum::<u128>();
+        reduce(self.counts(sum))
+    }
+
+    /// The number of ways to reach the sum and the size of its sample space.
+    pub fn counts(self, sum: u32) -> (u128, u128) {
+        let total = u128::from(self.faces).pow(u32::from(self.count));
         let count = sum
             .checked_sub(u32::from(self.count))
-            .and_then(|index| ways.get(index as usize))
-            .copied()
+            .filter(|&index| index <= u32::from(self.count) * (u32::from(self.faces) - 1))
+            .map(|index| self.ways()[index as usize])
             .unwrap_or(0);
-        let divisor = gcd(count, total).max(1);
-        (count / divisor, total / divisor)
+        (count, total)
     }
 
     /// The exact probability that the dice total `sum`.
+    #[cfg(test)]
     pub fn probability(self, sum: u32) -> f64 {
-        let low = u32::from(self.count);
-        let ways = self.ways();
-        let Some(&count) = sum
-            .checked_sub(low)
-            .and_then(|index| ways.get(index as usize))
-        else {
-            return 0.0;
-        };
-        count as f64 / ways.iter().sum::<u128>() as f64
+        let (count, total) = self.counts(sum);
+        count as f64 / total as f64
     }
+}
+
+pub fn reduce((count, total): (u128, u128)) -> (u128, u128) {
+    let divisor = gcd(count, total);
+    (count / divisor, total / divisor)
 }
 
 fn gcd(mut a: u128, mut b: u128) -> u128 {

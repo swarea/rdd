@@ -6,7 +6,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 const installation = { program: "", profile: "", automatic: true };
 
 const activationEntry = "rdd:activation";
-type Activation = "on" | "off" | "once";
+type Activation = "on" | "off" | "once" | "restore";
 
 type Level = ReturnType<typeof getSupportedThinkingLevels>[number];
 
@@ -26,6 +26,7 @@ type Decision = {
 // at a later request. overridden: a native selection replaced the model or level
 // after the draw, and RDD leaves it in place until the next draw.
 type State = "committed" | "retained" | "overridden";
+type Settings = Pick<Decision, "provider" | "model" | "effort">;
 
 type Commitment = {
   decision: Decision;
@@ -77,7 +78,7 @@ function record(ctx: ExtensionContext, state: string, decision?: Decision, fresh
     child.stdin?.on("error", () => {});
     child.stdin?.end(JSON.stringify({
       v: 1,
-      time_ms: 0,
+      time_ms: Date.now(),
       host: "pi",
       event: "request",
       session: ctx.sessionManager.getSessionId(),
@@ -119,6 +120,7 @@ export default function rdd(pi: ExtensionAPI) {
   let history = 0;
   let submitted = false;
   let commitment: Commitment | undefined;
+  let restore: Settings | undefined;
   // Strategy cards dealt in this session when the profile uses a deck.
   let dealt: string[] = [];
   // Pi delivers selection events for RDD's own setters asynchronously.
@@ -128,6 +130,7 @@ export default function rdd(pi: ExtensionAPI) {
     history++;
     submitted = false;
     commitment = undefined;
+    restore = undefined;
     dealt = [];
   };
   pi.on("session_start", (_event, ctx) => {
@@ -149,13 +152,13 @@ export default function rdd(pi: ExtensionAPI) {
     report(ctx, mode === "off" ? undefined : "RDD ready");
   });
 
-  const holds = (ctx: ExtensionContext, decision: Decision) =>
+  const holds = (ctx: ExtensionContext, decision: Settings) =>
     ctx.model?.provider === decision.provider
     && ctx.model?.id === decision.model
     && pi.getThinkingLevel() === decision.effort;
 
   // Set the native model and thinking level, then confirm what Pi reports.
-  async function apply(ctx: ExtensionContext, decision: Decision, available: Model<Api>[]) {
+  async function apply(ctx: ExtensionContext, decision: Settings, available: Model<Api>[]) {
     const current = ctx.model!;
     const target = available.find((model) => model.provider === decision.provider && model.id === decision.model);
     if (!target || !getSupportedThinkingLevels(target).includes(decision.effort)) {
@@ -207,12 +210,12 @@ export default function rdd(pi: ExtensionAPI) {
 
   pi.registerCommand("rdd", {
     description: "Show or change RDD sampling for this session",
-    getArgumentCompletions: (prefix) => ["on", "off", "once", "on --save", "off --save"]
+    getArgumentCompletions: (prefix) => ["on", "off", "once", "once --restore", "on --save", "off --save"]
       .filter((arg) => arg.startsWith(prefix)).map((arg) => ({ value: arg, label: arg })),
     handler: async (args, ctx) => {
       const command = args.trim();
       if (command === "on" || command === "off" || command === "once"
-        || command === "on --save" || command === "off --save") {
+        || command === "once --restore" || command === "on --save" || command === "off --save") {
         if (command.endsWith(" --save")) {
           if (!ctx.sessionManager.getSessionFile()) {
             ctx.ui.notify("This Pi session has no session file", "warning");
@@ -223,17 +226,18 @@ export default function rdd(pi: ExtensionAPI) {
             enabled: command === "on --save",
           });
         }
-        const nextMode = command.startsWith("on") && command !== "once" ? "on"
-          : command.startsWith("off") ? "off" : "once";
+        const nextMode = command === "once --restore" ? "restore"
+          : command === "once" ? "once" : command.startsWith("on") ? "on" : "off";
         if (mode !== nextMode) {
           mode = nextMode;
           revision++;
         }
       } else if (command) {
-        ctx.ui.notify("Use /rdd, /rdd on, /rdd off, or /rdd once. Add --save to on or off.", "warning");
+        ctx.ui.notify("Use /rdd on, off, or once. Add --save to on or off, or --restore to once.", "warning");
         return;
       }
-      const status = mode === "once" ? "armed for one request" : mode;
+      const status = mode === "restore" ? "armed for one request with restoration"
+        : mode === "once" ? "armed for one request" : mode;
       ctx.ui.notify(`RDD installed. Sampling for the next request is ${status}.`, "info");
       if (command && ctx.isIdle()) report(ctx, mode === "off" ? undefined : "RDD ready");
     },
@@ -245,7 +249,22 @@ export default function rdd(pi: ExtensionAPI) {
     }
   });
 
-  pi.on("agent_end", (_event, ctx) => {
+  pi.on("agent_settled", async (_event, ctx) => {
+    const previous = restore;
+    restore = undefined;
+    if (previous && commitment) {
+      const decision = commitment.decision;
+      const canRestore = !commitment.selected && holds(ctx, decision);
+      commitment = undefined;
+      try {
+        if (canRestore) await apply(ctx, previous, ctx.modelRegistry.getAvailable());
+        record(ctx, canRestore ? "native" : "overridden");
+      } catch (error) {
+        record(ctx, "unmanaged");
+        report(ctx, `RDD could not restore Pi settings. ${error instanceof Error ? error.message : "Unexpected error"}`, true);
+        return;
+      }
+    }
     if (mode === "off") report(ctx, undefined);
   });
 
@@ -261,11 +280,13 @@ export default function rdd(pi: ExtensionAPI) {
       report(ctx, undefined);
       return;
     }
-    if (mode === "once") mode = "off";
+    const restoring = mode === "restore";
+    if (mode === "once" || restoring) mode = "off";
     const requestHistory = history;
 
     try {
       const current = ctx.model;
+      const previous = { provider: current.provider, model: current.id, effort: pi.getThinkingLevel() };
       const scope = ctx.scopedModels;
       const available = ctx.modelRegistry.getAvailable().filter((model) =>
         scope.length === 0 || scope.some(({ model: scoped }) =>
@@ -283,11 +304,19 @@ export default function rdd(pi: ExtensionAPI) {
         dealt,
       }, ctx.signal);
       if (requestHistory !== history || ctx.signal?.aborted) return;
+      if (!holds(ctx, previous)) {
+        commitment = undefined;
+        record(ctx, "overridden");
+        report(ctx, "RDD · native override");
+        return;
+      }
       if (decision) {
         commitment = undefined;
         await apply(ctx, decision, available);
-        if (requestHistory !== history || ctx.signal?.aborted) return;
+        if (requestHistory !== history) return;
         commitment = { decision, time: performance.now(), requests: 1, state: "committed", selected: false, mismatch: false };
+        if (restoring) restore = previous;
+        if (ctx.signal?.aborted) return;
         // A card counts as dealt only once its draw is in effect.
         dealt = decision.dealt ?? [];
       } else if (commitment) {

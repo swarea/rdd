@@ -27,6 +27,29 @@ vertical readout and `focused` follows one reel at a time. With
 `--strategy-wheel`, the configuration reels settle before a wheel presents
 the independently sampled strategy. The two instruments share one proposal
 and one acceptance. Changing presentation keeps the draw unchanged.
+On wide terminals the settled reels remain visible beside the wheel.
+Narrow panes show the same instruments in sequence.
+
+## Presentation
+
+Set `RDD_PRESENTATION` to the absolute path of a JSON file. The same
+preferences apply to interactive draws and `rdd watch`.
+
+```json
+{
+  "accent": "amber",
+  "speed": "fast",
+  "settle_ms": 700
+}
+```
+
+`accent` accepts `cyan` (the default), `amber`, `magenta`, or
+`terminal`. `NO_COLOR` uses terminal-default colors and keeps the
+attributes that mark outcomes. `speed` accepts `slow`, `normal`,
+`fast`, or `off`. Manual operation still requires acceptance, and an
+explicit `--no-animation` takes priority over the file. `settle_ms`
+sets the display time after settling, from 0 to 5000 ms. Omit it for the
+standalone or observer default. These settings affect presentation only.
 
 ## Weighted decisions
 

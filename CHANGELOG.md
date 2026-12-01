@@ -8,6 +8,19 @@ links the pull requests that introduced it.
 
 ### Added
 
+- Experimental `rdd codex-live` draws from an explicit model pool at
+  independent native TUI request boundaries. `rdd catalog codex` lists
+  the models and efforts the App Server advertises.
+- Pi's `/rdd once --restore` restores earlier native settings at
+  settlement when they are still available and the draw was not overridden.
+- Claude Code's `/rdd pause` pauses request sampling, delegation, and
+  recovery together for the current conversation.
+- `RDD_PRESENTATION` takes a JSON file with an accent color, animation
+  speed, and result dwell. Wide compositions keep the settled reels
+  visible next to a wheel or strategy card.
+- The outcome pilot can run fixed, session-sampled, and request-sampled
+  arms through native Claude Code against a loopback fixture.
+
 - Fresh Pi and OpenCode installs can stay native until enabled in a
   session. Their native commands support one-request sampling. Pi can
   also save activation with the conversation.
@@ -47,6 +60,10 @@ links the pull requests that introduced it.
   and a recording of a Pi session with `rdd watch`.
 
 ### Fixed
+
+- Delayed journal events no longer replace a newer observer lane or
+  reopen one cleared by an explicit return to native settings.
+- Exact dice counting uses a rolling sum and computes each distribution once.
 
 - Claude Code records decisions off the request-start path and clears
   request status when a turn ends. Launches with an explicit RDD draw

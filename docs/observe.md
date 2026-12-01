@@ -23,7 +23,10 @@ The history lists recent decisions with their host, session, selection,
 and state. Held draws, native overrides, and unmanaged requests appear
 there without motion. Decisions with a single candidate in every
 dimension also appear in history. An override or unmanaged record clears
-the earlier instrument in that session's lane. Use Up and Down
+the earlier instrument in that session's lane, as does an explicit native
+transition such as Pi restoration. A lane shows the latest recorded
+instrument. It can outlast the request that produced it. Older
+asynchronous events remain in history when they arrive late. Use Up and Down
 to select an entry and Enter to replay it. Tab and Shift-Tab move between
 lanes; the focused lane stays in view when others do not fit, and Enter
 or Space then skips only its motion. Enter or Space also skips the
@@ -44,6 +47,7 @@ same `--host` filter.
 | `configured` | configured | The host reported the drawn settings as set (Pi, OpenCode) |
 | `held` | held | The integration reused its earlier decision |
 | `overridden` | override | A native selection replaced the drawn settings |
+| `native` | native | The session paused RDD or restored its earlier native settings |
 | `advised` | advised | Recovery guidance was sent to the agent |
 | `declined` | no action | The recovery die did not activate, or the wheel landed on Continue |
 | `limited` | limited | The recovery die activated, but the session's cooldown or limit held the wheel back |

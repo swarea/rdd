@@ -24,6 +24,12 @@ New and forked sessions start from the installation default. Native
 model and thinking controls remain available. Turning sampling off
 leaves Pi's current settings in place.
 
+Use `/rdd once --restore` for a temporary configuration. Pi keeps the
+draw across continuations and attempts restoration after the request
+settles, including after cancellation. Restoration requires the earlier
+settings to remain available. A later native model or thinking selection
+has priority. A failed restoration is reported as unmanaged.
+
 ## Commitment
 
 The footer shows what RDD holds for the current request.

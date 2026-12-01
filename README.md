@@ -70,7 +70,7 @@ are installed. Agents differ in where RDD can act:
 | --- | --- | --- | --- | --- |
 | Start a session (`rdd run`) | yes | yes | yes | — |
 | A request in a saved session (`rdd run --resume`) | yes | yes | — | — |
-| Every request in an open session | — | plugin | plugin | extension |
+| Independent requests in an open session | experimental launch | plugin | plugin | extension |
 | New subagents | — | hook | plugin | — |
 | Recovery after a failed build or test | — | hook | — | — |
 | Timed redraw during a long request | — | — | plugin | — |
@@ -117,8 +117,9 @@ yourself is kept as an override. [Architecture](docs/architecture.md)
 
 ## Limitations
 
-- In Codex, RDD samples a request in an existing conversation through
-  `rdd run --resume`, not every prompt typed into an open session.
+- Codex continuous sampling requires an explicitly launched
+  `rdd codex-live` session on Linux or macOS with the supported Codex
+  version. [Experimental Codex sessions](docs/agents.md#experimental-codex-sessions)
 - The Claude Code subagent hook covers new `Agent` tool calls; forks,
   agent teams, and resumed subagents keep their native settings.
 - Release archives are built for Linux, macOS, and Windows, but none has

@@ -9,7 +9,8 @@ fn rdd() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_rdd"));
     command
         .env("RDD_JOURNAL", "off")
-        .env_remove("CLAUDE_CODE_SUBAGENT_MODEL_FORCE");
+        .env_remove("CLAUDE_CODE_SUBAGENT_MODEL_FORCE")
+        .env_remove("RDD_CLAUDE_PAUSED_SESSION");
     command
 }
 
@@ -36,7 +37,11 @@ fn commands(settings: &Value, event: &str) -> Vec<String> {
 }
 
 fn hook(arguments: &[&str], profile: &Path, event: &Value) -> Output {
-    let mut child = rdd()
+    hook_process(rdd(), arguments, profile, event)
+}
+
+fn hook_process(mut command: Command, arguments: &[&str], profile: &Path, event: &Value) -> Output {
+    let mut child = command
         .args(["hook"])
         .args(arguments)
         .arg("--profile")
@@ -53,6 +58,29 @@ fn hook(arguments: &[&str], profile: &Path, event: &Value) -> Output {
         .unwrap()
         .write_all(event.to_string().as_bytes());
     child.wait_with_output().unwrap()
+}
+
+#[test]
+fn pause_suppresses_delegation_only_for_the_native_session() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    fs::write(
+        &profile,
+        r#"{"delegation":"recursive","models":[{"model":"haiku"}]}"#,
+    )
+    .unwrap();
+    for (session, paused) in [("active", false), ("paused", true)] {
+        let event = json!({
+            "hook_event_name":"PreToolUse", "tool_name":"Agent",
+            "session_id":session, "tool_use_id":"toolu_child",
+            "tool_input":{"subagent_type":"reviewer","prompt":"Review fixture"}
+        });
+        let mut command = rdd();
+        command.env("RDD_CLAUDE_PAUSED_SESSION", "paused");
+        let result = hook_process(command, &["claude-delegate"], &profile, &event);
+        assert!(result.status.success());
+        assert_eq!(result.stdout.is_empty(), paused);
+    }
 }
 
 #[test]

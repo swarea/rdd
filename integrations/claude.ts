@@ -29,8 +29,9 @@ async function profileMode(read: () => Promise<string | undefined>) {
 
 function record(sessionId: () => Promise<string>, write: (input: string) => Promise<unknown>,
   state: string, decision?: Decision) {
+  const time = Date.now();
   void sessionId().then((session) => write(JSON.stringify({
-      v: 1, time_ms: 0, host: "claude", event: "request", session, state,
+      v: 1, time_ms: time, host: "claude", event: "request", session, state,
       instrument: "reels",
       dimensions: state === "requested" ? decision?.dimensions ?? [] : [],
       selection: decision ? { model: decision.model, ...(decision.effort ? { effort: decision.effort } : {}) } : {},
@@ -50,7 +51,7 @@ export const register: Register = (on) => {
       await $.command.register({
         name: "rdd",
         description: "Show or change Claude Code request sampling for this session",
-        argumentHint: "on | off | once | default",
+        argumentHint: "on | off | once | pause | default",
       });
     }
     return next(e);
@@ -59,13 +60,28 @@ export const register: Register = (on) => {
   on("command.run", { command: "rdd" }, async ($, e, next) => {
     if (e.origin.kind !== "composer" && e.origin.kind !== "bridge") return next(e);
     const action = e.args.trim();
+    const session = await $.session.id();
+    if (action === "pause") {
+      await $.env.set("RDD_CLAUDE_PAUSED_SESSION", session);
+      record(async () => session, (stdin) =>
+        $.process.run([installation.program, "__record"], { timeoutMs: 3000, stdin }), "native");
+      return { text: "RDD paused for this conversation. Use /rdd default to restore the profile." };
+    }
+    const paused = await $.env.get("RDD_CLAUDE_PAUSED_SESSION") === session;
+    if (paused && action !== "default") {
+      return { text: "RDD is paused for this conversation. Use /rdd default to restore the profile." };
+    }
+    if (paused) {
+      await $.env.set("RDD_CLAUDE_PAUSED_SESSION", undefined);
+      reset = true;
+    }
     if (action === "on" || action === "off" || action === "once" || action === "default") {
       if (mode !== action) {
         mode = action;
         reset = true;
       }
     } else if (action) {
-      return { text: "Use /rdd [on|off|once|default]." };
+      return { text: "Use /rdd [on|off|once|pause|default]." };
     }
     const profile = mode === "default" ? await profileMode(async () =>
       await $.fs.exists(installation.profile) ? $.fs.read(installation.profile, { length: 65537 }) : undefined
@@ -91,17 +107,22 @@ export const register: Register = (on) => {
       reset = false;
     }
     const activation = mode;
-    if (activation === "once") {
-      mode = "off";
-      reset = true;
-    }
     const previous = held;
     const initial = firstRequest;
     firstRequest = false;
     const draw = (async (): Promise<Turn | undefined> => {
       try {
-        if (initial && await $.env.get("RDD_CLAUDE_INITIAL_DRAW") === "1") return;
+        if (initial && await $.env.get("RDD_CLAUDE_INITIAL_DRAW") === "1") {
+          await $.env.set("RDD_CLAUDE_INITIAL_DRAW", undefined);
+          return;
+        }
         if (activation === "off") return;
+        const paused = await $.env.get("RDD_CLAUDE_PAUSED_SESSION");
+        if (paused && paused === await $.session.id()) return;
+        if (activation === "once") {
+          mode = "off";
+          reset = true;
+        }
         // The profile can change at an independent request boundary.
         if (activation === "default" && await profileMode(async () =>
           await $.fs.exists(installation.profile) ? $.fs.read(installation.profile, { length: 65537 }) : undefined
@@ -189,12 +210,15 @@ export const register: Register = (on) => {
     return next(e);
   });
 
-  on("session.end", ($, e, next) => {
+  on("session.end", async ($, e, next) => {
     turns.clear();
     held = undefined;
     mode = "default";
     reset = false;
     $.ui.status(undefined);
+    if (await $.env.get("RDD_CLAUDE_PAUSED_SESSION") === e.sessionId) {
+      await $.env.set("RDD_CLAUDE_PAUSED_SESSION", undefined);
+    }
     return next(e);
   });
 };
