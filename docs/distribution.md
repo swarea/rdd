@@ -13,7 +13,9 @@ It uploads them as workflow artifacts and publishes nothing.
 
 Each archive holds the `rdd` binary, the README, the license, and
 `THIRD-PARTY-LICENSES.txt` with the license texts of the crates linked for
-that target, collected by `scripts/third-party-licenses.py`. A separate
+that target, collected by `scripts/third-party-licenses.py`, followed by
+the Rust standard library and, for the musl target, musl libc. Those two
+texts are kept in `scripts/licenses/`. A separate
 `SHA256SUMS` artifact covers all archives. The Linux binary is statically
 linked against musl, so it does not depend on the host's glibc version.
 Interactive console behavior on each target still needs a manual check
