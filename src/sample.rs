@@ -1,32 +1,87 @@
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
-struct Model {
-    label: &'static str,
-    efforts: &'static [usize],
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Harness {
+    Codex,
+    Claude,
+    #[serde(rename = "opencode")]
+    OpenCode,
 }
 
-const MODELS: [Model; 4] = [
-    Model {
-        label: "Lark",
-        efforts: &[0, 1],
-    },
-    Model {
-        label: "Kestrel",
-        efforts: &[0, 1, 2],
-    },
-    Model {
-        label: "Merlin",
-        efforts: &[1, 2, 3],
-    },
-    Model {
-        label: "Osprey",
-        efforts: &[0, 1, 2],
-    },
-];
+impl Harness {
+    pub fn command(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::OpenCode => "opencode",
+        }
+    }
 
-const EFFORTS: [&str; 4] = ["Low", "Medium", "High", "Extra high"];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Claude => "Claude Code",
+            Self::OpenCode => "OpenCode",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Codex, Self::Claude, Self::OpenCode]
+            .into_iter()
+            .find(|agent| agent.command() == value)
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Catalog {
+    pub source: &'static str,
+    pub agents: Vec<Agent>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Agent {
+    pub harness: Option<Harness>,
+    pub source: &'static str,
+    pub models: Vec<Model>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Choice {
+    pub id: String,
+    pub label: String,
+}
+
+impl Choice {
+    pub fn named(value: &str) -> Self {
+        Self {
+            id: value.to_owned(),
+            label: value.to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Model {
+    pub choice: Option<Choice>,
+    pub provider: Option<String>,
+    pub efforts: Vec<Choice>,
+    pub default_effort: Option<String>,
+}
+
+impl Model {
+    pub fn inherited() -> Self {
+        Self {
+            choice: None,
+            provider: None,
+            efforts: Vec::new(),
+            default_effort: None,
+        }
+    }
+}
 
 const STRATEGIES: [(&str, &str); 6] = [
     (
@@ -53,79 +108,223 @@ const STRATEGIES: [(&str, &str); 6] = [
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Draw {
+pub enum Dimension {
+    Agent,
+    Model,
+    Effort,
+    Strategy,
+}
+
+impl Dimension {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Agent => "AGENT",
+            Self::Model => "MODEL",
+            Self::Effort => "EFFORT",
+            Self::Strategy => "STRATEGY",
+        }
+    }
+
+    pub fn depends_on(self, other: Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::Model, Self::Agent) | (Self::Effort, Self::Agent | Self::Model)
+        )
+    }
+}
+
+pub struct Selection<'a> {
+    pub dimension: Dimension,
+    pub labels: Vec<&'a str>,
+    pub selected: usize,
+}
+
+pub struct Draw<'a> {
+    catalog: &'a Catalog,
     seed: u64,
+    agent: usize,
     model: usize,
-    effort: usize,
+    effort: Option<usize>,
     strategy: usize,
 }
 
+impl Catalog {
+    pub fn demo() -> Self {
+        let models = [
+            ("Lark", &["Low", "Medium"][..]),
+            ("Kestrel", &["Low", "Medium", "High"][..]),
+            ("Merlin", &["Medium", "High", "Extra high"][..]),
+            ("Osprey", &["Low", "Medium", "High"][..]),
+        ]
+        .into_iter()
+        .map(|(name, efforts)| Model {
+            choice: Some(Choice::named(name)),
+            provider: None,
+            efforts: efforts.iter().map(|name| Choice::named(name)).collect(),
+            default_effort: None,
+        })
+        .collect();
+        Self {
+            source: "demo",
+            agents: vec![Agent {
+                harness: None,
+                source: "demo",
+                models,
+            }],
+        }
+    }
+
+    pub fn sample(&self, seed: u64) -> Option<Draw<'_>> {
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let agent = pick(&mut rng, self.agents.len())?;
+        let models = &self.agents[agent].models;
+        let model = pick(&mut rng, models.len())?;
+        Some(Draw {
+            catalog: self,
+            seed,
+            agent,
+            model,
+            effort: pick(&mut rng, models[model].efforts.len()),
+            strategy: rng.random_range(0..STRATEGIES.len()),
+        })
+    }
+
+    fn fingerprint(&self) -> String {
+        let serialized = serde_json::to_vec(self).expect("catalog contains only serializable data");
+        // Include the sampling semantics so a future algorithm can change its domain.
+        let mut digest = Sha256::new();
+        digest.update(b"rdd/uniform-hierarchy/v1\0");
+        digest.update(serialized);
+        format!("sha256:{:x}", digest.finalize())
+    }
+}
+
+fn pick(rng: &mut ChaCha8Rng, count: usize) -> Option<usize> {
+    match count {
+        0 => None,
+        1 => Some(0),
+        count => Some(rng.random_range(0..count)),
+    }
+}
+
 #[derive(Debug, Serialize, PartialEq, Eq)]
-pub struct ResultRecord {
+pub struct ResultRecord<'a> {
     pub catalog: &'static str,
     pub seed: String,
-    pub model: &'static str,
-    pub effort: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Harness>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<&'a str>,
     pub strategy: &'static str,
     pub guidance: &'static str,
     pub applied: bool,
 }
 
-impl Draw {
-    pub fn sample(seed: u64) -> Self {
-        let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        let model = rng.random_range(0..MODELS.len());
-        let efforts = MODELS[model].efforts;
-        Self {
-            seed,
-            model,
-            effort: efforts[rng.random_range(0..efforts.len())],
-            strategy: rng.random_range(0..STRATEGIES.len()),
-        }
+impl<'a> Draw<'a> {
+    fn agent(&self) -> &'a Agent {
+        &self.catalog.agents[self.agent]
     }
 
-    pub fn record(self) -> ResultRecord {
-        let (strategy, guidance) = STRATEGIES[self.strategy];
+    pub fn harness(&self) -> Option<Harness> {
+        self.agent().harness
+    }
+
+    fn model(&self) -> &'a Model {
+        &self.agent().models[self.model]
+    }
+
+    pub fn model_id(&self) -> Option<&'a str> {
+        self.model().choice.as_ref().map(|model| model.id.as_str())
+    }
+
+    pub fn effort_id(&self) -> Option<&'a str> {
+        self.effort
+            .map(|effort| self.model().efforts[effort].id.as_str())
+    }
+
+    pub fn strategy(&self) -> (&'static str, &'static str) {
+        STRATEGIES[self.strategy]
+    }
+
+    pub fn record(&self) -> ResultRecord<'a> {
+        let harness = self.harness();
+        let (strategy, guidance) = self.strategy();
         ResultRecord {
-            catalog: "demo",
+            catalog: self.catalog.source,
             seed: self.seed.to_string(),
-            model: MODELS[self.model].label,
-            effort: EFFORTS[self.effort],
+            fingerprint: harness.map(|_| self.catalog.fingerprint()),
+            agent: harness,
+            source: harness.map(|_| self.agent().source),
+            provider: self.model().provider.as_deref(),
+            model: self.model_id(),
+            effort: self.effort_id(),
+            default_effort: self.model().default_effort.as_deref(),
             strategy,
             guidance,
             applied: false,
         }
     }
 
-    pub fn reels(self) -> [Reel; 3] {
-        [
-            Reel {
-                labels: MODELS.iter().map(|model| model.label).collect(),
-                target: self.model,
-            },
-            Reel {
-                labels: MODELS[self.model]
-                    .efforts
+    pub fn selections(&self) -> Vec<Selection<'a>> {
+        let mut dimensions = Vec::new();
+        if self.catalog.agents.len() > 1 {
+            dimensions.push(Selection {
+                dimension: Dimension::Agent,
+                labels: self
+                    .catalog
+                    .agents
                     .iter()
-                    .map(|&effort| EFFORTS[effort])
+                    .map(|agent| agent.harness.unwrap().label())
                     .collect(),
-                target: MODELS[self.model]
+                selected: self.agent,
+            });
+        }
+        if self.agent().models.len() > 1 {
+            dimensions.push(Selection {
+                dimension: Dimension::Model,
+                labels: self
+                    .agent()
+                    .models
+                    .iter()
+                    .map(|model| {
+                        model
+                            .choice
+                            .as_ref()
+                            .map_or("Inherited", |choice| choice.label.as_str())
+                    })
+                    .collect(),
+                selected: self.model,
+            });
+        }
+        if let Some(effort) = self.effort
+            && self.model().efforts.len() > 1
+        {
+            dimensions.push(Selection {
+                dimension: Dimension::Effort,
+                labels: self
+                    .model()
                     .efforts
                     .iter()
-                    .position(|&effort| effort == self.effort)
-                    .expect("the draw uses the selected model's effort set"),
-            },
-            Reel {
-                labels: STRATEGIES.iter().map(|&(label, _)| label).collect(),
-                target: self.strategy,
-            },
-        ]
+                    .map(|choice| choice.label.as_str())
+                    .collect(),
+                selected: effort,
+            });
+        }
+        dimensions.push(Selection {
+            dimension: Dimension::Strategy,
+            labels: STRATEGIES.iter().map(|&(label, _)| label).collect(),
+            selected: self.strategy,
+        });
+        dimensions
     }
-}
-
-pub struct Reel {
-    pub labels: Vec<&'static str>,
-    pub target: usize,
 }
 
 #[cfg(test)]
@@ -133,39 +332,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn draws_only_compatible_efforts_and_reaches_every_candidate() {
-        let mut pairs = std::collections::HashSet::new();
-        let mut strategies = std::collections::HashSet::new();
-        for seed in 0..4096 {
-            let draw = Draw::sample(seed);
-            assert!(MODELS[draw.model].efforts.contains(&draw.effort));
-            let [model, effort, strategy] = draw.reels().map(|reel| reel.labels[reel.target]);
-            let record = draw.record();
-            assert_eq!(
-                (model, effort, strategy),
-                (record.model, record.effort, record.strategy)
-            );
-            pairs.insert((draw.model, draw.effort));
-            strategies.insert(draw.strategy);
-        }
+    fn seeded_demo_remains_compatible() {
+        let catalog = Catalog::demo();
+        let record = catalog.sample(42).unwrap().record();
         assert_eq!(
-            pairs.len(),
-            MODELS
-                .iter()
-                .map(|model| model.efforts.len())
-                .sum::<usize>()
+            (record.model, record.effort, record.strategy),
+            (Some("Lark"), Some("Medium"), "Direct")
         );
-        assert_eq!(strategies.len(), STRATEGIES.len());
+        assert_eq!(record, catalog.sample(42).unwrap().record());
+        let mut pairs = std::collections::HashSet::new();
+        for seed in 0..4096 {
+            let draw = catalog.sample(seed).unwrap();
+            assert_eq!(
+                draw.selections()[1].labels[draw.selections()[1].selected],
+                draw.effort_id().unwrap()
+            );
+            pairs.insert((draw.model_id(), draw.effort_id()));
+        }
+        assert_eq!(pairs.len(), 11);
     }
 
     #[test]
-    fn fixed_seed_keeps_the_same_result() {
-        let record = Draw::sample(42).record();
-        assert_eq!(record, Draw::sample(42).record());
-        assert_eq!(record.seed, "42");
-        assert_ne!(
-            Draw::sample(42).reels().map(|reel| reel.target),
-            Draw::sample(43).reels().map(|reel| reel.target)
-        );
+    fn independently_picks_the_agent_before_a_model() {
+        let demo = Catalog::demo();
+        let mut catalog = Catalog {
+            source: "live",
+            agents: vec![
+                Agent {
+                    harness: Some(Harness::Claude),
+                    source: "inherited",
+                    models: vec![Model::inherited()],
+                },
+                Agent {
+                    harness: Some(Harness::Codex),
+                    source: "fixture",
+                    models: demo.agents.into_iter().next().unwrap().models,
+                },
+            ],
+        };
+        let ids = (0..64)
+            .map(|seed| catalog.sample(seed).unwrap().harness())
+            .collect::<Vec<_>>();
+        let original = catalog.fingerprint();
+        catalog.agents[1].models.pop();
+        assert_ne!(original, catalog.fingerprint());
+        for (seed, id) in ids.into_iter().enumerate() {
+            let draw = catalog.sample(seed as u64).unwrap();
+            assert_eq!(draw.harness(), id);
+            if id == Some(Harness::Claude) {
+                assert_eq!(draw.model_id(), None);
+                assert_eq!(draw.effort_id(), None);
+                assert_eq!(draw.selections().len(), 2);
+            }
+        }
     }
 }

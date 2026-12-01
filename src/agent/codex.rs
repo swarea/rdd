@@ -1,0 +1,279 @@
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::interrupt::Interrupts;
+use crate::sample::{Choice, Model};
+
+use super::{invalid, valid_id};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_LINE: u64 = 2 * 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Page {
+    data: Vec<Entry>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Entry {
+    model: String,
+    display_name: String,
+    hidden: bool,
+    supported_reasoning_efforts: Vec<Effort>,
+    default_reasoning_effort: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Effort {
+    reasoning_effort: String,
+}
+
+pub fn models(mut command: Command, interrupts: &Interrupts) -> io::Result<Vec<Model>> {
+    command.args(["app-server", "--listen", "stdio://"]);
+    let mut server = Server::start(command)?;
+    let deadline = Instant::now() + TIMEOUT;
+    server.request(
+        1,
+        "initialize",
+        json!({"clientInfo": {"name": "rdd", "version": env!("CARGO_PKG_VERSION")}}),
+        deadline,
+        interrupts,
+    )?;
+    server.send(json!({"method": "initialized"}))?;
+
+    let mut entries = BTreeMap::new();
+    let mut cursor: Option<String> = None;
+    let mut seen = std::collections::HashSet::new();
+    for id in 2..=65 {
+        let page: Page = serde_json::from_value(server.request(
+            id,
+            "model/list",
+            json!({"limit": 50, "includeHidden": false, "cursor": cursor}),
+            deadline,
+            interrupts,
+        )?)
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid Codex model/list response",
+            )
+        })?;
+        for entry in page.data.into_iter().filter(|entry| !entry.hidden) {
+            let model = entry.into_model()?;
+            let id = model.choice.as_ref().unwrap().id.clone();
+            if entries.insert(id, model).is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Codex advertised a duplicate model ID",
+                ));
+            }
+        }
+        cursor = page.next_cursor;
+        if let Some(cursor) = &cursor {
+            if cursor.is_empty() || cursor.len() > 1024 || !seen.insert(cursor.clone()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid Codex model/list cursor",
+                ));
+            }
+        } else if entries.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Codex advertised no visible models",
+            ));
+        } else {
+            return Ok(entries.into_values().collect());
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "too many Codex model/list pages",
+    ))
+}
+
+impl Entry {
+    fn into_model(self) -> io::Result<Model> {
+        let safe_effort = |effort: &str| {
+            valid_id(effort)
+                && effort
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        };
+        if !valid_id(&self.model)
+            || self
+                .supported_reasoning_efforts
+                .iter()
+                .any(|option| !safe_effort(&option.reasoning_effort))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Codex advertised an invalid model or effort identifier",
+            ));
+        }
+        let mut efforts: Vec<_> = self
+            .supported_reasoning_efforts
+            .into_iter()
+            .map(|option| Choice::named(&option.reasoning_effort))
+            .collect();
+        efforts.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        efforts.dedup_by(|a, b| a.id == b.id);
+        let label = if self.display_name.trim().is_empty() {
+            self.model.clone()
+        } else {
+            self.display_name
+        };
+        Ok(Model {
+            choice: Some(Choice {
+                id: self.model,
+                label,
+            }),
+            provider: None,
+            efforts,
+            default_effort: self
+                .default_reasoning_effort
+                .filter(|effort| safe_effort(effort)),
+        })
+    }
+}
+
+struct Server {
+    child: Child,
+    input: ChildStdin,
+    output: Receiver<io::Result<Value>>,
+}
+
+impl Server {
+    fn start(mut command: Command) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let input = child.stdin.take().expect("piped stdin");
+        let output = child.stdout.take().expect("piped stdout");
+        let (tx, output_rx) = mpsc::sync_channel(8);
+        let server = Self {
+            child,
+            input,
+            output: output_rx,
+        };
+        std::thread::Builder::new()
+            .name("codex-catalog".to_owned())
+            .spawn(move || {
+                let mut reader = BufReader::new(output);
+                let mut line = Vec::new();
+                loop {
+                    line.clear();
+                    let result = match (&mut reader)
+                        .take(MAX_LINE + 1)
+                        .read_until(b'\n', &mut line)
+                    {
+                        Ok(0) => return,
+                        Ok(n) if n as u64 <= MAX_LINE => {
+                            serde_json::from_slice(&line).map_err(|_| {
+                                io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    "invalid JSON from Codex app-server",
+                                )
+                            })
+                        }
+                        Ok(_) => Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "oversized Codex app-server message",
+                        )),
+                        Err(error) => Err(error),
+                    };
+                    let failed = result.is_err();
+                    if tx.send(result).is_err() || failed {
+                        return;
+                    }
+                }
+            })?;
+        Ok(server)
+    }
+
+    fn send(&mut self, payload: Value) -> io::Result<()> {
+        serde_json::to_writer(&mut self.input, &payload)?;
+        self.input.write_all(b"\n")
+    }
+
+    fn request(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+        interrupts: &Interrupts,
+    ) -> io::Result<Value> {
+        self.send(json!({"id": id, "method": method, "params": params}))?;
+        loop {
+            if interrupts.status().is_some() {
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("Codex {method} timed out"),
+                ));
+            }
+            match self
+                .output
+                .recv_timeout(remaining.min(Duration::from_millis(50)))
+            {
+                Ok(message) => {
+                    let mut message = message?;
+                    if message["id"].as_u64() == Some(id) && message.get("method").is_none() {
+                        if let Some(error) = message.get("error") {
+                            // Keep provider payloads and their contents out of diagnostics.
+                            let code = error["code"].as_i64().unwrap_or(0);
+                            return Err(io::Error::other(format!(
+                                "Codex {method} failed (code {code})"
+                            )));
+                        }
+                        return message
+                            .get_mut("result")
+                            .map(Value::take)
+                            .ok_or_else(|| invalid(format!("Codex {method} returned no result")));
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        format!("Codex app-server closed during {method}"),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            // This discovery process owns its private group and has not been reaped.
+            // Close any inherited stdout pipe held open by its children.
+            unsafe { libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL) };
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
