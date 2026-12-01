@@ -43,7 +43,7 @@ Usage: rdd [spin] [OPTIONS]
   --no-animation   Use immediate presentation
   --json           Write one result to stdout (spin, wheel, or run --dry-run),
                    or stream decision records from rdd watch
-  --seed <u64>     Replay against the same candidate catalog
+  --seed <u64>     Use a fixed seed, reproducible against the same catalog
   -h, --help       Print help
   -V, --version    Print version
 
@@ -58,7 +58,7 @@ Run options:
   --animate        Show the instrument before starting the agent
 
 Enter or Space skips motion. In manual review use A to accept, R to redraw,
-P to replay, number keys to hold, or B to bypass. Esc cancels.
+P to replay the motion, number keys to hold, or B to bypass. Esc cancels.
 ";
 
 #[derive(Default)]

@@ -134,7 +134,6 @@ export default {
     // Switch the session's settings and confirm what OpenCode stored.
     const apply = async (sessionID: string, decision: Decision) => {
       commitments.delete(sessionID);
-      dealt.set(sessionID, decision.dealt ?? []);
       await ctx.session.switchModel({
         sessionID,
         model: { providerID: decision.provider, id: decision.model,
@@ -143,6 +142,8 @@ export default {
       const session = await ctx.session.get({ sessionID });
       if (!same(session.model, decision)) throw new Error("OpenCode reports different settings");
       commitments.set(sessionID, { decision, time: Date.now() });
+      // A card counts as dealt only once its draw is in effect.
+      dealt.set(sessionID, decision.dealt ?? []);
       return session;
     };
 
@@ -220,8 +221,19 @@ export default {
         session = await apply(sessionID, answer);
         record(sessionID, session, "configured", answer, true, true);
       } catch {
-        // Keep the request's earlier draw if the redraw cannot be applied.
-        if (!commitments.has(sessionID)) commitments.set(sessionID, held);
+        // Keep the earlier draw only if the session still runs it. Once the
+        // switch may have happened, the run is unmanaged, not the old draw.
+        try {
+          const now = await ctx.session.get({ sessionID });
+          if (same(now.model, held.decision)) {
+            commitments.set(sessionID, held);
+            return;
+          }
+        } catch {
+          // Fall through: the session's settings are unknown.
+        }
+        commitments.delete(sessionID);
+        record(sessionID, session, "unmanaged", undefined, false, true);
       }
     });
 
