@@ -104,6 +104,17 @@ draw is presented as a percentile die: a roll r in 1 to 100 activates
 when r ≤ 100c, the same event as the uniform draw falling below c, so the
 die adds no draw of its own. The wheel turns only after an activating
 roll, which makes recovery a conditional composition of two instruments.
+For a claimable event with chance $c$ in percent and sector weights $w_i$
+summing to $W$, the outcome is the mixture
+
+```math
+P(\text{no action}) = 1 - \frac{c}{100}, \qquad
+P(\text{sector } i) = \frac{c}{100} \cdot \frac{w_i}{W}
+```
+
+so with the built-in wheel, Isolate, Trace, Reconsider, and Continue
+receive $4c$, $3c$, $2c$, and $c$ in a thousand. Tests check the wheel
+over every ticket rather than by sampling.
 
 ## Commitment and boundaries
 
@@ -191,9 +202,16 @@ stochastic configuration helps or hurts development work.
 
 - **Outcomes.** How do fixed, request-sampled, and session-sampled
   configurations differ in task completion and variability on the same
-  tasks? Answering this needs controlled tasks, repeated runs, and care
-  with confounders such as changing agents, providers, and repository
-  state.
+  tasks? A first pilot is designed but not yet run. It holds the harness
+  fixed (Claude Code through `rdd run --resume`) and compares a fixed
+  Haiku arm, a fixed Sonnet arm, and a per-request draw between them, on
+  small multi-step repositories with hidden tests, interleaving the arms
+  within each task and replicate. Because a session-scoped uniform draw
+  has the mean of the fixed arms, the question is whether switching
+  between requests differs from that mean. At about 30 trials per arm,
+  such a pilot can size a real study and expose large effects or cost
+  differences, such as prompt-cache misses after a switch, but not small
+  quality differences.
 - **Delegation identity.** Which host events mark a genuinely new
   delegated execution, as opposed to a continuation, a retry, or a
   resumed child, for hosts beyond Claude Code and OpenCode?

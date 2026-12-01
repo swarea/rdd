@@ -24,7 +24,9 @@ and state. Held draws, native overrides, and unmanaged requests appear
 there without an animation, since no new draw took place. So does a
 decision with a single candidate in every dimension, which has nothing to
 spin. Use Up and Down
-to select an entry and Enter to replay it. Enter or Space also skips the
+to select an entry and Enter to replay it. Tab and Shift-Tab move between
+lanes; the focused lane stays in view when others do not fit, and Enter
+or Space then skips only its motion. Enter or Space also skips the
 current motion. Esc or `q` closes the pane. Closing it affects no agent.
 
 `--focus` shows only the newest lane at full width, and `--host pi` (or
