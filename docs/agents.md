@@ -13,7 +13,8 @@ returns its exit status.
 | Claude Code | Inherits the agent’s settings or samples explicitly supplied model IDs. An explicit effort requires a single model. | Appended to the default system prompt using the agent’s additive option. |
 | OpenCode 2 | Inherits the agent’s settings or samples explicitly supplied `provider/model` IDs. Effort is inherited. Interactive mode uses `opencode mini`. | Appended to the supplied task in the native prompt. |
 
-[Pi uses an extension](pi.md) to draw inside a native session.
+[Pi](pi.md) and [OpenCode](opencode.md) can also draw inside an open native
+session before each independent request.
 
 A harness can use more than one provider. A Codex draw uses the configured
 provider or an explicit `model_provider` config override. An OpenCode model

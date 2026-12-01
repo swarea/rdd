@@ -1,11 +1,11 @@
 mod agent;
 mod entropy;
 mod hook;
+mod integrate;
 mod interaction;
 mod interrupt;
 mod journal;
 mod motion;
-mod pi;
 mod sample;
 mod terminal;
 mod wheel;
@@ -32,6 +32,7 @@ Usage: rdd [spin] [OPTIONS]
        rdd hook claude --state-dir PATH [--chance 0..100]
        rdd hook claude-delegate --candidate MODEL[/EFFORT] ...
        rdd integrate pi [status|enable|disable] [--agent-dir PATH]
+       rdd integrate opencode [status|enable|disable] [--config-dir PATH]
 
   --manual         Review and accept a proposal
   --attempts <N>   Allow 1 to 20 manual draws (default: 3)
@@ -84,8 +85,8 @@ enum Command {
     Agents(bool),
     Hook(hook::Options),
     Delegate(io::Result<hook::delegation::Pool>),
-    IntegratePi(pi::Action, Option<PathBuf>),
-    PiDraw(PathBuf),
+    Integrate(integrate::Host, integrate::Action, Option<PathBuf>),
+    Draw(integrate::Host, PathBuf),
     Watch(bool),
     Record,
     Help,
@@ -102,13 +103,18 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
             args.next();
             return parse_integration(args);
         }
-        Some("__pi-draw") => {
+        Some(command @ ("__pi-draw" | "__opencode-draw")) => {
+            let host = if command == "__pi-draw" {
+                integrate::Host::Pi
+            } else {
+                integrate::Host::OpenCode
+            };
             args.next();
-            let path = PathBuf::from(next(&mut args, "Pi profile path")?);
+            let path = PathBuf::from(next(&mut args, "profile path")?);
             if args.next().is_some() || !path.is_absolute() {
-                return Err(invalid("expected one absolute Pi profile path"));
+                return Err(invalid("expected one absolute profile path"));
             }
-            return Ok(Command::PiDraw(path));
+            return Ok(Command::Draw(host, path));
         }
         Some("hook") => {
             args.next();
@@ -281,39 +287,42 @@ fn parse_integration(mut args: impl Iterator<Item = OsString>) -> io::Result<Com
     if target == "--help" || target == "-h" {
         return Ok(Command::Help);
     }
-    if target != "pi" {
-        return Err(invalid("use rdd integrate pi"));
-    }
+    let host = target
+        .to_str()
+        .and_then(integrate::Host::parse)
+        .ok_or_else(|| invalid("use rdd integrate pi or rdd integrate opencode"))?;
     let mut args = args.peekable();
     let action = match args.peek().and_then(|arg| arg.to_str()) {
         Some("enable") => {
             args.next();
-            pi::Action::Enable
+            integrate::Action::Enable
         }
         Some("disable") => {
             args.next();
-            pi::Action::Disable
+            integrate::Action::Disable
         }
         Some("status") => {
             args.next();
-            pi::Action::Status
+            integrate::Action::Status
         }
-        _ => pi::Action::Status,
+        _ => integrate::Action::Status,
     };
+    let flag = host.directory_flag();
     let directory = match args.next() {
-        Some(flag) if flag == "--agent-dir" => Some(PathBuf::from(next(&mut args, "--agent-dir")?)),
-        Some(flag) if flag == "--help" || flag == "-h" => return Ok(Command::Help),
+        Some(arg) if arg == flag => Some(PathBuf::from(next(&mut args, flag)?)),
+        Some(arg) if arg == "--help" || arg == "-h" => return Ok(Command::Help),
         Some(_) => {
-            return Err(invalid(
-                "use rdd integrate pi [status|enable|disable] [--agent-dir PATH]",
-            ));
+            return Err(invalid(format!(
+                "use rdd integrate {} [status|enable|disable] [{flag} PATH]",
+                target.to_string_lossy()
+            )));
         }
         None => None,
     };
     if args.next().is_some() {
-        return Err(invalid("unexpected Pi integration argument"));
+        return Err(invalid("unexpected integration argument"));
     }
-    Ok(Command::IntegratePi(action, directory))
+    Ok(Command::Integrate(host, action, directory))
 }
 
 fn parse_hook(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
@@ -799,8 +808,10 @@ fn main() {
         Command::Agents(machine) => agents(machine),
         Command::Hook(options) => Ok(hook::run(options)),
         Command::Delegate(pool) => Ok(hook::delegation::run(pool)),
-        Command::IntegratePi(action, directory) => pi::integrate(action, directory),
-        Command::PiDraw(path) => pi::draw(&path),
+        Command::Integrate(host, action, directory) => {
+            integrate::integrate(host, action, directory)
+        }
+        Command::Draw(host, path) => integrate::draw(host, &path),
         Command::Watch(machine) => watch(machine),
         Command::Record => journal::submit(),
         Command::Help => write!(io::stdout().lock(), "{HELP}").map(|()| 0),
