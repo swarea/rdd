@@ -113,7 +113,10 @@ With `"requests": "sample"`, the module draws a model and effort from
 applies them to every model call of that request, including those after
 tool calls. The status line shows the draw; Claude Code's own model
 indicator keeps showing the session's model. A `/model` choice is
-replaced at the next request while sampling is on. `models` uses the aliases the Agent tool accepts (see
+replaced at the next request while sampling is on. The module draws the
+model and effort only. Strategy guidance is not added in Claude Code,
+because its system prompt event does not tell a main-conversation request
+from a subagent's, so the guidance could reach subagents too. `models` uses the aliases the Agent tool accepts (see
 [compatibility](#compatibility)). A model without
 `efforts` keeps the native effort. `recovery_chance` enables the
 [recovery hook](interaction.md#claude-code-recovery-hook) for that share of
