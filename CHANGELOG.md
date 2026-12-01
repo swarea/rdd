@@ -20,7 +20,11 @@ links the pull requests that introduced it.
 - `draw_every_requests` in Pi and OpenCode profiles draws at every Nth
   independent request, or once per session with `0`.
 - `rdd watch --focus` shows the newest lane at full width, and `--host`
-  limits the pane or the JSON stream to one agent.
+  limits the pane or the JSON stream to one agent. Tab moves between
+  lanes, Enter or Space skips the focused lane's motion, and the pane
+  shows how many lanes are out of view and the keys it accepts.
+- Dice slow down as they settle and mark the landing, and totals are
+  stated as exact fractions.
 
 - `rdd watch` gives each session its own lane, so draws from concurrent
   sessions animate side by side ([#20]).
@@ -37,6 +41,12 @@ links the pull requests that introduced it.
 
 ### Fixed
 
+- In a recovery replay, the wheel now starts turning when it appears
+  instead of having already turned unseen behind the settled die.
+- Codex reasoning efforts keep Codex's own order on the reels, and two
+  presets that share a model slug no longer stop model discovery.
+- Without color (`NO_COLOR`), instruments keep bold, dim, and reverse
+  video, so a settled reel and the history cursor stay visible.
 - Pi thinking levels that RDD did not list were dropped from the draw.
   RDD now keeps each agent's reported levels and variants, and the
   Claude Code subagent profile accepts the Agent tool's `fable` alias.
