@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""Exercise the outcome pilot with a deterministic loopback Claude provider."""
+
+import argparse
+from collections import Counter
+from dataclasses import dataclass
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import random
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+MODELS = ("haiku", "sonnet")
+ARMS = ("fixed-haiku", "fixed-sonnet", "session", "request")
+
+
+@dataclass(frozen=True)
+class Task:
+    name: str
+    initial: str
+    requests: tuple[str, str]
+    patches: tuple[str, str]
+    checks: tuple[str, str]
+
+    def revision(self):
+        contents = (self.initial, self.requests, self.patches, self.checks)
+        return hashlib.sha256(json.dumps(contents).encode()).hexdigest()
+
+
+TASKS = (
+    Task(
+        "slug",
+        "def value(title):\n    return title\n",
+        ("Normalize a title into a lowercase hyphen-separated slug.",
+         "Return 'untitled' when the input has no words."),
+        ('def value(title):\n    return "-".join(title.lower().split())\n',
+         'def value(title):\n    return "-".join(title.lower().split()) or "untitled"\n'),
+        ('assert value("  A   New Title ") == "a-new-title"',
+         'assert value("  A   New Title ") == "a-new-title"\nassert value("  ") == "untitled"'),
+    ),
+    Task(
+        "inventory",
+        "def value(rows):\n    return dict(rows)\n",
+        ("Add duplicate inventory entries together per item.",
+         "Omit entries whose net amount is zero or negative."),
+        ("def value(rows):\n    totals = {}\n    for name, amount in rows:\n"
+         "        totals[name] = totals.get(name, 0) + amount\n    return totals\n",
+         "def value(rows):\n    totals = {}\n    for name, amount in rows:\n"
+         "        totals[name] = totals.get(name, 0) + amount\n"
+         "    return {name: total for name, total in totals.items() if total > 0}\n"),
+        ('assert value([("pear", 1), ("pear", 2)]) == {"pear": 3}',
+         'assert value([("pear", 1), ("pear", 2), ("kiwi", 0)]) == {"pear": 3}\n'
+         'assert value([("pear", 1), ("pear", -5)]) == {}'),
+    ),
+)
+
+
+def event(kind, **data):
+    return f"event: {kind}\ndata: {json.dumps(dict(data, type=kind))}\n\n"
+
+
+def request_step(messages):
+    # Claude can append reminders after the user's text. Use the most
+    # recent pilot prompt or fixture tool result in the native transcript.
+    for message in reversed(messages):
+        if message["role"] != "user":
+            continue
+        content = message["content"]
+        blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
+        for block in blocks:
+            tool_id = block.get("tool_use_id", "")
+            if block["type"] == "tool_result" and tool_id.startswith("toolu_pilot_"):
+                _, _, step, tool, _ = tool_id.split("_", 4)
+                return int(step), ("done" if tool == "write" or block.get("is_error") else "write"), True
+        text = "\n".join(block.get("text", "") for block in blocks if block["type"] == "text")
+        step = next((i for i in range(2) if f"RDD pilot step {i + 1}." in text), None)
+        if step is not None:
+            return step, "read", False
+    return None, "done", False
+
+
+class Provider(ThreadingHTTPServer):
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.task = None
+        self.workspace = None
+        self.calls = []
+        self.fail = False
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.server_port}"
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+    def do_POST(self):
+        if self.path.split("?")[0] != "/v1/messages":
+            self.send_error(404)
+            return
+        size = int(self.headers.get("Content-Length", "0"))
+        if size > 2 * 1024 * 1024:
+            self.send_error(413)
+            return
+        request = json.loads(self.rfile.read(size))
+        model = request["model"]
+        effort = (request.get("output_config") or {}).get("effort")
+        step, action, continuation = request_step(request["messages"])
+        tools = {tool["name"] for tool in request.get("tools", [])}
+        main = "Write" in tools and step is not None
+        if main:
+            self.server.calls.append({"model": model, "effort": effort, "continuation": continuation})
+        if main and self.server.fail:
+            self.reply(400, "application/json", json.dumps({
+                "type": "error", "error": {"type": "invalid_request_error", "message": "RDD pilot injected failure"}
+            }))
+            return
+
+        tool = action.title() if main and action in ("read", "write") else None
+        sequence = len(self.server.calls)
+        usage = {"input_tokens": 16, "output_tokens": 1}
+        message = {"id": f"msg_pilot_{sequence}", "type": "message", "role": "assistant",
+                   "model": model, "content": [], "stop_reason": None, "stop_sequence": None,
+                   "usage": usage}
+        if tool:
+            block = {"type": "tool_use", "id": f"toolu_pilot_{step}_{action}_{sequence}",
+                     "name": tool, "input": {}}
+            arguments = {"file_path": str(self.server.workspace / "solution.py")}
+            if action == "write":
+                arguments["content"] = self.server.task.patches[step]
+            delta = {"type": "input_json_delta", "partial_json": json.dumps(arguments)}
+        else:
+            block = {"type": "text", "text": ""}
+            delta = {"type": "text_delta", "text": "Fixture step complete."}
+        reason = "tool_use" if tool else "end_turn"
+        if not request.get("stream"):
+            message.update(content=[{"type": "text", "text": "Fixture step complete."}], stop_reason="end_turn")
+            self.reply(200, "application/json", json.dumps(message))
+            return
+        self.reply(200, "text/event-stream", "".join((
+            event("message_start", message=message),
+            event("content_block_start", index=0, content_block=block),
+            event("content_block_delta", index=0, delta=delta),
+            event("content_block_stop", index=0),
+            event("message_delta", delta={"stop_reason": reason, "stop_sequence": None}, usage={"output_tokens": 4}),
+            event("message_stop"),
+        )))
+
+    def reply(self, status, content_type, payload):
+        payload = payload.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        try:
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+def version(command):
+    return subprocess.run([command, "--version"], capture_output=True, text=True, check=True, timeout=10).stdout.strip()
+
+
+def read_result(stdout):
+    for line in reversed(stdout.splitlines()):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("type") == "result":
+            return row
+    return {}
+
+
+def execute(args, provider, task, arm, seeds, row):
+    with tempfile.TemporaryDirectory(prefix="rdd-pilot-") as scratch:
+        root = Path(scratch).resolve()
+        workspace = root / "checkout"
+        workspace.mkdir()
+        (workspace / "solution.py").write_text(task.initial, encoding="utf-8")
+        provider.task, provider.workspace, provider.calls = task, workspace, []
+        # Supply the local provider explicitly and omit inherited Anthropic
+        # credentials, setup variables and session settings.
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith(("ANTHROPIC_", "CLAUDE_", "RDD_"))}
+        env.update(CLAUDE_CONFIG_DIR=str(root / "claude"), RDD_STATE_DIR=str(root / "journal"),
+                   ANTHROPIC_BASE_URL=provider.url, ANTHROPIC_API_KEY="loopback-fixture",
+                   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1")
+        native_id = None
+        fixed = arm.removeprefix("fixed-") if arm.startswith("fixed-") else None
+        journal = root / "journal" / "decisions.jsonl"
+        for index, prompt in enumerate(task.requests):
+            start_call = len(provider.calls)
+            request_started = time.monotonic()
+            cmd = [args.rdd, "run", "claude", "--headless", "--seed", str(seeds[index])]
+            if native_id:
+                cmd.extend(("--resume", native_id))
+            for model in (fixed,) if fixed else MODELS:
+                cmd.extend(("--model", model))
+            cmd.extend(("--prompt", f"RDD pilot step {index + 1}. Update solution.py. {prompt}",
+                        "--", "--output-format", "stream-json", "--verbose", "--tools", "Read,Write",
+                        "--allowedTools", "Read,Write"))
+            turn = {"seed": seeds[index]}
+            row["requests"].append(turn)
+            try:
+                output = subprocess.run(cmd, cwd=workspace, env=env, capture_output=True, text=True,
+                                        encoding="utf-8", timeout=args.timeout)
+            except subprocess.TimeoutExpired:
+                turn["status"] = "timeout"
+                return "timeout"
+            finally:
+                turn["duration_ms"] = round((time.monotonic() - request_started) * 1000)
+                turn["observed"] = provider.calls[start_call:]
+            native = read_result(output.stdout)
+            if journal.exists():
+                records = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+                if len(records) > index:
+                    selected = records[index]["selection"]
+                    turn["requested"] = {key: selected[key] for key in ("model", "effort") if key in selected}
+            turn["usage"] = {key: value for key, value in (native.get("usage") or {}).items()
+                             if isinstance(value, (int, float))}
+            if output.returncode or native.get("is_error") or not native.get("session_id"):
+                return "native_error"
+            if native_id and native_id != native["session_id"]:
+                return "session_changed"
+            native_id = native["session_id"]
+            if arm == "session":
+                fixed = turn.get("requested", {}).get("model")
+                if not fixed:
+                    return "missing_decision"
+
+            # Keep the scoring program outside the checkout the agent edits.
+            score = subprocess.run([sys.executable, "-I", "-c",
+                                    "import runpy, sys\n"
+                                    "value = runpy.run_path(sys.argv[1])['value']\n" + task.checks[index],
+                                    str(workspace / "solution.py")],
+                                   cwd=root, capture_output=True, timeout=args.timeout)
+            turn["passed"] = score.returncode == 0
+        row["passed"] = all(turn["passed"] for turn in row["requests"])
+        return "completed"
+
+
+def trial(args, task, arm, seeds, row, fail):
+    with Provider() as provider:
+        provider.fail = fail
+        worker = threading.Thread(target=provider.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        worker.start()
+        try:
+            return execute(args, provider, task, arm, seeds, row)
+        finally:
+            provider.shutdown()
+            worker.join()
+
+
+def run(args):
+    rng = random.Random(args.seed)
+    rdd_version, claude_version = version(args.rdd), version("claude")
+    results = Counter()
+    with args.output.open("x", encoding="utf-8") as evidence:
+        for replicate in range(args.replicates):
+            for task in TASKS:
+                order = list(ARMS)
+                rng.shuffle(order)
+                for index, arm in enumerate(order):
+                    seeds = [rng.getrandbits(64) for _ in task.requests]
+                    row = {"task": task.name, "revision": task.revision(), "arm": arm,
+                           "seed": args.seed, "replicate": replicate, "order": index,
+                           "harness": claude_version, "rdd": rdd_version,
+                           "provider": "deterministic-loopback", "requests": [], "passed": None}
+                    started = time.monotonic()
+                    try:
+                        row["status"] = trial(args, task, arm, seeds, row, args.inject_failure and not results)
+                    except KeyboardInterrupt:
+                        row["status"] = "interrupted"
+                        raise
+                    except subprocess.TimeoutExpired:
+                        row["status"] = "score_timeout"
+                    except OSError:
+                        row["status"] = "trial_error"
+                    finally:
+                        row["duration_ms"] = round((time.monotonic() - started) * 1000)
+                        evidence.write(json.dumps(row) + "\n")
+                        evidence.flush()
+                    outcome = row["status"]
+                    if outcome == "completed":
+                        outcome = "passed" if row["passed"] else "failed_tests"
+                    results[arm, outcome] += 1
+    for (arm, outcome), count in sorted(results.items()):
+        print(f"{arm:14} {outcome:14} {count}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rdd", type=lambda value: str(Path(value).resolve()), required=True)
+    parser.add_argument("--output", type=Path, required=True, help="new JSONL evidence file")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--replicates", type=int, default=1)
+    parser.add_argument("--timeout", type=float, default=30.0)
+    parser.add_argument("--inject-failure", action="store_true", help="fail the first trial at the fixture provider")
+    args = parser.parse_args()
+    if args.replicates < 1 or args.timeout <= 0:
+        parser.error("replicates and timeout must be positive")
+    run(args)
