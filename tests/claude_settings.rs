@@ -145,8 +145,25 @@ fn installed_hooks_follow_the_profile_and_fail_open() {
     let off = hook(&["claude"], &profile, &failure);
     assert!(off.status.success() && off.stdout.is_empty());
 
+    fs::write(
+        &profile,
+        r#"{"delegation":"recursive","models":[{"model":"fable","efforts":["xhigh"]}]}"#,
+    )
+    .unwrap();
+    let drawn = hook(&["claude-delegate"], &profile, &spawn);
+    let drawn: Value = serde_json::from_slice(&drawn.stdout).unwrap();
+    assert_eq!(
+        drawn["hookSpecificOutput"]["updatedInput"]["model"],
+        "fable"
+    );
+    assert_eq!(
+        drawn["hookSpecificOutput"]["updatedInput"]["effort"],
+        "xhigh"
+    );
+
     for invalid in [
         r#"{"delegation":"recursive","models":[{"model":"gpt"}]}"#,
+        r#"{"delegation":"recursive","models":[{"model":"sonnet","efforts":["auto"]}]}"#,
         r#"{"recovery_chance":101}"#,
         r#"{"unknown":true}"#,
     ] {
