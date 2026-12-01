@@ -188,6 +188,35 @@ fn strip(hooks: &mut Map<String, Value>) -> io::Result<Vec<Value>> {
     Ok(removed)
 }
 
+/// Whether RDD's hooks are in the default user settings.
+pub fn installed() -> crate::integrate::Installed {
+    use crate::integrate::Installed;
+    let present = (|| -> io::Result<(Vec<Value>, Vec<Value>)> {
+        let path = settings_path(None)?;
+        let mut settings: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let present = strip(hooks)?;
+        let program = env::current_exe()?;
+        let profile = path.with_file_name("rdd.json");
+        let expected = handlers(
+            program.to_str().unwrap_or_default(),
+            profile.to_str().unwrap_or_default(),
+        )
+        .into_iter()
+        .map(|(_, group)| group["hooks"][0].clone())
+        .collect();
+        Ok((present, expected))
+    })();
+    match present {
+        Ok((present, _)) if present.is_empty() => Installed::Absent,
+        Ok((present, expected)) if present == expected => Installed::Current,
+        Ok(_) => Installed::Outdated,
+        Err(_) => Installed::Absent,
+    }
+}
+
 pub fn integrate(action: Action, explicit: Option<PathBuf>) -> io::Result<i32> {
     let path = settings_path(explicit)?;
     let profile = path.with_file_name("rdd.json");

@@ -550,32 +550,99 @@ fn accepted<T>(outcome: Outcome<T>) -> Result<T, i32> {
     }
 }
 
+/// The boundaries RDD supports for one agent, and the state of the
+/// integration that provides the in-session ones.
+struct Support {
+    id: &'static str,
+    label: &'static str,
+    startup: bool,
+    resume: bool,
+    session: Option<integrate::Installed>,
+    subagents: Option<integrate::Installed>,
+    recovery: Option<integrate::Installed>,
+}
+
 fn agents(machine: bool) -> io::Result<i32> {
+    use integrate::{Host, Installed};
+    let claude = hook::settings::installed();
+    let opencode = integrate::installed(Host::OpenCode);
+    let rows = [
+        Support {
+            id: "codex",
+            label: "Codex",
+            startup: true,
+            resume: true,
+            session: None,
+            subagents: None,
+            recovery: None,
+        },
+        Support {
+            id: "claude",
+            label: "Claude Code",
+            startup: true,
+            resume: true,
+            session: None,
+            subagents: Some(claude),
+            recovery: Some(claude),
+        },
+        Support {
+            id: "opencode",
+            label: "OpenCode",
+            startup: true,
+            resume: false,
+            session: Some(opencode),
+            subagents: Some(opencode),
+            recovery: None,
+        },
+        Support {
+            id: "pi",
+            label: "Pi",
+            startup: false,
+            resume: false,
+            session: Some(integrate::installed(Host::Pi)),
+            subagents: None,
+            recovery: None,
+        },
+    ];
+    let found = |row: &Support| which::which(row.id).is_ok();
     let mut output = io::stdout().lock();
-    let agents = [Harness::Codex, Harness::Claude, Harness::OpenCode];
-    let status = agents.map(|agent| (agent, which::which(agent.command()).is_ok()));
-    let pi_on_path = which::which("pi").is_ok();
     if machine {
-        let mut records = status
-            .map(|(agent, on_path)| json!({"agent": agent, "on_path": on_path}))
-            .to_vec();
-        records.push(json!({"agent": "pi", "on_path": pi_on_path, "integration": "extension"}));
+        let records = rows
+            .iter()
+            .map(|row| {
+                json!({
+                    "agent": row.id, "on_path": found(row), "startup": row.startup,
+                    "saved_requests": row.resume, "in_session": row.session,
+                    "subagents": row.subagents, "recovery": row.recovery,
+                })
+            })
+            .collect::<Vec<_>>();
         serde_json::to_writer(&mut output, &records)?;
         writeln!(output)?;
     } else {
-        for (agent, on_path) in status {
+        let cell = |state: Option<Installed>| state.map_or("-", Installed::label);
+        let mark = |yes: bool| if yes { "yes" } else { "-" };
+        writeln!(
+            output,
+            "{:12} {:10} {:8} {:7} {:15} {:15} Recovery",
+            "", "PATH", "Startup", "Saved", "In session", "Subagents"
+        )?;
+        for row in &rows {
             writeln!(
                 output,
-                "{:12} {}",
-                agent.label(),
-                if on_path { "on PATH" } else { "unavailable" }
+                "{:12} {:10} {:8} {:7} {:15} {:15} {}",
+                row.label,
+                if found(row) { "found" } else { "not found" },
+                mark(row.startup),
+                mark(row.resume),
+                cell(row.session),
+                cell(row.subagents),
+                cell(row.recovery),
             )?;
         }
         writeln!(
             output,
-            "{:12} {} (extension)",
-            "Pi",
-            if pi_on_path { "on PATH" } else { "unavailable" },
+            "\nStartup and saved requests use rdd run. In-session, subagent, and recovery\ndraws need rdd integrate <pi|opencode|claude> enable and a profile."
         )?;
     }
     output.flush()?;
@@ -847,6 +914,8 @@ fn main() {
     };
     let status = match result {
         Ok(status) => status,
+        // A reader that stops early, such as `rdd agents | head`, is not an error.
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => 0,
         Err(error) => {
             eprintln!("rdd: {error}");
             if error.kind() == io::ErrorKind::InvalidInput {
