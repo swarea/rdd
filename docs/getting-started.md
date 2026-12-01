@@ -113,6 +113,7 @@ the current model and leaves subagents and recovery native.
 | --- | --- | --- | --- | --- |
 | `models` | yes | yes | yes | Authorized models and optional efforts (Claude Code: aliases, no `provider`) |
 | `min_interval_seconds` | yes | yes | — | Hold a draw across requests for this long |
+| `draw_every_requests` | yes | yes | — | Draw at every Nth request; `0` draws once per session |
 | `strategies` | yes | yes | — | Your own strategy cards, drawn independently |
 | `strategy_deck` | yes | yes | — | Deal the strategy cards without repeats |
 | `delegation` | — | yes | yes | `recursive` draws for each new subagent |

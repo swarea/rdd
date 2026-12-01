@@ -27,6 +27,8 @@ type State = "committed" | "retained" | "overridden";
 type Commitment = {
   decision: Decision;
   time: number;
+  // Independent requests that have used this draw.
+  requests: number;
   state: State;
   // A native model or thinking selection changed the settings since the draw.
   selected: boolean;
@@ -235,17 +237,19 @@ export default function rdd(pi: ExtensionAPI) {
         current: catalogEntry(current),
         models: available.map(catalogEntry),
         elapsed_seconds: commitment ? (performance.now() - commitment.time) / 1000 : null,
+        requests_since: commitment ? commitment.requests : null,
         retained: held ? { provider: held.provider, model: held.model, effort: held.effort } : null,
         dealt,
       }, ctx.signal);
       if (decision) {
         commitment = undefined;
         await apply(ctx, decision, available);
-        commitment = { decision, time: performance.now(), state: "committed", selected: false, mismatch: false };
+        commitment = { decision, time: performance.now(), requests: 1, state: "committed", selected: false, mismatch: false };
         // A card counts as dealt only once its draw is in effect.
         dealt = decision.dealt ?? [];
       } else if (commitment) {
         // The sampler confirmed that the held draw is still authorized.
+        commitment.requests += 1;
         if (holds(ctx, commitment.decision)) {
           commitment.state = "retained";
           commitment.selected = false;

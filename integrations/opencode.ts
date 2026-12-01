@@ -17,7 +17,8 @@ type Decision = {
   redraw_after_seconds?: number;
 };
 
-type Commitment = { decision: Decision; time: number };
+// `requests` counts the independent requests that have used the draw.
+type Commitment = { decision: Decision; time: number; requests: number };
 
 type Catalog = { provider: string; model: string; efforts: string[] };
 
@@ -141,7 +142,7 @@ export default {
       });
       const session = await ctx.session.get({ sessionID });
       if (!same(session.model, decision)) throw new Error("OpenCode reports different settings");
-      commitments.set(sessionID, { decision, time: Date.now() });
+      commitments.set(sessionID, { decision, time: Date.now(), requests: 1 });
       // A card counts as dealt only once its draw is in effect.
       dealt.set(sessionID, decision.dealt ?? []);
       return session;
@@ -163,6 +164,7 @@ export default {
         const held = commitments.get(sessionID);
         const answer = await sample(sessionID, session, {
           elapsed_seconds: held ? (Date.now() - held.time) / 1000 : null,
+          requests_since: held ? held.requests : null,
           retained: held
             ? { provider: held.decision.provider, model: held.decision.model, effort: held.decision.effort }
             : null,
@@ -171,6 +173,7 @@ export default {
         if (answer === "native") return;
         if (answer === null) {
           if (!held) throw new Error("sampler held a draw that this session does not have");
+          held.requests += 1;
           // A native model choice since the draw stays until the next draw.
           record(sessionID, session, same(session.model, held.decision) ? "held" : "overridden", held.decision);
           return;
