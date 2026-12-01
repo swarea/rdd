@@ -252,7 +252,13 @@ pub fn exhibit(record: &Record) -> Exhibit {
         values: roll.values.clone(),
         threshold: roll.threshold,
         probability: None,
-        next: (record.instrument == Instrument::Wheel).then_some("Recovery wheel next"),
+        next: match record.state {
+            crate::journal::State::Limited => Some("Held back by the session's cooldown or limit"),
+            crate::journal::State::Declined if record.instrument == Instrument::Dice => {
+                Some("No intervention")
+            }
+            _ => (record.instrument == Instrument::Wheel).then_some("Recovery wheel next"),
+        },
     });
     exhibit
 }

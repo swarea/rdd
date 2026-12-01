@@ -244,3 +244,34 @@ fn recovery_records_rolls_that_do_not_activate_without_responding() {
         .count();
     assert!(responses <= activated);
 }
+
+#[test]
+fn activated_recovery_within_a_cooldown_is_recorded_as_limited() {
+    let state = tempfile::tempdir().unwrap();
+    let recovery = tempfile::tempdir().unwrap();
+    let deliver = |tool: &str| {
+        let mut command = rdd(state.path());
+        command
+            .args(["hook", "claude", "--chance", "100", "--state-dir"])
+            .arg(recovery.path());
+        let failure = json!({
+            "hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+            "session_id": "one-session", "tool_use_id": tool,
+            "tool_input": {"command": "cargo test"},
+            "error": "Exit code 101\nerror: test failed"
+        });
+        send(command, &failure)
+    };
+    deliver("toolu_first");
+    // The same event delivered again is not a new decision.
+    assert!(deliver("toolu_first").stdout.is_empty());
+    assert!(deliver("toolu_second").stdout.is_empty());
+    let records = journal(state.path());
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["instrument"], "wheel");
+    assert_eq!(
+        (&records[1]["state"], &records[1]["instrument"]),
+        (&json!("limited"), &json!("dice"))
+    );
+    assert!(records[1]["roll"]["values"][0].as_u64().unwrap() <= 100);
+}

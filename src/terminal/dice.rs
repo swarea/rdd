@@ -75,12 +75,12 @@ impl View {
             Some(threshold) if settled => {
                 let total = self.sum();
                 if total <= threshold {
-                    format!("{total} ≤ {threshold} · intervene")
+                    format!("{total} ≤ {threshold} · activates")
                 } else {
-                    format!("{total} > {threshold} · no intervention")
+                    format!("{total} > {threshold} · does not activate")
                 }
             }
-            Some(threshold) => format!("{dice} · intervene at {threshold} or less"),
+            Some(threshold) => format!("{dice} · activates at {threshold} or less"),
             None if settled && self.roll.values.len() > 1 => match self.roll.probability {
                 Some(chance) => {
                     format!("Sum {} · {:.2}% for this total", self.sum(), chance * 100.0)
@@ -232,7 +232,7 @@ mod tests {
             .frame((80, 20), Some(30.0), palette, true)
             .lines
             .join("\n");
-        assert!(settled.contains("37 ≤ 40 · intervene"));
+        assert!(settled.contains("37 ≤ 40 · activates"));
         let settled = pair
             .frame((80, 20), Some(30.0), palette, false)
             .lines
