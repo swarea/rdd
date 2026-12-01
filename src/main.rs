@@ -15,7 +15,7 @@ use std::ffi::OsString;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 
-use agent::{Launch, Request, invalid};
+use agent::{Delegation, Launch, Request, invalid};
 use interrupt::Interrupts;
 use sample::{Catalog, Dimension, Draw, Harness};
 use terminal::{Layout, Outcome, Presentation};
@@ -27,6 +27,7 @@ Usage: rdd [spin] [OPTIONS]
        rdd wheel [--sectors FILE] [OPTIONS]
        rdd agents [--json]
        rdd hook claude --state-dir PATH [--chance 0..100]
+       rdd hook claude-delegate --candidate MODEL[/EFFORT] ...
 
   --manual         Review and accept a proposal
   --attempts <N>   Allow 1 to 20 manual draws (default: 3)
@@ -44,6 +45,8 @@ Run options:
   --model <ID>     Restrict a fixed agent to this model (repeatable)
   --effort <ID>    Fix the effort for a supported model
   --headless       Use the agent's noninteractive command
+  --resume <UUID>  Submit a new Codex or Claude Code request in a saved session
+  --delegation <P> Use native delegation or inherit selected Claude Code settings
   --dry-run        Resolve and sample without starting an agent
   --animate        Show the instrument before starting the agent
 
@@ -75,6 +78,7 @@ enum Command {
     Wheel(Options, Option<PathBuf>),
     Agents(bool),
     Hook(hook::Options),
+    Delegate(io::Result<hook::delegation::Pool>),
     Help,
     Version,
 }
@@ -126,6 +130,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
                     effort: None,
                     prompt: None,
                     headless: false,
+                    resume: None,
+                    delegation: Delegation::Native,
                     forwarded: Vec::new(),
                 },
                 dry_run: false,
@@ -177,6 +183,20 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
                         run.request.effort = Some(utf8(next(&mut args, arg)?, "effort ID")?)
                     }
                     "--headless" => run.request.headless = true,
+                    "--resume" => {
+                        let id = utf8(next(&mut args, arg)?, "session UUID")?;
+                        if run.request.resume.replace(id).is_some() {
+                            return Err(invalid("supply --resume once"));
+                        }
+                        run.request.headless = true;
+                    }
+                    "--delegation" => {
+                        run.request.delegation = match next(&mut args, arg)?.to_str() {
+                            Some("native") => Delegation::Native,
+                            Some("inherit") => Delegation::Inherit,
+                            _ => return Err(invalid("delegation must be native or inherit")),
+                        };
+                    }
                     "--dry-run" => run.dry_run = true,
                     "--animate" => run.animate = true,
                     _ => return Err(invalid(format!("unknown argument {arg:?}"))),
@@ -224,8 +244,20 @@ fn parse_hook(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
     if host == "--help" || host == "-h" {
         return Ok(Command::Help);
     }
+    if host == "claude-delegate" {
+        let mut args = args.peekable();
+        if args
+            .peek()
+            .is_some_and(|arg| arg == "--help" || arg == "-h")
+        {
+            return Ok(Command::Help);
+        }
+        return Ok(Command::Delegate(delegation_pool(args)));
+    }
     if host != "claude" {
-        return Err(invalid("the recovery hook supports Claude Code"));
+        return Err(invalid(
+            "use hook claude for recovery or hook claude-delegate for delegation",
+        ));
     }
     let mut state_dir = None;
     let mut chance = 50;
@@ -241,6 +273,17 @@ fn parse_hook(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
         invalid("the hook needs an absolute --state-dir in a private local directory")
     })?;
     Ok(Command::Hook(hook::Options { state_dir, chance }))
+}
+
+fn delegation_pool(mut args: impl Iterator<Item = OsString>) -> io::Result<hook::delegation::Pool> {
+    let mut candidates = Vec::new();
+    while let Some(flag) = args.next() {
+        if flag != "--candidate" {
+            return Err(invalid("unknown delegation hook option"));
+        }
+        candidates.push(utf8(next(&mut args, "--candidate")?, "candidate")?);
+    }
+    hook::delegation::Pool::new(candidates)
 }
 
 fn number(value: OsString, name: &str, min: u8, max: u8) -> io::Result<u8> {
@@ -536,6 +579,11 @@ fn launch(options: Options, run: RunOptions) -> io::Result<i32> {
     let animated = !options.no_animation && (run.animate || options.manual);
     let show = presentation(&options, animated, io::stderr().is_terminal())?;
     let launch = Launch::resolve(run.request)?;
+    let (title, heading) = if launch.is_resume() {
+        ("AGENT REQUEST", "RDD / Resume request")
+    } else {
+        ("AGENT STARTUP", "RDD / Launch request")
+    };
     let interrupts = Interrupts::new()?;
     let catalog = launch.catalog(&interrupts);
     if let Some(status) = interrupts.status() {
@@ -548,7 +596,7 @@ fn launch(options: Options, run: RunOptions) -> io::Result<i32> {
             draw,
             &options,
             animated,
-            "AGENT STARTUP",
+            title,
             &interrupts,
         )?) {
             Ok(result) => draw = result,
@@ -570,7 +618,18 @@ fn launch(options: Options, run: RunOptions) -> io::Result<i32> {
     let command = launch.command(&draw);
     {
         let mut stderr = io::stderr().lock();
-        write_launch_summary(&draw, "RDD / Launch request", &mut stderr)?;
+        write_launch_summary(&draw, heading, &mut stderr)?;
+        if launch.inherits_delegation() {
+            writeln!(
+                stderr,
+                "Delegation  Inheritance requested (model{})",
+                if draw.effort_id().is_some() {
+                    " and effort"
+                } else {
+                    ""
+                },
+            )?;
+        }
         stderr.flush()?;
     }
     if let Some(status) = interrupts.status() {
@@ -615,6 +674,7 @@ fn main() {
         Command::Wheel(options, sectors) => recovery(options, sectors),
         Command::Agents(machine) => agents(machine),
         Command::Hook(options) => Ok(hook::run(options)),
+        Command::Delegate(pool) => Ok(hook::delegation::run(pool)),
         Command::Help => write!(io::stdout().lock(), "{HELP}").map(|()| 0),
         Command::Version => {
             writeln!(io::stdout().lock(), "rdd {}", env!("CARGO_PKG_VERSION")).map(|()| 0)

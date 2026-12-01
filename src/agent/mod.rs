@@ -14,7 +14,16 @@ pub struct Request {
     pub effort: Option<String>,
     pub prompt: Option<OsString>,
     pub headless: bool,
+    pub resume: Option<String>,
+    pub delegation: Delegation,
     pub forwarded: Vec<OsString>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Delegation {
+    #[default]
+    Native,
+    Inherit,
 }
 
 pub struct Launch {
@@ -59,6 +68,23 @@ impl Launch {
             return Err(invalid("this launch requires a nonempty --prompt"));
         }
         let fixed = request.agents[0];
+        if let Some(id) = &request.resume {
+            if request.agents.len() != 1 || fixed == Harness::OpenCode {
+                return Err(invalid(
+                    "--resume requires one fixed agent, codex or claude",
+                ));
+            }
+            if !session_id(id) {
+                return Err(invalid("--resume requires the native session UUID"));
+            }
+        }
+        if request.delegation == Delegation::Inherit
+            && (request.agents.len() != 1 || fixed != Harness::Claude || request.models.is_empty())
+        {
+            return Err(invalid(
+                "--delegation inherit requires Claude Code and an explicit --model",
+            ));
+        }
         if fixed == Harness::OpenCode && request.effort.is_some() {
             return Err(invalid("OpenCode inherits effort in this launcher"));
         }
@@ -78,7 +104,12 @@ impl Launch {
             return Err(invalid(format!("invalid effort identifier {effort:?}")));
         }
 
-        let forwarded = Forwarded::parse(fixed, request.headless, &request.forwarded)?;
+        let forwarded = Forwarded::parse(
+            fixed,
+            request.headless,
+            request.resume.is_some(),
+            &request.forwarded,
+        )?;
         let programs = request
             .agents
             .iter()
@@ -194,10 +225,15 @@ impl Launch {
             .find(|(agent, _)| *agent == harness)
             .unwrap();
         let mut command = Command::new(program);
-        let guidance = format!(
-            "RDD approach for this task: {} Follow the task, repository instructions, and existing permissions.",
+        let scope = if self.is_resume() { "request" } else { "task" };
+        let mut guidance = format!(
+            "RDD approach for this {scope}. {} Apply this guidance within the user's task, requested output format, repository instructions, and existing permissions.",
             draw.strategy().1,
         );
+        if self.is_resume() {
+            guidance
+                .push_str(" For this request, this guidance supersedes earlier RDD approaches.");
+        }
         match harness {
             Harness::Codex => {
                 if self.request.headless {
@@ -210,7 +246,12 @@ impl Launch {
                 if let Some(effort) = draw.effort_id() {
                     command.args(["--config", &format!("model_reasoning_effort={effort:?}")]);
                 }
-                command.arg("--").arg(task_prompt(
+                if let Some(id) = &self.request.resume {
+                    command.args(["resume", "--", id]);
+                } else {
+                    command.arg("--");
+                }
+                command.arg(task_prompt(
                     self.request.prompt.as_deref().unwrap(),
                     &guidance,
                 ));
@@ -220,11 +261,22 @@ impl Launch {
                     command.arg("--print");
                 }
                 command.args(&self.forwarded.launch);
+                if let Some(id) = &self.request.resume {
+                    command.args(["--resume", id]);
+                }
                 if let Some(model) = draw.model_id() {
                     command.args(["--model", model]);
                 }
                 if let Some(effort) = draw.effort_id() {
                     command.args(["--effort", effort]);
+                }
+                if self.inherits_delegation() {
+                    command
+                        .env("CLAUDE_CODE_SUBAGENT_MODEL", draw.model_id().unwrap())
+                        .env("CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "1");
+                    if let Some(effort) = draw.effort_id() {
+                        command.env("CLAUDE_CODE_EFFORT_LEVEL", effort);
+                    }
                 }
                 let instructions = self.forwarded.instructions.as_deref().map_or_else(
                     || OsString::from(&guidance),
@@ -252,6 +304,14 @@ impl Launch {
             }
         }
         command
+    }
+
+    pub fn is_resume(&self) -> bool {
+        self.request.resume.is_some()
+    }
+
+    pub fn inherits_delegation(&self) -> bool {
+        self.request.delegation == Delegation::Inherit
     }
 }
 
@@ -295,6 +355,14 @@ pub fn valid_id(id: &str) -> bool {
         })
 }
 
+fn session_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+}
+
 #[derive(PartialEq, Eq)]
 enum Forward {
     LaunchFlag,
@@ -307,11 +375,21 @@ enum Forward {
 }
 
 impl Forwarded {
-    fn parse(harness: Harness, headless: bool, args: &[OsString]) -> io::Result<Self> {
+    fn parse(
+        harness: Harness,
+        headless: bool,
+        resuming: bool,
+        args: &[OsString],
+    ) -> io::Result<Self> {
         let mut forwarded = Self::default();
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             let (name, attached) = native_option(arg)?;
+            if resuming && matches!(name, "--ephemeral" | "--no-session-persistence") {
+                return Err(invalid(format!(
+                    "native option {name} conflicts with --resume"
+                )));
+            }
             let kind = policy(harness, headless, name)?;
             if matches!(kind, Forward::LaunchFlag | Forward::DiscoveryFlag) {
                 if attached.is_some() {
