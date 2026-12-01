@@ -50,6 +50,8 @@ pub struct Profile {
     requests: Requests,
     delegation: Delegation,
     recovery_chance: u8,
+    draw_every_requests: Option<u32>,
+    min_interval_seconds: u32,
 }
 
 impl Profile {
@@ -69,8 +71,11 @@ impl Profile {
         if profile.recovery_chance > 100 {
             return Err(invalid("recovery_chance must be from 0 to 100"));
         }
-        if profile.delegation == Delegation::Recursive || profile.requests == Requests::Sample {
+        if profile.delegation == Delegation::Recursive {
             profile.pool()?;
+        }
+        if profile.requests == Requests::Sample {
+            profile.request_pool()?;
         }
         Ok(profile)
     }
@@ -108,6 +113,24 @@ impl Profile {
         Pool::new(candidates)
     }
 
+    fn request_pool(&self) -> io::Result<Pool> {
+        let mut candidates = Vec::new();
+        for preference in &self.models {
+            match &preference.efforts {
+                None => candidates.push((preference.model.clone(), None)),
+                Some(efforts) if efforts.is_empty() => {
+                    return Err(invalid(format!("{} lists no efforts", preference.model)));
+                }
+                Some(efforts) => candidates.extend(
+                    efforts
+                        .iter()
+                        .map(|level| (preference.model.clone(), Some(level.clone()))),
+                ),
+            }
+        }
+        Pool::root(candidates.into_iter())
+    }
+
     fn summary(&self) -> String {
         let delegation = match self.delegation {
             Delegation::Native => "Subagents stay native".to_owned(),
@@ -118,8 +141,8 @@ impl Profile {
             ),
         };
         let requests = match self.requests {
-            Requests::Native => "",
-            Requests::Sample => "Each new request draws from the pool. ",
+            Requests::Native => "Request sampling is off by default. ",
+            Requests::Sample => "Request sampling is on by default. ",
         };
         let recovery = match self.recovery_chance {
             0 => "recovery is off".to_owned(),
@@ -297,8 +320,8 @@ pub fn integrate(action: Action, explicit: Option<PathBuf>) -> io::Result<i32> {
             }
             !present.is_empty()
         }
-        Action::Enable | Action::Disable => {
-            let enable = matches!(action, Action::Enable);
+        Action::Install { .. } | Action::Enable | Action::Disable => {
+            let enable = !matches!(action, Action::Disable);
             if enable {
                 for (event, group) in expected {
                     hooks
@@ -375,16 +398,52 @@ fn write(path: &Path, settings: &Value, existed: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Answer the request module: `"native"`, or a fresh draw from the pool.
-pub fn draw_request(profile: &Path) -> io::Result<i32> {
+#[derive(Default, Deserialize)]
+struct Request {
+    force: bool,
+    max_effort: Option<String>,
+    requests_since: Option<u32>,
+    elapsed_seconds: Option<f64>,
+    retained: Option<Retained>,
+}
+
+#[derive(Deserialize)]
+struct Retained {
+    model: String,
+    effort: Option<String>,
+}
+
+/// Answer the request module: `"native"`, `null` to hold, or a fresh draw.
+pub fn draw_request(profile: &Path, session_policy: bool) -> io::Result<i32> {
     let profile = Profile::load(profile)?;
+    let request: Request = if session_policy {
+        crate::integrate::decode(io::stdin().lock(), 4096, "Claude Code request state")?
+    } else {
+        Request::default()
+    };
     let mut output = io::stdout().lock();
-    if profile.requests == Requests::Native {
+    if !request.force && profile.requests == Requests::Native {
         writeln!(output, "\"native\"")?;
         return output.flush().map(|()| 0);
     }
+    let mut pool = profile.request_pool()?;
+    if let Some(limit) = &request.max_effort {
+        pool = pool.cap(limit)?;
+    }
+    if crate::integrate::holds(
+        profile.draw_every_requests,
+        profile.min_interval_seconds,
+        request.requests_since,
+        request.elapsed_seconds,
+    ) && request
+        .retained
+        .is_some_and(|held| pool.authorizes(&held.model, &held.effort))
+    {
+        writeln!(output, "null")?;
+        return output.flush().map(|()| 0);
+    }
     let seed = crate::entropy::random_seed()?;
-    let (model, effort, dimensions) = profile.pool()?.draw(seed);
+    let (model, effort, dimensions) = pool.draw(seed);
     serde_json::to_writer(
         &mut output,
         &json!({

@@ -246,3 +246,46 @@ fn request_draws_follow_the_profile() {
     fs::write(&profile, r#"{"requests":"sample"}"#).unwrap();
     assert_eq!(draw().status.code(), Some(2));
 }
+
+#[test]
+fn request_scope_and_native_effort_limit_apply_before_the_hold() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    let request = |input: Value| {
+        let mut child = rdd()
+            .arg("__claude-draw")
+            .arg(&profile)
+            .arg("--session-policy")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), &input).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    fs::write(
+        &profile,
+        r#"{"models":[{"model":"gateway/sonnet","efforts":["low","max"]}],"draw_every_requests":0}"#,
+    )
+    .unwrap();
+    assert_eq!(request(json!({"force":false})), "native");
+    let fresh = request(json!({
+        "force":true,
+        "max_effort":"medium",
+        "requests_since":1,
+        "retained":{"model":"gateway/sonnet","effort":"max"}
+    }));
+    assert_eq!(fresh["model"], "gateway/sonnet");
+    assert_eq!(fresh["effort"], "low");
+    assert_eq!(
+        request(json!({
+            "force":true,
+            "max_effort":"medium",
+            "requests_since":1,
+            "retained":{"model":"gateway/sonnet","effort":"low"}
+        })),
+        Value::Null
+    );
+}

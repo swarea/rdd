@@ -1,6 +1,9 @@
 import { execFile } from "node:child_process";
+import { performance } from "node:perf_hooks";
 
-const installation = { program: "", profile: "" };
+const installation = { program: "", profile: "", automatic: true };
+
+type Activation = "on" | "off" | "once";
 
 type ModelRef = { providerID: string; id: string; variant?: string };
 
@@ -28,8 +31,13 @@ type Session = {
   model?: ModelRef;
   time?: { busy?: number; idle?: number };
 };
-type ModelInfo = { providerID: string; id: string; variants?: { id: string }[] };
+type ModelInfo = { providerID: string; id: string; enabled?: boolean; variants?: { id: string }[] };
 type Context = {
+  command?: {
+    transform(register: (editor: {
+      add(command: { name: string; description: string; execute(input: { sessionID: string }): Promise<void> }): void;
+    }) => void): Promise<unknown>;
+  };
   model: {
     list(): Promise<{ data: ModelInfo[] }>;
     default(): Promise<{ data: ModelInfo }>;
@@ -67,19 +75,45 @@ const same = (left: ModelRef | undefined, decision: Decision) =>
   left?.providerID === decision.provider && left?.id === decision.model
   && (left?.variant ?? null) === decision.effort;
 
+const sameReference = (left?: ModelRef, right?: ModelRef) =>
+  left?.providerID === right?.providerID && left?.id === right?.id
+  && left?.variant === right?.variant;
+
 export default {
   id: "rdd",
   setup: async (ctx: Context) => {
     const commitments = new Map<string, Commitment>();
+    const activation = new Map<string, Activation>();
+    const changed = new Set<string>();
+    const active = new Map<string, symbol>();
     // A drawn session waits for its execution to start. Input that arrives
     // before then belongs to the same execution.
     const pending = new Set<string>();
+    const admitting = new Map<string, Promise<void>>();
     // Strategy cards dealt per session when the profile uses a deck.
     const dealt = new Map<string, string[]>();
 
-    // Report to RDD's local decision record. Observation never blocks a request.
     // Steps whose tool boundary already redrew, so parallel tools redraw once.
-    const redrawn = new Set<string>();
+    const redrawn = new Map<string, Set<string>>();
+    const defaultMode = installation.automatic ? "on" : "off";
+
+    await ctx.command?.transform((commands) => {
+      const descriptions = {
+        on: "Enable RDD for this session",
+        off: "Disable RDD after the current request",
+        once: "Use RDD on the next independent request only",
+      };
+      for (const mode of ["on", "off", "once"] as const) {
+        commands.add({
+          name: `rdd-${mode}`,
+          description: descriptions[mode],
+          execute: async ({ sessionID }) => {
+            if ((activation.get(sessionID) ?? defaultMode) !== mode) changed.add(sessionID);
+            activation.set(sessionID, mode);
+          },
+        });
+      }
+    });
 
     const record = (sessionID: string, session: Session | undefined, state: string,
       decision?: Decision, fresh = false, interval = false) => {
@@ -104,7 +138,7 @@ export default {
 
     // Ask the sampler for this session. Returns a decision, null to hold, or "native".
     const sample = async (sessionID: string, session: Session, request: object) => {
-      const models = (await ctx.model.list()).data;
+      const models = (await ctx.model.list()).data.filter((model) => model.enabled !== false);
       const entry = (model: ModelInfo): Catalog => ({
         provider: model.providerID,
         model: model.id,
@@ -113,9 +147,8 @@ export default {
       const reference = session.model ?? (await ctx.model.default()).data;
       const current = models.find((model) =>
         model.providerID === reference.providerID && model.id === reference.id);
-      if (!current) throw new Error("the current model is outside OpenCode's catalog");
       const answer = JSON.parse(await run(["__opencode-draw", installation.profile], {
-        current: entry(current),
+        current: current ? entry(current) : null,
         models: models.map(entry),
         dealt: dealt.get(sessionID) ?? [],
         ...request,
@@ -133,7 +166,12 @@ export default {
     };
 
     // Switch the session's settings and confirm what OpenCode stored.
-    const apply = async (sessionID: string, decision: Decision) => {
+    const apply = async (sessionID: string, before: Session, decision: Decision, request?: symbol) => {
+      const latest = await ctx.session.get({ sessionID });
+      if (request !== undefined && active.get(sessionID) !== request) return;
+      if (!sameReference(latest.model, before.model)) {
+        throw new Error("OpenCode changed the model while RDD was drawing");
+      }
       commitments.delete(sessionID);
       await ctx.session.switchModel({
         sessionID,
@@ -141,8 +179,9 @@ export default {
           ...(decision.effort ? { variant: decision.effort } : {}) },
       });
       const session = await ctx.session.get({ sessionID });
+      if (request !== undefined && active.get(sessionID) !== request) return;
       if (!same(session.model, decision)) throw new Error("OpenCode reports different settings");
-      commitments.set(sessionID, { decision, time: Date.now(), requests: 1 });
+      commitments.set(sessionID, { decision, time: performance.now(), requests: 1 });
       // A card counts as dealt only once its draw is in effect.
       dealt.set(sessionID, decision.dealt ?? []);
       return session;
@@ -150,49 +189,92 @@ export default {
 
     await ctx.session.hook("prompt", async (event: any) => {
       const sessionID: string = event.sessionID;
-      let session: Session | undefined;
+      if (event.metadata?.automation || event.metadata?.source) return;
+      const underway = admitting.get(sessionID);
+      if (underway) return underway;
+      // The native prompt hook runs before admission. Concurrent deliveries
+      // must wait for the first selection instead of entering with old settings.
+      const task = admit(sessionID);
+      admitting.set(sessionID, task);
       try {
+        await task;
+      } finally {
+        admitting.delete(sessionID);
+      }
+    });
+
+    async function admit(sessionID: string) {
+      let session: Session | undefined;
+      let managing = false;
+      try {
+        // A manual install also covers children of an active parent.
+        if ((activation.get(sessionID) ?? defaultMode) === "off" && active.size === 0) {
+          commitments.delete(sessionID);
+          dealt.delete(sessionID);
+          return;
+        }
         session = await ctx.session.get({ sessionID });
         const time = session.time ?? {};
         const busy = time.busy !== undefined && (time.idle === undefined || time.busy > time.idle);
         // Queued, steered, and automated input joins the current commitment.
-        if (busy || pending.has(sessionID) || event.metadata?.automation || event.metadata?.source) return;
+        if (busy || pending.has(sessionID)) return;
         const child = session.parentID !== undefined;
         // A subagent draws once, before its first run. Resumed children keep their settings.
         if (child && (commitments.has(sessionID) || time.busy !== undefined || time.idle !== undefined)) return;
+        const mode = activation.get(sessionID) ?? defaultMode;
+        const enabled = session.parentID !== undefined
+          ? active.has(session.parentID) : mode !== "off";
+        if (changed.delete(sessionID) || !enabled) {
+          commitments.delete(sessionID);
+          dealt.delete(sessionID);
+        }
+        active.delete(sessionID);
+        if (!enabled) return;
+        managing = true;
+        pending.add(sessionID);
+        if (!child && mode === "once") {
+          activation.set(sessionID, "off");
+          changed.add(sessionID);
+        }
 
         const held = commitments.get(sessionID);
         const answer = await sample(sessionID, session, {
-          elapsed_seconds: held ? (Date.now() - held.time) / 1000 : null,
+          elapsed_seconds: held ? (performance.now() - held.time) / 1000 : null,
           requests_since: held ? held.requests : null,
           retained: held
             ? { provider: held.decision.provider, model: held.decision.model, effort: held.decision.effort }
             : null,
           child,
         });
-        if (answer === "native") return;
+        if (answer === "native") {
+          pending.delete(sessionID);
+          commitments.delete(sessionID);
+          dealt.delete(sessionID);
+          return;
+        }
         if (answer === null) {
           if (!held) throw new Error("sampler held a draw that this session does not have");
           held.requests += 1;
+          active.set(sessionID, Symbol());
           // A native model choice since the draw stays until the next draw.
           record(sessionID, session, same(session.model, held.decision) ? "held" : "overridden", held.decision);
           return;
         }
-        pending.add(sessionID);
-        session = await apply(sessionID, answer as Decision);
+        session = await apply(sessionID, session, answer);
+        active.set(sessionID, Symbol());
         record(sessionID, session, "configured", answer as Decision, true);
       } catch {
         // Leave the request to OpenCode rather than keep an old draw.
         commitments.delete(sessionID);
         pending.delete(sessionID);
-        record(sessionID, session, "unmanaged");
+        if (managing) record(sessionID, session, "unmanaged");
       }
-    });
+    }
 
     await ctx.session.hook("context", (event: any) => {
       pending.delete(event.sessionID);
       const commitment = commitments.get(event.sessionID);
-      if (!commitment || !Array.isArray(event.system)) return;
+      if (!active.has(event.sessionID) || !commitment || !Array.isArray(event.system)) return;
       event.system.push({
         type: "text",
         text: `RDD approach for this request. ${commitment.decision.guidance} Apply this guidance within the user's task, requested output format, repository instructions, and existing permissions.`,
@@ -205,29 +287,40 @@ export default {
     // tools and keep their settings.
     await ctx.tool.hook("execute.after", async (event: any) => {
       const sessionID: string = event.sessionID;
-      const step = `${sessionID}:${event.messageID}`;
+      const step: string = event.messageID;
+      const request = active.get(sessionID);
       const held = commitments.get(sessionID);
       const after = held?.decision.redraw_after_seconds;
-      if (!held || !after || redrawn.has(step) || (Date.now() - held.time) / 1000 < after) return;
-      redrawn.add(step);
+      const elapsed = held ? (performance.now() - held.time) / 1000 : 0;
+      if (!request || !held || !after
+        || redrawn.get(sessionID)?.has(step) || elapsed < after) return;
+      const seen = redrawn.get(sessionID) ?? new Set<string>();
+      seen.add(step);
+      redrawn.set(sessionID, seen);
       let session: Session | undefined;
       try {
         session = await ctx.session.get({ sessionID });
+        if (session.parentID !== undefined) return;
         // A model chosen during the run stays. The timer does not override it.
         if (!same(session.model, held.decision)) return;
         const answer = await sample(sessionID, session, {
-          elapsed_seconds: null,
+          elapsed_seconds: elapsed,
           retained: null,
           child: false,
+          interval: true,
         });
         if (!answer || answer === "native") return;
-        session = await apply(sessionID, answer);
-        record(sessionID, session, "configured", answer, true, true);
+        session = await apply(sessionID, session, answer, request);
+        if (session && active.get(sessionID) === request) {
+          record(sessionID, session, "configured", answer, true, true);
+        }
       } catch {
+        if (active.get(sessionID) !== request) return;
         // Keep the earlier draw only if the session still runs it. Once the
         // switch may have happened, the run is unmanaged, not the old draw.
         try {
           const now = await ctx.session.get({ sessionID });
+          if (active.get(sessionID) !== request) return;
           if (same(now.model, held.decision)) {
             commitments.set(sessionID, held);
             return;
@@ -242,6 +335,8 @@ export default {
 
     await ctx.session.hook("experimental.idle", (event: any) => {
       pending.delete(event.sessionID);
+      active.delete(event.sessionID);
+      redrawn.delete(event.sessionID);
     });
   },
 };

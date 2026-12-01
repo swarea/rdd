@@ -83,16 +83,16 @@ and RDD shows a mismatch.
 
 ```sh
 rdd run codex --prompt 'Review this change'
-rdd integrate pi enable        # then open pi as usual
-rdd integrate opencode enable  # then open opencode as usual
-rdd integrate claude enable    # subagent and recovery hooks
+rdd integrate pi install        # open Pi and use /rdd on or /rdd once
+rdd integrate opencode install  # use /rdd-on or /rdd-once in OpenCode
+rdd integrate claude install    # add model candidates to rdd.json, then use /rdd on
 ```
 
-Pi and OpenCode draw from your current model by default, and the Claude
-Code hooks stay native until a profile enables them. A small `rdd.json`
-profile authorizes a model pool, custom strategy cards, decks, subagent
-draws, and timing. [Getting started](docs/getting-started.md) walks
-through each step.
+Fresh installs leave request sampling off. Once enabled, Pi and OpenCode
+draw from the current model by default. Claude Code uses an explicit
+pool and offers separate profile switches for subagents and recovery.
+Use `rdd.json` for a model pool, custom strategy cards, decks, or timing.
+[Getting started](docs/getting-started.md) walks through each step.
 
 ## Watch
 

@@ -83,18 +83,18 @@ For independent draws, install RDD's Claude Code hooks and describe the
 pool in a profile.
 
 ```sh
-rdd integrate claude enable
+rdd integrate claude install
 ```
 
 The installer writes a small request module (a Claude Code plugin) beside
 your settings, lists it in the settings' `CLAUDE_CODE_PLUGIN_DIRS`, and
 adds one subagent handler and one recovery handler to your user settings (`$CLAUDE_CONFIG_DIR/settings.json` or
 `~/.claude/settings.json`, or `--settings /path`). Re-running it replaces
-them, and `disable` removes only those two handlers. `status` reports the
+them, and `disable` removes the module and its two handlers. `status` reports the
 handlers and the profile. Other settings and hooks stay as they are. The
 hooks read `rdd.json` next to the settings file at each event, so changes
-apply without a reinstall. Without a profile, both hooks leave Claude Code
-native.
+apply without a reinstall. The subagent and recovery hooks each have
+their own switches. `enable` is an alias for `install` for Claude Code.
 
 ```json
 {
@@ -108,17 +108,32 @@ native.
 }
 ```
 
-With `"requests": "sample"`, the module draws a model and effort from
-`models` before each request you submit in the main conversation and
-applies them to every model call of that request, including those after
-tool calls. The status line shows the draw; Claude Code's own model
-indicator keeps showing the session's model. A `/model` choice is
-replaced at the next request while sampling is on. The module draws the
-model and effort only. Strategy guidance is not added in Claude Code,
-because its system prompt event does not tell a main-conversation request
-from a subagent's, so the guidance could reach subagents too. `models` uses the aliases the Agent tool accepts (see
-[compatibility](#compatibility)). A model without
-`efforts` keeps the native effort. `recovery_chance` enables the
+Use `/rdd` to inspect root request sampling, `/rdd on` to enable it in
+this conversation, or `/rdd once` to sample the next request and then turn
+it off. `/rdd off` pauses and `/rdd default` restores the profile setting.
+The controls apply at a new turn and reset on a new or resumed
+conversation. They leave delegation and recovery under the profile.
+`"requests": "sample"` enables root sampling by default.
+
+The module passes the selected model and effort at each model step of a
+root turn, including steps after tools. The status line shows the request
+while it runs. Claude Code's own model indicator continues to show the
+session model. Set `draw_every_requests` to reuse a draw for N independent
+requests, or `0` to hold for the conversation. A positive
+`min_interval_seconds` also retains the draw while the interval lasts.
+A native model or effort selection can take over a held draw until the
+next fresh draw. When Claude Code supplies a different model within the
+same turn, the module lets the native step proceed.
+
+`models` accepts aliases and exact native identifiers for root sampling.
+Recursive delegation uses only the Agent tool's aliases (see
+[compatibility](#compatibility)). RDD reads Claude Code's effective
+`maxEffortLevel` and excludes explicit root efforts above a recognized
+limit. A model without `efforts` keeps native effort resolution. Claude
+Code resolves aliases, model access, and model-specific effort limits at
+execution. The module draws model and effort only because the system
+prompt event provides no reliable root-loop identity for strategy guidance.
+`recovery_chance` enables the
 [recovery hook](interaction.md#claude-code-recovery-hook) for that share of
 eligible failures and defaults to 0.
 
@@ -182,17 +197,19 @@ mean the same reasoning budget, cost, or latency as `high` on another.
 | Agent | Setting | Where RDD gets the values | Documented requirement | Exercised |
 | --- | --- | --- | --- | --- |
 | Codex | Reasoning effort, per model | Discovered from the local app server (`model/list`) | — | 0.172.0 with a real provider: startup and saved-session requests |
-| Claude Code | Effort; models by alias or ID | The request module sets each model call's model and effort through the plugin `turn.step` event. Startup passes any model ID to `--model`. The subagent hook accepts the Agent tool's aliases (`haiku`, `sonnet`, `opus`, `fable`) and efforts (`low` to `max`), maintained in `src/hook/delegation.rs` | Model forcing from 2.1.257; per-subagent effort from 2.1.292 | 2.1.330 with a real provider: startup, saved-session requests, recovery, and delegation. 2.1.333 with a real provider: the request module (each step of a request ran on the drawn model and effort) and the installed subagent hook |
-| OpenCode | Variant, provider-specific; it can carry more than reasoning effort | Discovered per model from the plugin's model list. Startup leaves the variant to OpenCode | The OpenCode 2 plugin API | 2.4.1 against a local fixture provider: headless and TUI |
-| Pi | Thinking level, per model | Discovered per model from Pi's supported levels | — | 1.7.0 against a local fixture provider: TUI and RPC |
+| Claude Code | Effort; models by alias or ID | The request module passes explicit candidates through `turn.step` and reads the effective effort cap. Startup passes model IDs to `--model`. The subagent hook accepts the Agent tool's aliases (`haiku`, `sonnet`, `opus`, `fable`) and efforts (`low` to `max`), maintained in `src/hook/delegation.rs` | Model forcing from 2.1.257; per-subagent effort from 2.1.292 | 2.1.330 with a real provider: startup, saved-session requests, recovery, and delegation. 2.1.333 with a real provider and 2.1.330 against a local fixture: request module and tool continuations |
+| OpenCode | Variant, provider-specific; it can carry more than reasoning effort | The host's available model list and model variants. Startup leaves the variant to OpenCode | The OpenCode 2 plugin API | 2.4.1 against a local fixture provider: headless, TUI, and session controls via the native API |
+| Pi | Thinking level, per model | Pi's available model registry, session scope, and supported levels | — | 1.7.0 against a local fixture provider: TUI and RPC, including saved activation on resume |
 
 Other versions have not been exercised. RDD does not refuse them. If an
 interface changed, the request runs unmanaged (Pi, OpenCode) or the
 profile is refused, never as a silently different draw. Pi and OpenCode
 profiles are checked against the models and levels the agent currently
-reports. Claude Code profiles are checked only against the aliases and
-efforts listed in `src/hook/delegation.rs`; Claude Code itself resolves
-the rest. RDD never substitutes a similar value.
+reports. If a requested candidate is outside that catalog, RDD reports
+the request as unmanaged. The Claude Code SDK exposes the picker catalog
+for a session it launches. The request module runs in an existing native
+conversation, where there is no equivalent model-list method. RDD never
+substitutes a similar value.
 
 ## Native options
 
@@ -202,7 +219,9 @@ RDD options, including task and model selection, before that separator.
 - Codex accepts `--config`, `--cd`, `--sandbox`, `--ask-for-approval`,
   `--add-dir`, `--image`, feature overrides, and mode-specific output or
   presentation options. Discovery also receives `--config`, `--cd`, and
-  feature overrides. `--ask-for-approval` is interactive. For headless launches,
+  feature overrides. An explicit `model_provider` also scopes the App
+  Server model list when given as a simple provider ID.
+  `--ask-for-approval` is interactive. For headless launches,
   pass native settings with `--config`. Use the ordinary CLI for a remote endpoint
   or a named profile whose catalog RDD cannot resolve.
 - Claude Code accepts `--settings`, `--setting-sources`, `--permission-mode`,

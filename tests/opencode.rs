@@ -137,6 +137,18 @@ fn opencode_integration_manages_only_its_plugin_file() {
     assert!(!installed.exists());
     assert_eq!(fs::read(plugins.join("other.ts")).unwrap(), b"other plugin");
     assert_eq!(fs::read(directory.join("opencode.json")).unwrap(), b"{}");
+    // Installation and upgrades keep a manual default. The legacy enable
+    // command explicitly opts in to automatic sampling.
+    for (action, mode) in [
+        ("install", "native until enabled"),
+        ("install", "native until enabled"),
+        ("enable", "sampling on"),
+        ("install", "sampling on"),
+    ] {
+        let output = run(action);
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains(mode));
+    }
     let wrong = rdd()
         .args(["integrate", "opencode", "status", "--agent-dir"])
         .arg(&directory)
@@ -231,6 +243,18 @@ fn timed_redraws_are_an_opencode_policy() {
     let pi = draw("pi", &profile, snapshot(false, Value::Null));
     assert_eq!(pi.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&pi.stderr).contains("redraw_after_seconds"));
+
+    let mut interval = snapshot(false, Value::Null);
+    interval["interval"] = json!(true);
+    assert_eq!(
+        decision(&draw("opencode", &profile, interval.clone())),
+        "native"
+    );
+    interval["elapsed_seconds"] = json!(90);
+    let value = decision(&draw("opencode", &profile, interval.clone()));
+    assert_eq!(value["redraw_after_seconds"], 90);
+    fs::write(&profile, "{}").unwrap();
+    assert_eq!(decision(&draw("opencode", &profile, interval)), "native");
 }
 
 #[test]

@@ -106,6 +106,7 @@ impl Host {
 }
 
 pub enum Action {
+    Install { manual: bool },
     Enable,
     Status,
     Disable,
@@ -135,19 +136,23 @@ impl Installed {
 }
 
 /// The extension that `enable` writes for this host and directory.
-fn contents(host: Host, directory: &Path) -> io::Result<String> {
+const MANUAL: &str = "// Session activation required\n";
+
+fn contents(host: Host, directory: &Path, automatic: bool) -> io::Result<String> {
     let program = env::current_exe()?;
     let profile = directory.join("rdd.json");
     let config = serde_json::json!({
         "program": program.to_str().ok_or_else(|| invalid("RDD executable path must be Unicode"))?,
         "profile": profile.to_str().ok_or_else(|| invalid("profile path must be Unicode"))?,
+        "automatic": automatic,
     });
     let extension = host.source().replacen(
-        "const installation = { program: \"\", profile: \"\" };",
+        "const installation = { program: \"\", profile: \"\", automatic: true };",
         &format!("const installation = {config};"),
         1,
     );
-    Ok(format!("{}{extension}", host.marker()))
+    let mode = if automatic { "" } else { MANUAL };
+    Ok(format!("{}{mode}{extension}", host.marker()))
 }
 
 pub fn installed(host: Host) -> Installed {
@@ -159,11 +164,17 @@ pub fn installed(host: Host) -> Installed {
     };
     if !bytes.starts_with(host.marker().as_bytes()) {
         Installed::Foreign
-    } else if contents(host, &directory).is_ok_and(|expected| expected.as_bytes() == bytes) {
+    } else if contents(host, &directory, automatic(host, &bytes))
+        .is_ok_and(|expected| expected.as_bytes() == bytes)
+    {
         Installed::Current
     } else {
         Installed::Outdated
     }
+}
+
+fn automatic(host: Host, bytes: &[u8]) -> bool {
+    !bytes[host.marker().len()..].starts_with(MANUAL.as_bytes())
 }
 
 pub fn integrate(host: Host, action: Action, directory: Option<PathBuf>) -> io::Result<i32> {
@@ -185,10 +196,15 @@ pub fn integrate(host: Host, action: Action, directory: Option<PathBuf>) -> io::
         Err(error) => return Err(error),
     };
     let profile = directory.join("rdd.json");
-    let expected = || contents(host, &directory);
+    let automatic = match action {
+        Action::Enable => true,
+        Action::Install { manual: true } | Action::Disable => false,
+        _ => installed && automatic(host, &fs::read(&path)?),
+    };
+    let expected = || contents(host, &directory, automatic);
     let mut outdated = false;
     let state = match action {
-        Action::Enable => {
+        Action::Install { .. } | Action::Enable => {
             let contents = expected()?;
             let parent = path.parent().unwrap();
             fs::create_dir_all(parent)?;
@@ -222,8 +238,18 @@ pub fn integrate(host: Host, action: Action, directory: Option<PathBuf>) -> io::
     );
     if outdated {
         println!(
-            "The extension comes from another RDD build. Run rdd integrate {} enable to update it.",
+            "The extension comes from another RDD build. Run rdd integrate {} install to update it.",
             host.name()
+        );
+    }
+    if state == "installed" {
+        println!(
+            "Session default: {}",
+            if automatic {
+                "sampling on"
+            } else {
+                "native until enabled in the session"
+            }
         );
     }
     if !matches!(action, Action::Disable) {
@@ -351,7 +377,7 @@ struct Preference {
 
 #[derive(Deserialize)]
 struct Snapshot {
-    current: Candidate,
+    current: Option<Candidate>,
     models: Vec<Candidate>,
     elapsed_seconds: Option<f64>,
     /// Independent requests since the held draw, this one included.
@@ -360,6 +386,8 @@ struct Snapshot {
     retained: Option<Retained>,
     #[serde(default)]
     child: bool,
+    #[serde(default)]
+    interval: bool,
     /// Strategy cards already dealt in this session's deck.
     #[serde(default)]
     dealt: Vec<String>,
@@ -425,7 +453,16 @@ impl Candidate {
 impl Snapshot {
     fn catalog(self, host: Host, profile: &Profile) -> io::Result<Catalog> {
         let models = if profile.models.is_empty() {
-            vec![self.current.model(host, None)?]
+            vec![
+                self.current
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "the current model is outside {}'s available catalog",
+                            host.label()
+                        ))
+                    })?
+                    .model(host, None)?,
+            ]
         } else {
             let mut models = Vec::new();
             let mut available = self.models;
@@ -483,7 +520,12 @@ pub fn draw(host: Host, path: &Path) -> io::Result<i32> {
         &format!("{} catalog", host.label()),
     )?;
     let mut output = io::stdout().lock();
-    if snapshot.child && profile.delegation != Delegation::Recursive {
+    let timed_outside_policy = snapshot.interval
+        && (profile.redraw_after_seconds == 0
+            || snapshot
+                .elapsed_seconds
+                .is_none_or(|elapsed| elapsed < f64::from(profile.redraw_after_seconds)));
+    if timed_outside_policy || snapshot.child && profile.delegation != Delegation::Recursive {
         writeln!(output, "\"native\"")?;
         return output.flush().map(|()| 0);
     }
@@ -496,11 +538,12 @@ pub fn draw(host: Host, path: &Path) -> io::Result<i32> {
     let catalog = snapshot.catalog(host, &profile)?;
     // A held draw stays while either rule still holds it, and only while
     // the current catalog authorizes it.
-    let every = profile.draw_every_requests.unwrap_or(1);
-    let counting = snapshot_requests.is_some_and(|count| every == 0 || count < every);
-    if (elapsed.is_some_and(|elapsed| elapsed < f64::from(profile.min_interval_seconds))
-        || counting)
-        && retained.is_some_and(|held| authorizes(&catalog, &held))
+    if holds(
+        profile.draw_every_requests,
+        profile.min_interval_seconds,
+        snapshot_requests,
+        elapsed,
+    ) && retained.is_some_and(|held| authorizes(&catalog, &held))
     {
         writeln!(output, "null")?;
     } else {
@@ -588,7 +631,18 @@ fn authorizes(catalog: &Catalog, held: &Retained) -> bool {
     })
 }
 
-fn decode<T: serde::de::DeserializeOwned>(
+pub(crate) fn holds(
+    every: Option<u32>,
+    interval: u32,
+    requests: Option<u32>,
+    elapsed: Option<f64>,
+) -> bool {
+    let every = every.unwrap_or(1);
+    requests.is_some_and(|count| every == 0 || count < every)
+        || elapsed.is_some_and(|seconds| seconds < f64::from(interval))
+}
+
+pub(crate) fn decode<T: serde::de::DeserializeOwned>(
     input: impl Read,
     limit: u64,
     name: &str,

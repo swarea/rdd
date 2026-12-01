@@ -14,7 +14,7 @@ rdd --version
 ```
 
 This installs `rdd` into Cargo's bin directory. Integrations record that
-path, so after moving or rebuilding RDD, re-run each `rdd integrate … enable`
+path, so after moving or rebuilding RDD, re-run each `rdd integrate … install`
 you use.
 
 ## 2. Spin without an agent
@@ -72,27 +72,28 @@ Pi and OpenCode can draw before every request you submit, without
 leaving the agent:
 
 ```sh
-rdd integrate pi enable
-rdd integrate opencode enable
+rdd integrate pi install
+rdd integrate opencode install
 ```
 
-Then open the agent as usual. By default RDD keeps the current model and
-draws its effort (Pi's thinking level or OpenCode's variant) and a
-strategy. Tool calls, retries, and input queued while the agent works
-keep the current draw. In Pi, `/rdd off` and `/rdd on` pause and resume
-sampling. [Pi](pi.md) · [OpenCode](opencode.md)
+Open the agent as usual. Use `/rdd on` in Pi or `/rdd-on` in OpenCode.
+For one independent request, use `/rdd once` or `/rdd-once`. Once active,
+RDD keeps the current model by default and draws its thinking level
+or variant and a strategy. Tool calls, retries, and queued input in the
+same request keep the draw. `rdd integrate <pi|opencode> enable` opts in
+to sampling by default. [Pi](pi.md) · [OpenCode](opencode.md)
 
 ## 6. Claude Code subagents and recovery
 
 ```sh
-rdd integrate claude enable
+rdd integrate claude install
 ```
 
 This adds a request module and two hooks to your Claude Code user
-settings. They stay native until a profile turns them on: a draw before
-each request you submit, a pool for new subagents, a chance of recovery
-guidance after a failed build or test, or any of these. Open a new
-Claude Code session afterwards.
+settings. Put a model pool in `rdd.json` and use `/rdd on` in a new
+Claude Code session. The profile can also enable default root sampling,
+draws for new subagents, and recovery guidance after a failed build or
+test.
 [Claude Code profile](agents.md#claude-code-delegation)
 
 ## 7. Watch the draws
@@ -108,14 +109,15 @@ draw on its instrument and lists recent decisions with their state.
 ## 8. Profiles
 
 Each integration reads `rdd.json` beside the agent's own configuration at
-every draw, so edits apply without reinstalling. Without one, RDD keeps
-the current model and leaves subagents and recovery native.
+sampling boundary, so edits apply without reinstalling. An active Pi or
+OpenCode session without a profile keeps its current model. Claude Code
+root sampling and delegation require an explicit pool.
 
 | Field | Pi | OpenCode | Claude Code | Meaning |
 | --- | --- | --- | --- | --- |
-| `models` | yes | yes | yes | Authorized models and optional efforts (Claude Code: aliases, no `provider`) |
-| `min_interval_seconds` | yes | yes | — | Hold a draw across requests for this long |
-| `draw_every_requests` | yes | yes | — | Draw at every Nth request; `0` draws once per session |
+| `models` | yes | yes | yes | Authorized models and optional efforts (Claude Code: no `provider`, Agent tool aliases for recursive delegation) |
+| `min_interval_seconds` | yes | yes | yes | Hold a draw across requests for this long |
+| `draw_every_requests` | yes | yes | yes | Draw at every Nth request, or once per session with `0` |
 | `strategies` | yes | yes | — | Your own strategy cards, drawn independently |
 | `strategy_deck` | yes | yes | — | Deal the strategy cards without repeats |
 | `requests` | — | — | yes | `sample` draws before each request you submit |
