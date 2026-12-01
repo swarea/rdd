@@ -1,0 +1,109 @@
+# Proposals and recovery
+
+```sh
+rdd spin --manual --seed 42
+rdd spin --strategy-wheel --layout focused
+rdd wheel --manual --attempts 2
+rdd wheel --json --seed 42
+```
+
+Automatic operation commits one draw. In manual mode, Enter or Space
+reveals a proposal and skips any motion already in progress. In review,
+press **A** to accept, **R** to redraw, or **P** to replay the same motion.
+Press **B** to end the intervention without launching a session, or **Esc**
+to cancel with status 130. A proposal can be accepted as soon as it appears.
+After three total draws by default, the final proposal remains available for
+acceptance, replay, bypass, or cancellation.
+
+Number keys hold the displayed dimensions. Holding Model also holds Agent.
+Holding Effort holds Model and Agent. An asterisk marks effective holds.
+Fixed and inherited settings stay off the instrument. A redraw excludes the
+current proposal and keeps every held identifier. If there is no alternative,
+the existing proposal and attempt count stay in place. Scroll the review with
+Up and Down in a short pane.
+
+`--layout auto` uses side-by-side reels when they fit. `stacked` uses a
+vertical readout and `focused` follows one reel at a time. With
+`--strategy-wheel`, the configuration reels settle before a wheel presents
+the independently sampled strategy. The two instruments share one proposal
+and one acceptance. Changing presentation keeps the draw unchanged.
+
+## Weighted decisions
+
+The recovery wheel uses four sectors with weights 4, 3, 2, and 1.
+Its manual redraw recomputes the relative weights after excluding the
+current sector. A preferred result therefore changes the distribution of
+committed decisions. For example, Isolate has a 40% first-draw chance.
+Accepting it immediately and otherwise drawing once more raises the chance
+of committing Isolate to about 71.6%. This follows from the distinct weight
+removed by each possible first result.
+
+Use `rdd wheel --sectors wheel.json` for a custom decision. A file contains
+two to nine sectors.
+
+```json
+[
+  {"id":"narrow","label":"Narrow the reproduction","weight":3},
+  {"id":"compare","label":"Compare diagnoses","weight":1}
+]
+```
+
+Weights are positive integers and default to one. A custom wheel returns
+the chosen ID and label. Its sectors carry no commands or agent permissions.
+
+## Replay
+
+Save a preview with `--json` and use `--replay FILE` on the same command.
+Agent launches require `run --dry-run` for replay. Fingerprints include
+ordered candidates, weights or strategy definitions as applicable, and
+the sampling version. Startup previews record the holds used for each
+redraw. Replay verifies the catalog and the selected identifiers.
+Seeds from version 0.2 produce the same first startup draw against an
+identical catalog. Saved previews with earlier fingerprints need a fresh
+preview using that seed.
+
+## Claude Code recovery hook
+
+Merge this one entry into your existing Claude Code settings. Replace both
+example paths with absolute paths on the machine that runs Claude Code.
+Use a private local state directory shared by your hook invocations.
+
+```json
+{
+  "hooks": {
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/absolute/path/rdd' hook claude --state-dir '/absolute/path/rdd-recovery'",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Keep one RDD entry. To disable recovery, remove that entry. You can delete
+the generated state directory after its sessions end.
+
+The hook recognizes simple foreground Cargo, Go, npm, and pytest build or
+test commands with a reported failure exit code. It skips compound commands,
+interruption, and recognizable permission, authentication, timeout, or
+rate-limit errors. An eligible event has a 50% activation chance by default.
+Adjust it with `--chance 0..100`. Outcome weights apply after activation.
+
+Each session can commit up to three decisions, separated by at least
+60 seconds. The Continue sector counts as a decision and returns no additional
+guidance. An event already committed for that session cannot be applied again.
+Per-session locks are nonblocking, so simultaneous calls contend only within
+the same host session. State contains digests and timestamps. A claim is
+recorded before the response is emitted, so interruption at that boundary
+can drop the guidance. The host receives advisory context through its hook
+response and keeps the original tool result. The hook uses no terminal
+animation or input.
+
+[Claude Code hooks](https://code.claude.com/docs/en/hooks#posttoolusefailure)
