@@ -158,8 +158,17 @@ fn receive(
 
     let session = entropy::digest(b"recovery-session-v1", &[source, session]);
     let event = entropy::digest(b"recovery-event-v1", &[&session, event_id]);
-    if !claim(&options.state_dir, &session, &event, now)? {
-        return Ok((None, None));
+    match claim(&options.state_dir, &session, &event, now)? {
+        Claim::Granted => {}
+        // A repeated delivery was decided when it was first claimed.
+        Claim::Repeated => return Ok((None, None)),
+        Claim::Limited => {
+            let mut record =
+                Record::new("claude", Moment::Recovery, State::Limited, Instrument::Dice);
+            record.session = Some(session_id);
+            record.roll = Some(percentile);
+            return Ok((None, Some(record)));
+        }
     }
 
     let wheel = Wheel::recovery();
@@ -274,7 +283,17 @@ impl Event {
     }
 }
 
-fn claim(directory: &Path, session: &[u8; 32], event: &[u8; 32], now: u64) -> io::Result<bool> {
+/// Whether a session may receive recovery for an event.
+#[derive(Debug, PartialEq, Eq)]
+enum Claim {
+    Granted,
+    /// The same event was already claimed, or is being claimed now.
+    Repeated,
+    /// The session is within its cooldown or has reached its limit.
+    Limited,
+}
+
+fn claim(directory: &Path, session: &[u8; 32], event: &[u8; 32], now: u64) -> io::Result<Claim> {
     fs::create_dir_all(directory)?;
     let mut options = OpenOptions::new();
     options.create(true).append(true).read(true);
@@ -285,7 +304,7 @@ fn claim(directory: &Path, session: &[u8; 32], event: &[u8; 32], now: u64) -> io
     }
     let mut file = options.open(directory.join(format!("{}.log", entropy::hex(session))))?;
     if !FileExt::try_lock_exclusive(&file)? {
-        return Ok(false);
+        return Ok(Claim::Repeated);
     }
     file.rewind()?;
     let mut records = Vec::new();
@@ -293,20 +312,21 @@ fn claim(directory: &Path, session: &[u8; 32], event: &[u8; 32], now: u64) -> io
         .take((SESSION_LIMIT * RECORD_SIZE + 1) as u64)
         .read_to_end(&mut records)?;
     let (records, remainder) = records.as_chunks::<RECORD_SIZE>();
-    if records.len() >= SESSION_LIMIT || !remainder.is_empty() {
-        return Ok(false);
+    if records.iter().any(|record| &record[8..] == event) {
+        return Ok(Claim::Repeated);
     }
-    for record in records {
+    let cooling = records.iter().any(|record| {
         let timestamp = u64::from_le_bytes(record[..8].try_into().unwrap());
-        if &record[8..] == event || now.saturating_sub(timestamp) < COOLDOWN_SECONDS {
-            return Ok(false);
-        }
+        now.saturating_sub(timestamp) < COOLDOWN_SECONDS
+    });
+    if records.len() >= SESSION_LIMIT || !remainder.is_empty() || cooling {
+        return Ok(Claim::Limited);
     }
     let mut record = [0; RECORD_SIZE];
     record[..8].copy_from_slice(&now.to_le_bytes());
     record[8..].copy_from_slice(event);
     file.write_all(&record)?;
-    Ok(true)
+    Ok(Claim::Granted)
 }
 
 #[cfg(test)]
@@ -359,13 +379,14 @@ mod tests {
         let first = [1; 32];
         let second = [2; 32];
         let a = [11; 32];
-        assert!(claim(&dir, &first, &a, 100).unwrap());
-        assert!(!claim(&dir, &first, &[12; 32], 120).unwrap());
-        assert!(claim(&dir, &second, &a, 120).unwrap());
-        assert!(!claim(&dir, &first, &a, 180).unwrap());
-        assert!(claim(&dir, &first, &[13; 32], 180).unwrap());
-        assert!(claim(&dir, &first, &[14; 32], 240).unwrap());
-        assert!(!claim(&dir, &first, &[15; 32], 310).unwrap());
+        assert_eq!(claim(&dir, &first, &a, 100).unwrap(), Claim::Granted);
+        assert_eq!(claim(&dir, &first, &[12; 32], 120).unwrap(), Claim::Limited);
+        assert_eq!(claim(&dir, &second, &a, 120).unwrap(), Claim::Granted);
+        assert_eq!(claim(&dir, &first, &a, 180).unwrap(), Claim::Repeated);
+        assert_eq!(claim(&dir, &first, &[13; 32], 180).unwrap(), Claim::Granted);
+        assert_eq!(claim(&dir, &first, &[14; 32], 240).unwrap(), Claim::Granted);
+        assert_eq!(claim(&dir, &first, &[15; 32], 310).unwrap(), Claim::Limited);
+        assert_eq!(claim(&dir, &first, &a, 400).unwrap(), Claim::Repeated);
         fs::remove_dir_all(dir).unwrap();
     }
 }

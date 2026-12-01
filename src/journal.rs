@@ -66,6 +66,8 @@ pub enum State {
     Declined,
     /// The settings could not be applied. The host ran without RDD.
     Unmanaged,
+    /// An activating roll met the session's cooldown or limit.
+    Limited,
 }
 
 impl State {
@@ -78,6 +80,7 @@ impl State {
             Self::Advised => "advised",
             Self::Declined => "no action",
             Self::Unmanaged => "unmanaged",
+            Self::Limited => "limited",
         }
     }
 
@@ -85,7 +88,7 @@ impl State {
     pub fn drawn(self) -> bool {
         matches!(
             self,
-            Self::Requested | Self::Configured | Self::Advised | Self::Declined
+            Self::Requested | Self::Configured | Self::Advised | Self::Declined | Self::Limited
         )
     }
 }

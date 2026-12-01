@@ -40,7 +40,8 @@ current motion. Esc or `q` closes the pane. Closing it affects no agent.
 | `held` | held | An earlier draw stays in effect within the minimum interval |
 | `overridden` | override | A native selection replaced the drawn settings |
 | `advised` | advised | Recovery guidance was sent to the agent |
-| `declined` | no action | The recovery wheel landed on Continue |
+| `declined` | no action | The recovery die did not activate, or the wheel landed on Continue |
+| `limited` | limited | The recovery die activated, but the session's cooldown or limit held the wheel back |
 | `unmanaged` | unmanaged | The settings could not be applied, so the host ran without RDD (Pi, OpenCode) |
 
 A requested or configured setting is not proof of the provider's final

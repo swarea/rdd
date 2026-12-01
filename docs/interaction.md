@@ -68,7 +68,9 @@ The Claude Code recovery hook uses a percentile die. It intervenes when
 the roll is at most the configured chance, which is exactly a chance of
 that many percent. Only then does the recovery wheel choose the
 approach, so `rdd watch` shows the die first and the wheel after it. A
-roll that does not activate is recorded too, as `no action`.
+roll that does not activate is recorded too, as `no action`, and an
+activating roll that meets the session's cooldown or limit as `limited`.
+A repeated delivery of the same failure is not recorded again.
 
 ## Strategy cards and decks
 
