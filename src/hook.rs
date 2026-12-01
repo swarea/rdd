@@ -55,12 +55,17 @@ pub fn run_profile(profile: &std::path::Path, delegate: bool) -> i32 {
             Err(error) => respond(Err(error)),
         };
     }
+    if profile.recovery_chance() == 0 {
+        return 0;
+    }
     match journal::directory() {
-        Some(state) if profile.recovery_chance() > 0 => run(Options {
+        Some(state) => run(Options {
             state_dir: state.join("recovery"),
             chance: profile.recovery_chance(),
         }),
-        _ => 0,
+        None => respond(Err(crate::agent::invalid(
+            "recovery needs a state directory. Set RDD_STATE_DIR to an absolute path",
+        ))),
     }
 }
 

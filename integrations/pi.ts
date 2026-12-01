@@ -240,9 +240,10 @@ export default function rdd(pi: ExtensionAPI) {
       }, ctx.signal);
       if (decision) {
         commitment = undefined;
-        dealt = decision.dealt ?? [];
         await apply(ctx, decision, available);
         commitment = { decision, time: performance.now(), state: "committed", selected: false, mismatch: false };
+        // A card counts as dealt only once its draw is in effect.
+        dealt = decision.dealt ?? [];
       } else if (commitment) {
         // The sampler confirmed that the held draw is still authorized.
         if (holds(ctx, commitment.decision)) {
