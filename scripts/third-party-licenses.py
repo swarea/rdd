@@ -45,5 +45,19 @@ for package in sorted(metadata["packages"], key=lambda p: (p["name"], p["version
     for path in files:
         print(f"\n--- {path.name}\n")
         print(path.read_text(errors="replace").rstrip())
+# Code linked from the toolchain rather than from crates.io.
+licenses = pathlib.Path(__file__).parent / "licenses"
+bundled = [("Rust standard library", "MIT OR Apache-2.0", "https://github.com/rust-lang/rust",
+            ["rust-MIT.txt", "rust-Apache-2.0.txt"])]
+if "musl" in target:
+    bundled.append(("musl libc", "MIT", "https://musl.libc.org", ["musl-COPYRIGHT"]))
+for name, license, source, files in bundled:
+    print("\n" + "=" * 72)
+    print(name)
+    print(f"License: {license}")
+    print(f"Source: {source}")
+    for file in files:
+        print(f"\n--- {file}\n")
+        print((licenses / file).read_text().rstrip())
 if missing:
     print("no license file found for: " + ", ".join(missing), file=sys.stderr)
