@@ -104,6 +104,9 @@ pub struct Dimension {
     pub selected: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weights: Option<Vec<u32>>,
+    /// For a deck: the number of cards in the full deck.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<usize>,
 }
 
 /// Exact identifiers of the selection, kept apart from display labels.
@@ -214,6 +217,9 @@ impl Record {
                 || dimension.weights.as_ref().is_some_and(|weights| {
                     weights.len() != dimension.labels.len() || weights.iter().all(|&w| w == 0)
                 })
+                || dimension
+                    .total
+                    .is_some_and(|total| total < dimension.labels.len() || total > MAX_LABELS)
             {
                 return Err(invalid("invalid decision dimension"));
             }
@@ -236,6 +242,7 @@ pub fn dimensions(draw: &Draw<'_>) -> Vec<Dimension> {
                 .collect(),
             selected: selection.selected.min(MAX_LABELS - 1),
             weights: None,
+            total: None,
         })
         .collect()
 }
@@ -457,6 +464,7 @@ mod tests {
             labels: vec!["a".into(), "b".into()],
             selected: 1,
             weights: Some(vec![1, 2]),
+            total: None,
         });
         assert!(record.validate().is_ok());
         record.dimensions[0].selected = 2;

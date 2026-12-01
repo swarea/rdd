@@ -40,6 +40,25 @@ impl Harness {
 pub struct Catalog {
     pub source: &'static str,
     pub agents: Vec<Agent>,
+    /// Strategy cards in presentation order. Fingerprinted separately.
+    #[serde(skip)]
+    pub strategies: Vec<Strategy>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Strategy {
+    pub name: String,
+    pub guidance: String,
+}
+
+pub fn builtin_strategies() -> Vec<Strategy> {
+    STRATEGIES
+        .iter()
+        .map(|&(name, guidance)| Strategy {
+            name: name.to_owned(),
+            guidance: guidance.to_owned(),
+        })
+        .collect()
 }
 
 #[derive(Debug, Serialize)]
@@ -178,23 +197,46 @@ impl Catalog {
                 source: "demo",
                 models,
             }],
+            strategies: builtin_strategies(),
         }
     }
 
     pub fn sample(&self, seed: u64) -> Option<Draw<'_>> {
+        self.deal(seed, &[])
+    }
+
+    /// Sample like `sample`, drawing the strategy without replacement from
+    /// the cards not yet `dealt`. An exhausted deck is reshuffled whole.
+    /// With nothing dealt, the draw equals `sample` for the same seed.
+    pub fn deal(&self, seed: u64, dealt: &[String]) -> Option<Draw<'_>> {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
         let agent = pick(&mut rng, self.agents.len())?;
         let models = &self.agents[agent].models;
         let model = pick(&mut rng, models.len())?;
+        let effort = pick(&mut rng, models[model].efforts.len());
+        let remaining = self.remaining(dealt);
+        let strategy = remaining[rng.random_range(0..remaining.len())];
         Some(Draw {
             catalog: self,
             seed,
             agent,
             model,
-            effort: pick(&mut rng, models[model].efforts.len()),
-            strategy: rng.random_range(0..STRATEGIES.len()),
+            effort,
+            strategy,
             rerolls: Vec::new(),
         })
+    }
+
+    /// Indices of the strategy cards still in the deck.
+    pub fn remaining(&self, dealt: &[String]) -> Vec<usize> {
+        let remaining = (0..self.strategies.len())
+            .filter(|&index| !dealt.contains(&self.strategies[index].name))
+            .collect::<Vec<_>>();
+        if remaining.is_empty() {
+            (0..self.strategies.len()).collect()
+        } else {
+            remaining
+        }
     }
 
     pub fn fingerprint(&self) -> String {
@@ -203,7 +245,13 @@ impl Catalog {
         let mut digest = Sha256::new();
         digest.update(b"rdd/uniform-hierarchy/v2\0");
         digest.update(serialized);
-        digest.update(serde_json::to_vec(&STRATEGIES).expect("strategies are serializable"));
+        // Built-in cards serialize exactly as the former constant did.
+        let strategies = self
+            .strategies
+            .iter()
+            .map(|strategy| (&strategy.name, &strategy.guidance))
+            .collect::<Vec<_>>();
+        digest.update(serde_json::to_vec(&strategies).expect("strategies are serializable"));
         format!("sha256:{:x}", digest.finalize())
     }
 }
@@ -232,8 +280,8 @@ pub struct ResultRecord<'a> {
     pub effort: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_effort: Option<&'a str>,
-    pub strategy: &'static str,
-    pub guidance: &'static str,
+    pub strategy: &'a str,
+    pub guidance: &'a str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rerolls: Vec<Vec<Dimension>>,
     pub applied: bool,
@@ -261,8 +309,9 @@ impl<'a> Draw<'a> {
             .map(|effort| self.model().efforts[effort].id.as_str())
     }
 
-    pub fn strategy(&self) -> (&'static str, &'static str) {
-        STRATEGIES[self.strategy]
+    pub fn strategy(&self) -> (&'a str, &'a str) {
+        let strategy = &self.catalog.strategies[self.strategy];
+        (&strategy.name, &strategy.guidance)
     }
 
     pub fn record(&self) -> ResultRecord<'a> {
@@ -327,7 +376,7 @@ impl<'a> Draw<'a> {
             let strategy = if keep_strategy {
                 self.strategy
             } else {
-                rng.random_range(0..STRATEGIES.len())
+                rng.random_range(0..self.catalog.strategies.len())
             };
             // Condition on a different proposal. Whenever an alternative exists,
             // a uniform branch with at least two choices bounds repeat odds by 1/2.
@@ -395,7 +444,12 @@ impl<'a> Draw<'a> {
         }
         dimensions.push(Selection {
             dimension: Dimension::Strategy,
-            labels: STRATEGIES.iter().map(|&(label, _)| label).collect(),
+            labels: self
+                .catalog
+                .strategies
+                .iter()
+                .map(|strategy| strategy.name.as_str())
+                .collect(),
             selected: self.strategy,
         });
         dimensions
@@ -431,6 +485,7 @@ mod tests {
     fn independently_picks_the_agent_before_a_model() {
         let demo = Catalog::demo();
         let mut catalog = Catalog {
+            strategies: builtin_strategies(),
             source: "live",
             agents: vec![
                 Agent {

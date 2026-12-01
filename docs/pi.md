@@ -63,6 +63,9 @@ to use its full Pi catalog. The model pool must also fit any active Pi
 model scope. Unavailable choices cause RDD to report an error and leave
 the request to Pi. The profile is read at each independent submission.
 
+Add `strategies` to use your own strategy cards and `strategy_deck` to deal
+them without repeats. See [strategy cards and decks](interaction.md#strategy-cards-and-decks).
+
 Set a positive `min_interval_seconds` to retain a draw across requests.
 After the interval elapses, the next independent request may draw again.
 A held draw ends early when the profile or the active model scope no longer

@@ -99,6 +99,10 @@ supported for that model. Strategy is drawn independently. Fixed and inherited
 settings stay off the reels. A dependent reel reveals its candidates once
 its parent settles.
 
+Pi and OpenCode profiles can bring their own strategy cards and deal them
+from a deck, so a session sees every card before any repeats.
+[Strategy cards and decks](docs/interaction.md#strategy-cards-and-decks)
+
 The seed is a decimal string in JSON. Previews also include a fingerprint
 of the candidate snapshot and sampling version. Replay requires the same snapshot and sampling
 version, since an agent’s catalog can change. Previews report

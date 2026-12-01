@@ -142,7 +142,7 @@ impl View {
         let back = |row: usize| -> String {
             (0..span)
                 .map(|column| {
-                    if (column + row + if time < SHUFFLE { phase } else { 0 }) % 2 == 0 {
+                    if (column + row + if time < SHUFFLE { phase } else { 0 }).is_multiple_of(2) {
                         '╱'
                     } else {
                         ' '

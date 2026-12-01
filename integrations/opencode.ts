@@ -13,6 +13,7 @@ type Decision = {
   seed?: string;
   fingerprint?: string;
   dimensions?: unknown[];
+  dealt?: string[];
 };
 
 type Commitment = { decision: Decision; time: number };
@@ -68,6 +69,8 @@ export default {
     // A drawn session waits for its execution to start. Input that arrives
     // before then belongs to the same execution.
     const pending = new Set<string>();
+    // Strategy cards dealt per session when the profile uses a deck.
+    const dealt = new Map<string, string[]>();
 
     // Report to RDD's local decision record. Observation never blocks a request.
     const record = (sessionID: string, session: Session | undefined, state: string,
@@ -123,6 +126,7 @@ export default {
             ? { provider: held.decision.provider, model: held.decision.model, effort: held.decision.effort }
             : null,
           child,
+          dealt: dealt.get(sessionID) ?? [],
         }));
         if (answer === "native") return;
         if (answer === null) {
@@ -139,6 +143,7 @@ export default {
           throw new Error("selected settings are outside OpenCode's catalog");
         }
         commitments.delete(sessionID);
+        dealt.set(sessionID, decision.dealt ?? []);
         pending.add(sessionID);
         await ctx.session.switchModel({
           sessionID,

@@ -47,6 +47,9 @@ subagent session from the same pool. The child draws once before its first
 run. A resumed child keeps its settings. With `native`, subagents use
 OpenCode's own model resolution.
 
+Add `strategies` to use your own strategy cards and `strategy_deck` to deal
+them without repeats. See [strategy cards and decks](interaction.md#strategy-cards-and-decks).
+
 Set a positive `min_interval_seconds` to hold a draw across requests in the
 same OpenCode process. A model or variant you choose during that interval
 stays in place until the next draw. A held draw ends early when the profile
