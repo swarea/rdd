@@ -95,7 +95,10 @@ pub struct Frame {
 
 #[derive(Clone, Copy)]
 pub struct Palette {
+    /// Colors, which NO_COLOR turns off.
     pub color: bool,
+    /// Bold, dim, and reverse video, which mark state and stay without color.
+    pub attributes: bool,
 }
 
 impl Palette {
@@ -118,11 +121,32 @@ impl Palette {
         self.style(code, text)
     }
 
+    /// A palette with no escape sequences at all.
+    #[cfg(test)]
+    pub fn plain() -> Self {
+        Self {
+            color: false,
+            attributes: false,
+        }
+    }
+
     fn style(self, code: &str, text: &str) -> String {
-        if self.color && !text.is_empty() {
-            format!("\x1b[{code}m{text}\x1b[0m")
+        if !self.attributes || text.is_empty() {
+            return text.to_owned();
+        }
+        // Without color, keep the attributes and drop color parameters.
+        let code = if self.color {
+            code.to_owned()
         } else {
+            code.split(';')
+                .filter(|part| !matches!(part.parse::<u8>(), Ok(30..=49 | 90..=107)))
+                .collect::<Vec<_>>()
+                .join(";")
+        };
+        if code.is_empty() {
             text.to_owned()
+        } else {
+            format!("\x1b[{code}m{text}\x1b[0m")
         }
     }
 }
@@ -402,8 +426,24 @@ mod tests {
     }
 
     #[test]
+    fn no_color_keeps_the_attributes_that_mark_state() {
+        let mono = Palette {
+            color: false,
+            attributes: true,
+        };
+        assert_eq!(mono.aperture("x", true, true), "\x1b[1;7mx\x1b[0m");
+        assert_eq!(mono.dim("x"), "\x1b[2mx\x1b[0m");
+        let color = Palette {
+            color: true,
+            attributes: true,
+        };
+        assert_eq!(color.aperture("x", true, true), "\x1b[1;36;7mx\x1b[0m");
+        assert_eq!(Palette::plain().bold("x"), "x");
+    }
+
+    #[test]
     fn dynamic_frames_fit_across_panes_with_long_unicode_labels() {
-        let palette = Palette { color: false };
+        let palette = Palette::plain();
         for size in 1..=4 {
             let reels = (0..size)
                 .map(|i| Reel::new(strip(), i, None))

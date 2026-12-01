@@ -259,7 +259,10 @@ impl Screen {
         let mut screen = Self {
             output: io::stderr().lock(),
             size,
-            palette: Palette { color },
+            palette: Palette {
+                color,
+                attributes: true,
+            },
             previous: None,
             _mode: platform::Mode::enter()?,
         };

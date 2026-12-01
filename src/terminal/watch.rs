@@ -82,6 +82,9 @@ impl Lane {
 #[derive(Default)]
 struct Stage {
     lanes: Vec<Lane>,
+    /// The lane keys act on, by host and session, so retiring lanes does
+    /// not move it.
+    focused: Option<(String, Option<String>)>,
     /// Show only the newest lane, at full width.
     focus: bool,
 }
@@ -146,6 +149,41 @@ impl Stage {
 
     fn moving(&self) -> bool {
         self.lanes.iter().any(|lane| lane.showing.moving())
+    }
+
+    fn focused_index(&self) -> Option<usize> {
+        let (host, session) = self.focused.as_ref()?;
+        self.lanes
+            .iter()
+            .position(|lane| &lane.host == host && &lane.session == session)
+    }
+
+    /// Move the focus to the next or previous lane.
+    fn cycle(&mut self, forward: bool) {
+        if self.lanes.is_empty() {
+            return;
+        }
+        let count = self.lanes.len();
+        let next = match self.focused_index() {
+            Some(index) if forward => (index + 1) % count,
+            Some(index) => (index + count - 1) % count,
+            None => count - 1,
+        };
+        let lane = &self.lanes[next];
+        self.focused = Some((lane.host.clone(), lane.session.clone()));
+    }
+
+    /// The lanes that fit, keeping the focused one in view.
+    fn shown(&self, fit: usize) -> Vec<&Lane> {
+        let start = self.lanes.len().saturating_sub(fit);
+        let mut shown = self.lanes[start..].iter().collect::<Vec<_>>();
+        if let Some(index) = self.focused_index()
+            && index < start
+            && !shown.is_empty()
+        {
+            shown[0] = &self.lanes[index];
+        }
+        shown
     }
 }
 
@@ -218,6 +256,8 @@ pub fn watch(interrupts: &Interrupts, view: &Watch) -> io::Result<i32> {
                     };
                 }
                 KeyCode::Down => cursor = cursor.and_then(|index| index.checked_sub(1)),
+                KeyCode::Tab => stage.cycle(true),
+                KeyCode::BackTab => stage.cycle(false),
                 KeyCode::Enter | KeyCode::Char(' ') => {
                     if let Some(record) = cursor
                         .and_then(|index| history.get(index))
@@ -226,6 +266,8 @@ pub fn watch(interrupts: &Interrupts, view: &Watch) -> io::Result<i32> {
                         // Inspect an earlier decision. Replay never draws again.
                         stage.replay(record.clone());
                         cursor = None;
+                    } else if let Some(index) = stage.focused_index() {
+                        stage.lanes[index].showing.skip();
                     } else {
                         for lane in &mut stage.lanes {
                             lane.showing.skip();
@@ -470,19 +512,6 @@ fn compose(
             lines,
         };
     }
-    let count = format!("{} recent", history.len());
-    let heading = "RDD / WATCH";
-    lines[0] = if width >= heading.len() + count.len() + 2 {
-        format!(
-            "{}{}{}",
-            palette.bold(heading),
-            " ".repeat(width - heading.len() - count.len()),
-            palette.dim(&count)
-        )
-    } else {
-        palette.bold(&clip(heading, width))
-    };
-
     let shown = if rows >= 10 {
         history.len().min((rows / 3).max(3))
     } else {
@@ -495,7 +524,26 @@ fn compose(
     } else {
         capacity(columns, height)
     };
-    let visible_lanes = &stage.lanes[stage.lanes.len().saturating_sub(fit)..];
+    let visible_lanes = stage.shown(fit);
+    let focused = stage.focused_index().map(|index| &stage.lanes[index]);
+    let hidden = stage.lanes.len() - visible_lanes.len();
+    let count = if hidden > 0 {
+        format!("+{hidden} lanes · {} recent", history.len())
+    } else {
+        format!("{} recent", history.len())
+    };
+    let heading = "RDD / WATCH";
+    lines[0] = if width >= heading.len() + count.len() + 2 {
+        format!(
+            "{}{}{}",
+            palette.bold(heading),
+            " ".repeat(width - heading.len() - count.len()),
+            palette.dim(&count)
+        )
+    } else {
+        palette.bold(&clip(heading, width))
+    };
+
     if visible_lanes.is_empty() {
         if height >= 1 {
             let note = if history.is_empty() {
@@ -507,8 +555,8 @@ fn compose(
         }
     } else {
         let slot = (width + 1) / visible_lanes.len();
-        for (index, lane) in visible_lanes.iter().enumerate() {
-            let current = &lane.showing;
+        for (index, lane_ref) in visible_lanes.iter().enumerate() {
+            let current = &lane_ref.showing;
             let frame = current.scene.frame(
                 (slot as u16, height as u16),
                 Some(current.elapsed()),
@@ -523,8 +571,13 @@ fn compose(
             for (offset, text) in frame.lines.into_iter().enumerate() {
                 column[top + offset - 1] = format!("{pad}{text}");
             }
+            let marker = if focused.is_some_and(|lane| std::ptr::eq(lane, *lane_ref)) {
+                "▸ "
+            } else {
+                ""
+            };
             let caption = format!(
-                "{} · {}",
+                "{marker}{} · {}",
                 session(&current.record),
                 current.record.state.label()
             );
@@ -548,7 +601,13 @@ fn compose(
 
     if shown > 0 {
         let start = rows - shown;
-        lines[start - 1] = palette.dim(&"─".repeat(width));
+        let hints = " ↑↓ history · Enter replay · Tab lane · q quit ";
+        let rule = if width >= hints.chars().count() + 4 {
+            format!("──{hints}{}", "─".repeat(width - hints.chars().count() - 2))
+        } else {
+            "─".repeat(width)
+        };
+        lines[start - 1] = palette.dim(&rule);
         let now = crate::journal::now_ms();
         let offset = cursor.map_or(0, |index| index.saturating_sub(shown - 1));
         for (row, (index, record)) in history
@@ -615,7 +674,7 @@ mod tests {
         assert_eq!(exhibit.strips[0].selected, 1);
 
         let history = VecDeque::from(vec![reels.clone(), wheel.clone()]);
-        let palette = Palette { color: false };
+        let palette = Palette::plain();
         for lanes in 1..=LANES {
             let mut stage = Stage::default();
             for index in 0..lanes {
@@ -671,5 +730,17 @@ mod tests {
             .map(|lane| lane.session.clone().unwrap())
             .collect::<Vec<_>>();
         assert_eq!(sessions, ["s0", "s2", "s3", "new"]);
+
+        // Focus moves by lane and keeps its lane in view when space is short.
+        stage.cycle(true);
+        assert_eq!(stage.focused_index(), Some(3));
+        stage.cycle(true);
+        assert_eq!(stage.focused_index(), Some(0));
+        let shown = stage.shown(2);
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[0].session.as_deref(), Some("s0"));
+        assert_eq!(shown[1].session.as_deref(), Some("new"));
+        stage.cycle(false);
+        assert_eq!(stage.focused_index(), Some(3));
     }
 }

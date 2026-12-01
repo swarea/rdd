@@ -208,7 +208,7 @@ mod tests {
 
     #[test]
     fn deck_frames_fit_and_settle_face_up_on_the_drawn_card() {
-        let palette = Palette { color: false };
+        let palette = Palette::plain();
         for labels in [
             &["Minimal"][..],
             &["Direct", "Explore", "A much longer custom card"][..],
