@@ -1,7 +1,3 @@
-use crate::sample::Reel;
-
-const PROFILE: [(f64, f64, usize); 3] = [(0.00, 0.88, 7), (0.06, 1.20, 10), (0.11, 1.54, 13)];
-
 pub struct Motion {
     start: usize,
     target: usize,
@@ -10,13 +6,18 @@ pub struct Motion {
 }
 
 impl Motion {
-    pub fn new(reel: &Reel, index: usize) -> Self {
-        let (delay, stop, travel) = PROFILE[index];
+    pub fn new(count: usize, selected: usize, index: usize, opens_after: Option<f64>) -> Self {
+        let delay = opens_after.unwrap_or(index as f64 * 0.05);
+        let stop = 0.88 + index as f64 * 0.36;
+        let travel = if opens_after.is_some() {
+            3
+        } else {
+            7 + index * 3
+        };
         // Choose a visible starting stop independent of the sample's destination.
-        let start = index % reel.labels.len();
+        let start = index % count;
         let first = start + travel;
-        let remaining =
-            (reel.target + reel.labels.len() - first % reel.labels.len()) % reel.labels.len();
+        let remaining = (selected + count - first % count) % count;
         Self {
             start,
             target: first + remaining,
@@ -46,6 +47,10 @@ impl Motion {
         self.start as f64 + (self.target - self.start) as f64 * distance / total
     }
 
+    pub fn stop(&self) -> f64 {
+        self.stop
+    }
+
     pub fn stopped(&self, elapsed: f64) -> bool {
         elapsed >= self.stop
     }
@@ -54,24 +59,24 @@ impl Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sample::Draw;
 
     #[test]
-    fn motion_advances_and_latches_in_order_at_every_target() {
-        for seed in 0..64 {
-            for (i, reel) in Draw::sample(seed).reels().iter().enumerate() {
-                let motion = Motion::new(reel, i);
+    fn motion_advances_and_latches_for_every_reel() {
+        let mut prior = None;
+        for index in 0..5 {
+            for selected in 0..13 {
+                let motion = Motion::new(13, selected, index, prior);
                 let mut last = motion.position(0.0);
-                for time in 1..200 {
-                    let next = motion.position(time as f64 * 0.01);
-                    assert!(next >= last);
-                    last = next;
+                for tick in 1..300 {
+                    let position = motion.position(tick as f64 * 0.01);
+                    assert!(position >= last);
+                    last = position;
                 }
-                assert!(!motion.stopped(motion.stop - 0.001));
-                assert!(motion.stopped(motion.stop));
-                assert_eq!(last as usize % reel.labels.len(), reel.target);
+                assert!(!motion.stopped(motion.stop() - 0.001));
+                assert_eq!(last as usize % 13, selected);
+                assert!(motion.stop() > prior.unwrap_or(0.0));
             }
+            prior = Some(Motion::new(2, 1, index, prior).stop());
         }
-        assert!(PROFILE.windows(2).all(|pair| pair[0].1 < pair[1].1));
     }
 }

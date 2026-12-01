@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 
-use crate::motion::Motion;
-use crate::sample::Draw;
-use view::{Frame, Palette, ReelView};
+use crate::interrupt::Interrupts;
+use crate::sample::Selection;
+use view::{Frame, Palette, Reel};
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(25);
 const IDLE_POLL: Duration = Duration::from_millis(100);
@@ -35,28 +35,48 @@ pub fn guidance_fits(guidance: &str) -> bool {
     })
 }
 
-pub fn show(draw: Draw, manual: bool, animated: bool) -> io::Result<Option<u8>> {
-    let interrupts = Interrupts::new()?;
+pub fn show(
+    selections: &[Selection<'_>],
+    catalog: &str,
+    manual: bool,
+    animated: bool,
+    interrupts: &Interrupts,
+) -> io::Result<Option<u8>> {
     let mut screen = match Screen::enter() {
         Ok(screen) => screen,
         // An automatic draw can still succeed on a terminal without VT support.
         Err(_) if !manual => return Ok(interrupts.status()),
         Err(error) => return Err(error),
     };
-    let result = play(draw, manual, animated, &mut screen, &interrupts);
+    let result = play(
+        selections,
+        catalog,
+        manual,
+        animated,
+        &mut screen,
+        interrupts,
+    );
     drop(screen);
     result.map(|status| interrupts.status().or(status))
 }
 
 fn play(
-    draw: Draw,
+    selections: &[Selection<'_>],
+    catalog: &str,
     manual: bool,
     animated: bool,
     screen: &mut Screen,
     interrupts: &Interrupts,
 ) -> io::Result<Option<u8>> {
-    let reels = draw.reels();
-    let motion: [Motion; 3] = std::array::from_fn(|idx| Motion::new(&reels[idx], idx));
+    let mut reels: Vec<Reel> = Vec::with_capacity(selections.len());
+    for (index, selection) in selections.iter().enumerate() {
+        let opens_after = reels
+            .iter()
+            .rev()
+            .find(|previous| selection.dimension.depends_on(previous.dimension))
+            .map(|previous| previous.motion.stop());
+        reels.push(Reel::new(selection, index, opens_after));
+    }
     let mut start = if manual { None } else { Some(Instant::now()) };
     let mut latched = None;
 
@@ -64,17 +84,14 @@ fn play(
         if let Some(status) = interrupts.status() {
             return Ok(Some(status));
         }
-        let live = start.map(|time| {
-            let elapsed = time.elapsed().as_secs_f64();
-            std::array::from_fn(|idx| ReelView::at(&reels[idx], &motion[idx], elapsed))
-        });
-        if live.is_some_and(|views| views.iter().all(|view| view.locked)) {
+        let elapsed = start.map(|time| time.elapsed().as_secs_f64());
+        if elapsed.is_some_and(|time| reels.iter().all(|reel| reel.motion.stopped(time))) {
             let since = latched.get_or_insert_with(Instant::now);
             if since.elapsed() >= LATCH_HOLD {
                 return Ok(None);
             }
         }
-        screen.render(live)?;
+        screen.render(&reels, elapsed, catalog)?;
 
         let interval = if start.is_some() {
             FRAME_INTERVAL
@@ -142,8 +159,8 @@ impl Screen {
         Ok(())
     }
 
-    fn render(&mut self, reels: Option<[ReelView<'_>; 3]>) -> io::Result<()> {
-        let frame = view::frame(self.size, reels, self.palette);
+    fn render(&mut self, reels: &[Reel], elapsed: Option<f64>, catalog: &str) -> io::Result<()> {
+        let frame = view::frame(self.size, reels, elapsed, catalog, self.palette);
         if self.previous.as_ref() == Some(&frame) {
             return Ok(());
         }
@@ -180,39 +197,5 @@ impl Drop for Screen {
     fn drop(&mut self) {
         let _ = self.output.write_all(b"\x1b[?2026l\x1b[?1049l\x1b[?25h");
         let _ = self.output.flush();
-    }
-}
-
-struct Interrupts {
-    #[cfg(unix)]
-    signal: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl Interrupts {
-    fn new() -> io::Result<Self> {
-        #[cfg(unix)]
-        {
-            use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
-            use signal_hook::flag;
-            use std::sync::{Arc, atomic::AtomicUsize};
-
-            let signal = Arc::new(AtomicUsize::new(0));
-            for number in [SIGHUP, SIGINT, SIGQUIT, SIGTERM] {
-                flag::register_usize(number, Arc::clone(&signal), number as usize)?;
-            }
-            Ok(Self { signal })
-        }
-        #[cfg(windows)]
-        Ok(Self {})
-    }
-
-    fn status(&self) -> Option<u8> {
-        #[cfg(unix)]
-        {
-            let signal = self.signal.load(std::sync::atomic::Ordering::Relaxed) as u8;
-            (signal != 0).then_some(128 + signal)
-        }
-        #[cfg(windows)]
-        None
     }
 }
