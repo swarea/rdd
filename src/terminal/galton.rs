@@ -2,6 +2,8 @@
 //! bin. Beneath the pegs, the exact distribution over bins stands as a
 //! histogram, so the landing can be read against its chance.
 
+use unicode_width::UnicodeWidthStr;
+
 use super::view::{Frame, Palette, center, clip, glyphs, place};
 
 pub struct Fall {
@@ -232,9 +234,14 @@ impl View {
         } else {
             board
         };
-        let width = width.max(board).min(available);
+        let outcome = self.outcome(settled);
+        let width = width
+            .max(board)
+            .max(outcome.width())
+            .max(hint.width())
+            .min(available);
         lines.push(String::new());
-        let outcome = center(&self.outcome(settled), width);
+        let outcome = center(&outcome, width);
         lines.push(if settled {
             palette.result(&outcome)
         } else {
@@ -251,7 +258,6 @@ impl View {
 mod tests {
     use super::*;
     use crate::galton::Board;
-    use unicode_width::UnicodeWidthStr;
 
     fn view(rows: u8, seed: u64, labels: Vec<String>) -> View {
         let board = Board::new(rows).unwrap();
