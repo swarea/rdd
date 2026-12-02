@@ -180,7 +180,10 @@ pub fn run(options: Options) -> io::Result<i32> {
         eprintln!("Now: {}", target.review(&current)?);
     }
     eprintln!("Press Enter to keep the value in brackets. Ctrl-C leaves the profile as it is.\n");
-    let Some(()) = interview(target, &mut ask, &mut next, catalog_directory.as_deref())? else {
+    let Some(()) = interview(target, &mut ask, &mut next, &|| {
+        opencode_models(catalog_directory.as_deref())
+    })?
+    else {
         eprintln!("No changes.");
         return Ok(0);
     };
@@ -271,6 +274,10 @@ fn show(target: Target, path: &Path, profile: &Value, output: &mut impl Write) -
                         (None, Some(id)) => id.to_owned(),
                         _ => "?".to_owned(),
                     };
+                    let name = match model["capsules"].as_u64() {
+                        Some(count) if count != 1 => format!("{name} ×{count}"),
+                        _ => name,
+                    };
                     match model["efforts"].as_array() {
                         Some(efforts) => format!(
                             "{name} ({})",
@@ -351,7 +358,8 @@ fn interview(
     target: Target,
     ask: &mut Ask<impl BufRead>,
     profile: &mut Value,
-    directory: Option<&Path>,
+    // The models the host lists for this configuration, when it can say.
+    discover: &dyn Fn() -> Vec<String>,
 ) -> io::Result<Option<()>> {
     let fields = profile.as_object_mut().expect("profiles are objects");
 
@@ -372,6 +380,9 @@ fn interview(
                 .collect()
         })
         .unwrap_or_default();
+    // Each listed model's earlier entry, so fields the questions do not
+    // cover stay with it.
+    let mut entries_before = std::collections::HashMap::new();
     let mut efforts_before = std::collections::HashMap::new();
     for model in fields
         .get("models")
@@ -383,6 +394,7 @@ fn interview(
             (Some(provider), Some(id)) => format!("{provider}/{id}"),
             (_, id) => id.unwrap_or_default().to_owned(),
         };
+        entries_before.insert(name.clone(), model.clone());
         if let Some(efforts) = model["efforts"].as_array() {
             efforts_before.insert(
                 name,
@@ -394,6 +406,7 @@ fn interview(
             );
         }
     }
+    let mut listed_models = Vec::new();
     let prompt = match target {
         Target::Claude => {
             eprintln!(
@@ -410,7 +423,7 @@ fn interview(
             "Models"
         }
         Target::OpenCode => {
-            let listed = opencode_models(directory);
+            let listed = discover();
             if listed.is_empty() {
                 eprintln!(
                     "Models as provider/model. Leave empty to keep each session's current model."
@@ -420,10 +433,27 @@ fn interview(
                 for model in listed.iter().take(12) {
                     eprintln!("  {model}");
                 }
-                if listed.len() > 12 {
-                    eprintln!("  … `opencode models` lists them all");
+                // A long list is searched rather than scrolled.
+                while listed.len() > 12 {
+                    let text = ask.line("Search the models (empty to go on)", "")?;
+                    if text.is_empty() {
+                        break;
+                    }
+                    let found: Vec<&String> = listed
+                        .iter()
+                        .filter(|model| model.to_lowercase().contains(&text.to_lowercase()))
+                        .collect();
+                    for model in found.iter().take(30) {
+                        eprintln!("  {model}");
+                    }
+                    match found.len() {
+                        0 => eprintln!("  none match"),
+                        count if count > 30 => eprintln!("  … and {} more", count - 30),
+                        _ => {}
+                    }
                 }
             }
+            listed_models = listed;
             "Models (provider/model)"
         }
     };
@@ -433,6 +463,13 @@ fn interview(
         .map(|item| item.trim().to_owned())
         .filter(|item| !item.is_empty())
         .collect();
+    for model in &models {
+        if !listed_models.is_empty() && !listed_models.contains(model) {
+            eprintln!(
+                "{model} is not among the models OpenCode lists here; RDD will refuse it until it is."
+            );
+        }
+    }
     let scale = match target {
         Target::Claude => Some("low, medium, high, xhigh, max; empty keeps the native effort"),
         Target::Pi => {
@@ -450,7 +487,12 @@ fn interview(
             .map(|item| item.trim().to_owned())
             .filter(|item| !item.is_empty())
             .collect();
-        let mut entry = Map::new();
+        let mut entry = entries_before
+            .get(model)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        entry.remove("efforts");
         match (target, model.split_once('/')) {
             (Target::Claude, _) => {
                 entry.insert("model".into(), json!(model));
@@ -468,6 +510,76 @@ fn interview(
             entry.insert("efforts".into(), json!(efforts));
         }
         entries.push(Value::Object(entry));
+    }
+    // Weights, and whether they form a finite pool.
+    if entries.len() > 1 {
+        let before: Vec<String> = entries
+            .iter()
+            .map(|entry| entry["capsules"].as_u64().unwrap_or(1).to_string())
+            .collect();
+        let even = before.iter().all(|count| count == "1");
+        eprintln!(
+            "Capsules weight each model, 1 to 12 in the order above, such as 3,2,1. \
+             Empty or all 1 draws them evenly."
+        );
+        let shown = if even {
+            String::new()
+        } else {
+            before.join(",")
+        };
+        let answer = ask.line("Model capsules", &shown)?;
+        let counts: Vec<u64> = if answer.is_empty() {
+            vec![1; entries.len()]
+        } else {
+            match answer
+                .split(',')
+                .map(|item| item.trim().parse::<u64>())
+                .collect::<Result<Vec<_>, _>>()
+            {
+                Ok(counts)
+                    if counts.len() == entries.len()
+                        && counts.iter().all(|c| (1..=12).contains(c)) =>
+                {
+                    counts
+                }
+                _ => {
+                    eprintln!(
+                        "Give one count from 1 to 12 for each of the {} models.",
+                        entries.len()
+                    );
+                    return Ok(None);
+                }
+            }
+        };
+        for (entry, count) in entries.iter_mut().zip(&counts) {
+            let entry = entry.as_object_mut().expect("entries are objects");
+            if *count == 1 {
+                entry.remove("capsules");
+            } else {
+                entry.insert("capsules".into(), json!(count));
+            }
+        }
+        let deck = fields.get("model_deck") == Some(&json!(true));
+        let total: u64 = counts.iter().sum();
+        let pool = ask.choose(
+            "Draw models",
+            &[
+                "independently, with chances in proportion to the capsules at every draw",
+                &format!(
+                    "from a finite pool: every {total} new draws use each model's capsules exactly once"
+                ),
+            ],
+            usize::from(deck),
+        )?;
+        set(fields, "model_deck", (pool == 1).then(|| json!(true)));
+    } else {
+        fields.remove("model_deck");
+        for entry in &mut entries {
+            entry
+                .as_object_mut()
+                .expect("entries are objects")
+                .remove("capsules");
+        }
     }
     if entries.is_empty() {
         fields.remove("models");
@@ -805,7 +917,7 @@ mod tests {
         let mut ask = Ask {
             input: io::Cursor::new(answers),
         };
-        interview(Target::OpenCode, &mut ask, &mut profile, None)
+        interview(Target::OpenCode, &mut ask, &mut profile, &Vec::new)
             .unwrap()
             .unwrap();
         assert_eq!(profile["strategies"][0]["name"], "Mine");
@@ -821,7 +933,7 @@ mod tests {
         let mut ask = Ask {
             input: io::Cursor::new("\n\n1\n1\n1\n"),
         };
-        interview(Target::OpenCode, &mut ask, &mut profile, None)
+        interview(Target::OpenCode, &mut ask, &mut profile, &Vec::new)
             .unwrap()
             .unwrap();
         for name in [
@@ -836,12 +948,45 @@ mod tests {
     }
 
     #[test]
+    fn model_capsules_and_pools_are_asked_and_other_model_fields_kept() {
+        let mut profile = json!({
+            "models": [
+                {"provider": "a", "model": "one", "capsules": 2},
+                {"provider": "b", "model": "two", "efforts": ["x"]},
+            ],
+        });
+        let listed: Vec<String> = (0..40).map(|i| format!("p/m{i}")).collect();
+        // Search once, keep both models and their efforts, capsules 3,1,
+        // a finite pool, then the defaults for the rest.
+        let answers = "m3\n\n\n\n\n3,1\n2\n1\n1\n1\n";
+        let mut ask = Ask {
+            input: io::Cursor::new(answers),
+        };
+        interview(Target::OpenCode, &mut ask, &mut profile, &|| listed.clone())
+            .unwrap()
+            .unwrap();
+        assert_eq!(profile["models"][0]["capsules"], 3);
+        assert!(profile["models"][1].get("capsules").is_none());
+        assert_eq!(profile["models"][1]["efforts"], json!(["x"]));
+        assert_eq!(profile["model_deck"], true);
+        // Back to one model: no pool, no capsules.
+        let mut ask = Ask {
+            input: io::Cursor::new("\na/one\n\n1\n1\n1\n"),
+        };
+        interview(Target::OpenCode, &mut ask, &mut profile, &|| listed.clone())
+            .unwrap()
+            .unwrap();
+        assert!(profile.get("model_deck").is_none());
+        assert!(profile["models"][0].get("capsules").is_none());
+    }
+
+    #[test]
     fn an_ended_input_leaves_without_an_answer() {
         let mut profile = json!({});
         let mut ask = Ask {
             input: io::Cursor::new("sonnet\n"),
         };
-        let error = interview(Target::Claude, &mut ask, &mut profile, None).unwrap_err();
+        let error = interview(Target::Claude, &mut ask, &mut profile, &Vec::new).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     }
 
