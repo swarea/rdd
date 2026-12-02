@@ -738,6 +738,9 @@ struct Held {
     time: Instant,
     /// Accepted requests that ran on this draw, the drawing request included.
     requests: u32,
+    /// A native model or effort choice replaced the draw; it stays until
+    /// the hold ends.
+    overridden: bool,
 }
 
 /// A rewritten `turn/start` awaiting Codex's answer.
@@ -910,11 +913,31 @@ impl Relay {
             self.pending.get_mut(&id)?.record = Some(record);
             return Some(message);
         }
-        if native_override {
-            // A native choice also ends the held draw.
-            thread.held = None;
+        let holding = thread.held.as_ref().is_some_and(|held| {
+            crate::integrate::holds(
+                self.policy.every,
+                self.policy.interval,
+                Some(held.requests),
+                Some(held.time.elapsed().as_secs_f64()),
+            )
+        });
+        if native_override || holding && thread.held.as_ref().is_some_and(|held| held.overridden) {
+            // A native choice stays for as long as the draw it replaced
+            // would have, and counts against the same hold.
             record.state = State::Overridden;
-            let _ = self.records.try_send(record);
+            match &mut thread.held {
+                Some(held) if holding => {
+                    held.overridden = true;
+                    thread.selected = None;
+                    let pending = self.pending.get_mut(&id)?;
+                    pending.record = Some(record);
+                    pending.sampled = true;
+                }
+                _ => {
+                    thread.held = None;
+                    let _ = self.records.try_send(record);
+                }
+            }
             return None;
         }
         let catalog = inventory.and_then(|inventory| inventory.catalog.as_ref());
@@ -1114,6 +1137,7 @@ impl Relay {
                                 settings,
                                 time: Instant::now(),
                                 requests: 1,
+                                overridden: false,
                             });
                         }
                         None => {
@@ -1976,7 +2000,8 @@ mod tests {
     }
 
     #[test]
-    fn a_native_change_ends_the_held_draw() {
+    fn a_native_change_stays_for_the_rest_of_the_hold() {
+        // Held for the session: the native choice stays.
         let policy = Policy {
             every: Some(0),
             ..Policy::default()
@@ -1984,10 +2009,30 @@ mod tests {
         let (mut bridge, receive) = ready(policy);
         submit(&mut bridge, 10, ("native", "high"), true);
         receive.try_recv().unwrap();
-        assert_eq!(
-            submit(&mut bridge, 11, ("picked", "low"), true),
-            ("picked".into(), "low".into())
-        );
+        for id in 11..14 {
+            assert_eq!(
+                submit(&mut bridge, id, ("picked", "low"), true),
+                ("picked".into(), "low".into())
+            );
+            assert_eq!(receive.try_recv().unwrap().state, State::Overridden);
+        }
+        // Held for two requests: the next draw comes when the hold ends.
+        let policy = Policy {
+            every: Some(2),
+            ..Policy::default()
+        };
+        let (mut bridge, receive) = ready(policy);
+        submit(&mut bridge, 10, ("native", "high"), true);
+        receive.try_recv().unwrap();
+        submit(&mut bridge, 11, ("picked", "low"), true);
+        assert_eq!(receive.try_recv().unwrap().state, State::Overridden);
+        submit(&mut bridge, 12, ("picked", "low"), true);
+        assert_eq!(receive.try_recv().unwrap().state, State::Requested);
+        // Without a hold, the native choice lasts one request.
+        let (mut bridge, receive) = ready(Policy::default());
+        submit(&mut bridge, 10, ("native", "high"), true);
+        receive.try_recv().unwrap();
+        submit(&mut bridge, 11, ("picked", "low"), true);
         assert_eq!(receive.try_recv().unwrap().state, State::Overridden);
         submit(&mut bridge, 12, ("picked", "low"), true);
         assert_eq!(receive.try_recv().unwrap().state, State::Requested);

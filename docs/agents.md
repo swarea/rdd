@@ -66,8 +66,9 @@ session without request sampling.
 
 RDD changes model and effort on new user turns in the default
 collaboration mode, including the same settings in its collaboration
-payload. A changed native model or effort takes priority for the next
-request. Plan mode, steering, tool continuations, and interruptions use
+payload. A changed native model or effort takes priority for as long as the draw
+it replaced would have held, or for the next request when every request
+draws. Plan mode, steering, tool continuations, and interruptions use
 Codex's own handling. Codex keeps its authentication, tool permissions
 and approval prompts. App Server traffic stays in memory, and the
 journal records only RDD decision metadata.

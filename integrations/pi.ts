@@ -379,7 +379,8 @@ export default function rdd(pi: ExtensionAPI) {
           ...(kept.strategy !== undefined && kept.guidance !== undefined
             ? { strategy: kept.strategy, guidance: kept.guidance } : {}),
         };
-        if (card && kept.dealt) dealt = kept.dealt;
+        // A card sent with the request is played, override or not.
+        if (kept.dealt) dealt = kept.dealt;
       }
       report(ctx, describe(commitment));
       if (card) {
