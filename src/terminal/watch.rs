@@ -566,9 +566,13 @@ fn arrange(record: &Record) -> Exhibit {
             }
             let card_context = (!context.is_empty()).then_some(context);
             // An effort drawn for a held model names the model it joins.
+            // A board alone in a narrow pane still names the model it joins:
+            // a held one, or the one a leading instrument chose.
             let board = board.map(|mut fall| {
                 if strips.is_empty() {
                     fall.context.clone_from(&record.selection.model);
+                } else if let Some(item) = decided {
+                    fall.context = Some(item.labels[item.selected].clone());
                 }
                 fall
             });
