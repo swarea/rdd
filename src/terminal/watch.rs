@@ -719,7 +719,13 @@ fn compose(
     } else {
         format!("{} recent", history.len())
     };
-    let heading = "RDD / WATCH";
+    // The heading names the tool; the count stays, as it says what the
+    // history holds.
+    let heading = if palette.heading(rows, 20) {
+        "RDD / WATCH"
+    } else {
+        ""
+    };
     lines[0] = if width >= heading.len() + count.len() + 2 {
         format!(
             "{}{}{}",

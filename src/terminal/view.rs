@@ -223,6 +223,9 @@ pub struct Palette {
     pub attributes: bool,
     /// Show key legends.
     pub hints: bool,
+    /// When to show a heading above an instrument: `None` when there is
+    /// room to spare, or always or never.
+    pub headings: Option<bool>,
 }
 
 impl Palette {
@@ -282,7 +285,14 @@ impl Palette {
             warning: None,
             attributes: false,
             hints: true,
+            headings: None,
         }
+    }
+
+    /// Whether a heading fits: always or never by preference, otherwise
+    /// when `rows` leave `spare` rows besides what the instrument needs.
+    pub fn heading(self, rows: usize, needed: usize) -> bool {
+        self.headings.unwrap_or(rows >= needed + 4)
     }
 
     /// A key legend, or nothing when legends are off.
@@ -395,7 +405,8 @@ fn wide(
         .join(&gutter);
     let rail = vec![palette.dim(&glyphs().rule.repeat(cell)); views.len()].join(&gutter);
     let mut lines = Vec::new();
-    if !observing {
+    // A tall pane has rows to spare for the heading.
+    if !observing && palette.headings.unwrap_or(tall) {
         lines.push(palette.dim(&clip(catalog, width)));
     }
     lines.extend([headings, rail.clone()]);
@@ -451,7 +462,10 @@ fn compact(
     }
 
     let mut lines = Vec::new();
-    if !observing && usize::from(rows) >= views.len() + 2 {
+    if !observing
+        && usize::from(rows) >= views.len() + 2
+        && palette.heading(usize::from(rows), views.len() + 2)
+    {
         lines.push(palette.dim(&clip(catalog, width)));
     }
     for view in views {
@@ -590,6 +604,7 @@ mod tests {
             warning: None,
             attributes: true,
             hints: true,
+            headings: None,
         };
         assert_eq!(mono.aperture("x", true, true), "\x1b[1;7mx\x1b[0m");
         assert_eq!(mono.dim("x"), "\x1b[2mx\x1b[0m");
@@ -600,6 +615,7 @@ mod tests {
             warning: None,
             attributes: true,
             hints: true,
+            headings: None,
         };
         assert_eq!(color.aperture("x", true, true), "\x1b[1;36;7mx\x1b[0m");
         assert_eq!(Palette::plain().bold("x"), "x");

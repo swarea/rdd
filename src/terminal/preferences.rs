@@ -18,6 +18,19 @@ pub struct Preferences {
     pub settle_ms: Option<u16>,
     glyphs: Glyphs,
     hints: bool,
+    headings: Headings,
+}
+
+/// Headings above instruments, such as `RDD / WATCH`. Dimension labels
+/// such as MODEL always stay: they say what each instrument decides.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Headings {
+    /// When the pane has rows to spare.
+    #[default]
+    Auto,
+    Shown,
+    Hidden,
 }
 
 /// A coherent set of colors for the instruments' roles.
@@ -57,6 +70,7 @@ impl Default for Preferences {
             settle_ms: None,
             glyphs: Glyphs::default(),
             hints: true,
+            headings: Headings::default(),
         }
     }
 }
@@ -257,6 +271,11 @@ impl Preferences {
             warning: color(warning),
             attributes: true,
             hints: self.hints,
+            headings: match self.headings {
+                Headings::Auto => None,
+                Headings::Shown => Some(true),
+                Headings::Hidden => Some(false),
+            },
         }
     }
 
@@ -286,6 +305,15 @@ impl Preferences {
                 .into(),
             ),
             ("hints", if self.hints { "on" } else { "off" }.into()),
+            (
+                "headings",
+                match self.headings {
+                    Headings::Auto => "when there is room",
+                    Headings::Shown => "shown",
+                    Headings::Hidden => "hidden",
+                }
+                .into(),
+            ),
         ]
     }
 }
@@ -344,6 +372,14 @@ mod tests {
         Preferences::default().prepare();
         assert_eq!(view::glyphs().rule, "─");
         assert!(parse(r#"{"glyphs":"braille"}"#).is_err());
+        // Headings follow the room unless chosen.
+        assert_eq!(Preferences::default().prepare().headings, None);
+        let shown = parse(r#"{"headings":"shown"}"#).unwrap().prepare();
+        assert!(shown.heading(3, 9));
+        let hidden = parse(r#"{"headings":"hidden"}"#).unwrap().prepare();
+        assert!(!hidden.heading(80, 9));
+        assert!(Palette::plain().heading(13, 9) && !Palette::plain().heading(12, 9));
+        assert!(parse(r#"{"headings":"sometimes"}"#).is_err());
         assert!(parse(r#"{"layout":"grid"}"#).is_err());
     }
 }
