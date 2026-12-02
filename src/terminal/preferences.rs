@@ -11,17 +11,48 @@ use crate::agent::invalid;
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
-    accent: Accent,
+    /// Overrides the theme's result color.
+    accent: Option<Accent>,
+    theme: Theme,
     pub speed: Speed,
     pub settle_ms: Option<u16>,
     glyphs: Glyphs,
     hints: bool,
 }
 
+/// A coherent set of colors for the instruments' roles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Theme {
+    /// Cyan results on the terminal's own colors.
+    #[default]
+    Classic,
+    /// The repository mark's red results and blue motion, legible on light
+    /// and dark backgrounds.
+    Mark,
+    /// The terminal's foreground and attributes, with a theme color only for
+    /// warnings.
+    Terminal,
+    /// Attributes only.
+    Mono,
+}
+
+impl Theme {
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Mark => "mark",
+            Self::Terminal => "terminal",
+            Self::Mono => "mono",
+        }
+    }
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            accent: Accent::default(),
+            accent: None,
+            theme: Theme::default(),
             speed: Speed::default(),
             settle_ms: None,
             glyphs: Glyphs::default(),
@@ -206,12 +237,24 @@ impl Preferences {
             Glyphs::Unicode => &view::UNICODE,
             Glyphs::Ascii => &view::ASCII,
         });
+        let (result, motion, held, warning) = match self.theme {
+            Theme::Classic => (Some(Color::Theme(36)), None, None, Some(Color::Theme(33))),
+            Theme::Mark => (
+                Some(Color::Rgb(226, 42, 46)),
+                Some(Color::Rgb(36, 96, 214)),
+                Some(Color::Rgb(122, 134, 168)),
+                Some(Color::Theme(33)),
+            ),
+            Theme::Terminal => (None, None, None, Some(Color::Theme(33))),
+            Theme::Mono => (None, None, None, None),
+        };
+        let result = self.accent.map_or(result, Accent::color);
+        let color = |role: Option<Color>| role.filter(|_| !no_color());
         Palette {
-            accent: if no_color() {
-                None
-            } else {
-                self.accent.color()
-            },
+            accent: color(result),
+            motion: color(motion),
+            held: color(held),
+            warning: color(warning),
             attributes: true,
             hints: self.hints,
         }
@@ -219,11 +262,14 @@ impl Preferences {
 
     /// The effective settings, one per line.
     pub fn describe(&self) -> Vec<(&'static str, String)> {
-        let mut accent = self.accent.describe();
-        if no_color() && self.accent != Accent::Terminal {
+        let mut accent = self
+            .accent
+            .map_or_else(|| "from the theme".to_owned(), Accent::describe);
+        if no_color() && self.theme != Theme::Mono {
             accent.push_str(" (NO_COLOR uses terminal colors)");
         }
         vec![
+            ("theme", self.theme.describe().into()),
             ("accent", accent),
             ("speed", self.speed.describe().into()),
             (
@@ -260,14 +306,17 @@ mod tests {
     fn accents_accept_names_indices_and_hex() {
         assert_eq!(
             parse(r#"{"accent":"amber"}"#).unwrap().accent,
-            Accent::Amber
+            Some(Accent::Amber)
         );
         assert_eq!(
-            parse(r#"{"accent":208}"#).unwrap().accent.color(),
+            parse(r#"{"accent":208}"#).unwrap().prepare().accent,
             Some(Color::Indexed(208))
         );
         assert_eq!(
-            parse(r##"{"accent":"#FF5f00"}"##).unwrap().accent.color(),
+            parse(r##"{"accent":"#FF5f00","theme":"mark"}"##)
+                .unwrap()
+                .prepare()
+                .accent,
             Some(Color::Rgb(255, 95, 0))
         );
         for bad in [
@@ -277,6 +326,12 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
+        // Themes set every role; mono sets none, and an accent still wins.
+        let mark = parse(r#"{"theme":"mark"}"#).unwrap().prepare();
+        assert!(mark.motion.is_some() && mark.held.is_some());
+        let mono = parse(r#"{"theme":"mono"}"#).unwrap().prepare();
+        assert!(mono.accent.is_none() && mono.warning.is_none());
+        assert!(parse(r#"{"theme":"neon"}"#).is_err());
     }
 
     #[test]

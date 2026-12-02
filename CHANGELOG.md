@@ -8,6 +8,9 @@ links the pull requests that introduced it.
 
 ### Added
 
+- Presentation themes (`classic`, `mark`, `terminal`, `mono`) color
+  settled results, motion, held settings, and warnings; `rdd watch`
+  marks held and overridden lanes.
 - Strategy capsule pools: `capsules` gives a strategy several capsules,
   dealt without replacement with `strategy_deck` or used as weights
   without it. `rdd watch` shows the pool depleting, and `rdd capsules`

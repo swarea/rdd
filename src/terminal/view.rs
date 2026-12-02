@@ -211,8 +211,14 @@ impl Color {
 
 #[derive(Clone, Copy)]
 pub struct Palette {
-    /// Accent for a settled result. NO_COLOR clears it.
+    /// Accent for a settled result. NO_COLOR clears every color.
     pub accent: Option<Color>,
+    /// The aperture of an instrument in motion.
+    pub motion: Option<Color>,
+    /// Settings kept from an earlier draw.
+    pub held: Option<Color>,
+    /// Overridden, unmanaged, or mismatched settings.
+    pub warning: Option<Color>,
     /// Bold, dim, and reverse video, which mark state and stay without color.
     pub attributes: bool,
     /// Show key legends.
@@ -233,10 +239,27 @@ impl Palette {
     }
 
     pub fn aperture(self, text: &str, locked: bool, open: bool) -> String {
-        if locked {
-            self.highlight(text, true)
-        } else {
-            self.style(if open { "7" } else { "2" }, text)
+        match (locked, open, self.motion) {
+            (true, _, _) => self.highlight(text, true),
+            (false, true, Some(color)) => self.style(&format!("{};7", color.sgr()), text),
+            (false, true, None) => self.style("7", text),
+            (false, false, _) => self.style("2", text),
+        }
+    }
+
+    /// Settings kept from an earlier draw.
+    pub fn held(self, text: &str) -> String {
+        match self.held {
+            Some(color) => self.style(&color.sgr(), text),
+            None => self.dim(text),
+        }
+    }
+
+    /// Something that did not go as drawn.
+    pub fn warning(self, text: &str) -> String {
+        match self.warning {
+            Some(color) => self.style(&format!("1;{}", color.sgr()), text),
+            None => self.bold(text),
         }
     }
 
@@ -254,6 +277,9 @@ impl Palette {
     pub fn plain() -> Self {
         Self {
             accent: None,
+            motion: None,
+            held: None,
+            warning: None,
             attributes: false,
             hints: true,
         }
@@ -559,6 +585,9 @@ mod tests {
     fn no_color_keeps_the_attributes_that_mark_state() {
         let mono = Palette {
             accent: None,
+            motion: None,
+            held: None,
+            warning: None,
             attributes: true,
             hints: true,
         };
@@ -566,6 +595,9 @@ mod tests {
         assert_eq!(mono.dim("x"), "\x1b[2mx\x1b[0m");
         let color = Palette {
             accent: Some(Color::Theme(36)),
+            motion: None,
+            held: None,
+            warning: None,
             attributes: true,
             hints: true,
         };
