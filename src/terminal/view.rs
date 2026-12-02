@@ -541,6 +541,26 @@ pub fn clean_label(label: &str) -> String {
         .collect()
 }
 
+/// Center lines that may carry styles in `width` columns, by their visible
+/// width, and return the narrowest width that holds them all.
+pub fn center_lines(lines: &mut [String], width: usize) -> usize {
+    let width = lines
+        .iter()
+        .map(|line| visible(line))
+        .max()
+        .unwrap_or(0)
+        .min(width);
+    for line in lines.iter_mut() {
+        let padding = width.saturating_sub(visible(line));
+        *line = format!(
+            "{}{line}{}",
+            " ".repeat(padding / 2),
+            " ".repeat(padding - padding / 2)
+        );
+    }
+    width
+}
+
 pub fn center(text: &str, width: usize) -> String {
     let text = clip(text, width);
     let padding = width - text.width();

@@ -4,7 +4,7 @@
 
 use unicode_width::UnicodeWidthStr;
 
-use super::view::{Frame, Palette, center, clip, glyphs, place};
+use super::view::{Frame, Palette, center, center_lines, clip, glyphs, place};
 
 pub struct Step {
     /// The dimension this walk decides, for an effort.
@@ -160,7 +160,11 @@ impl View {
             } else {
                 String::new()
             };
-            let mut lines = vec![clip(&format!("{from} {step} {to}"), width)];
+            let mut lines = Vec::new();
+            if let Some(context) = self.step.context.as_deref().filter(|_| size.1 >= 3) {
+                lines.push(palette.dim(&clip(context, width)));
+            }
+            lines.push(clip(&format!("{from} {step} {to}"), width));
             if size.1 >= 2 {
                 let outcome = clip(&self.outcome(settled), width);
                 lines.push(if settled {
@@ -169,6 +173,8 @@ impl View {
                     palette.dim(&outcome)
                 });
             }
+            lines.truncate(usize::from(size.1));
+            let width = center_lines(&mut lines, width);
             return place(size, width, lines);
         }
 
@@ -176,7 +182,8 @@ impl View {
             |position: f64| 1 + (position * cell as f64 + cell as f64 / 2.0).round() as usize;
         let mut lines = Vec::new();
         if let Some(context) = &self.step.context {
-            lines.push(palette.dim(&clip(context, available.min(track.max(context.width())))));
+            // Centered on the track, as the result below it is.
+            lines.push(palette.dim(&center(context, track.min(available))));
         }
         // The coin sits above the effort the walk stood on.
         let mut coin = vec![String::from(" "); track];

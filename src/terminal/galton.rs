@@ -4,7 +4,7 @@
 
 use unicode_width::UnicodeWidthStr;
 
-use super::view::{Frame, Palette, center, clip, glyphs, place};
+use super::view::{Frame, Palette, center, center_lines, clip, glyphs, place};
 
 pub struct Fall {
     /// The dimension this board decides and its hold key, for an effort.
@@ -191,7 +191,11 @@ impl View {
                 .map(|&right| if right { "R" } else { "L" })
                 .collect::<Vec<_>>()
                 .join(" ");
-            let mut lines = vec![clip(&format!("{} {path}", glyph.ball), width)];
+            let mut lines = Vec::new();
+            if let Some(context) = self.fall.context.as_deref().filter(|_| size.1 >= 3) {
+                lines.push(palette.dim(&clip(context, width)));
+            }
+            lines.push(clip(&format!("{} {path}", glyph.ball), width));
             if size.1 >= 2 {
                 let outcome = clip(&self.outcome(settled), width);
                 lines.push(if settled {
@@ -200,6 +204,8 @@ impl View {
                     palette.dim(&outcome)
                 });
             }
+            lines.truncate(usize::from(size.1));
+            let width = center_lines(&mut lines, width);
             return place(size, width, lines);
         }
 
@@ -207,7 +213,8 @@ impl View {
         let ball = elapsed.is_some().then(|| (step, column(self.offset(step))));
         let mut lines = Vec::new();
         if let Some(context) = &self.fall.context {
-            lines.push(palette.dim(&clip(context, available.min(board.max(context.width())))));
+            // Centered on the board, as the result below it is.
+            lines.push(palette.dim(&center(context, board.min(available))));
         }
         for row in 0..=rows {
             let mut cells = vec![String::from(" "); board];
