@@ -202,11 +202,18 @@ prompts you submit at the terminal, through Remote Control, or through
 the SDK. A turn started by a background-task notification, a scheduled
 task, or another session draws model and effort only and leaves the deck
 as it was. A held draw sends its
-strategy again with each request it covers. `strategies` replaces the
+strategy again with each request it covers, with the card's current
+guidance. If the held draw has no card, because a notification started
+it, or its card left the profile, the next prompt you submit gets a new
+card and keeps the model and effort. `"strategy_draws": "every_request"`
+deals a new card for every prompt even while `draw_every_requests` or
+`min_interval_seconds` holds the model. `strategies` replaces the
 built-in cards and `strategy_deck` deals them without repeats within a
-conversation, as for Pi and OpenCode. A root turn whose prompt the
-module did not see at submission draws model and effort only, and the
-journal records a strategy only for a request that carried its guidance.
+conversation, as for Pi and OpenCode. A card leaves the deck once its
+guidance reaches a model request. A root turn whose prompt the module
+did not see at submission draws model and effort only, and the journal
+records a strategy only for a request that carried its guidance, also
+when a native model choice then overrides the draw.
 `recovery_chance` enables the
 [recovery hook](interaction.md#claude-code-recovery-hook) for that share of
 eligible failures and defaults to 0.

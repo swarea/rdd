@@ -14,7 +14,20 @@ type Decision = {
 
 type Settings = { model: string; effort?: string | number };
 type Held = { decision: Decision; time: number; requests: number; native?: Settings };
-type Turn = { held: Held; fresh: boolean; baseline?: Settings; overridden?: boolean; guided?: boolean };
+/** The sampler keeps the model and effort and supplies the strategy. */
+type Kept = { held: true; strategy?: Decision["strategy"]; dimensions?: unknown[]; dealt?: string[]; seed?: string };
+type Turn = {
+  held: Held;
+  fresh: boolean;
+  /** A card was dealt for this request although the model is held. */
+  card?: boolean;
+  /** The deck once this request's card is played. */
+  dealt?: string[];
+  baseline?: Settings;
+  overridden?: boolean;
+  guided?: boolean;
+};
+type Pending = { text: string; draw: Promise<Turn | undefined> };
 type Context = Parameters<Hook<"turn.start">>[0];
 type Activation = "default" | "on" | "off" | "once";
 
@@ -108,13 +121,22 @@ function decide(s: State, $: Context, strategy: boolean, alive: () => boolean) {
       if (run.exitCode !== 0) {
         throw new Error(run.stderr.trim().split("\n").at(-1) || "the sampler failed");
       }
-      const answer = JSON.parse(run.stdout) as Decision | "native" | null;
+      const answer = JSON.parse(run.stdout) as Decision | Kept | "native" | null;
       if (answer === "native") return;
-      if (answer === null) {
+      if (answer === null || "held" in answer) {
         if (!previous) throw new Error("sampler held a draw that this session does not have");
-        return { held: { ...previous, requests: previous.requests + 1 }, fresh: false };
+        const card = answer?.dimensions !== undefined;
+        const decision: Decision = answer === null ? previous.decision : {
+          ...previous.decision,
+          strategy: answer.strategy,
+          ...(card ? { dimensions: answer.dimensions, seed: answer.seed } : {}),
+        };
+        return {
+          held: { ...previous, decision, requests: previous.requests + 1 },
+          fresh: false, card, dealt: answer?.dealt,
+        };
       }
-      return { held: { decision: answer, time: Date.now(), requests: 1 }, fresh: true };
+      return { held: { decision: answer, time: Date.now(), requests: 1 }, fresh: true, dealt: answer.dealt };
     } catch (error) {
       if (alive()) {
         $.ui.status(`RDD unmanaged · ${error instanceof Error ? error.message : "sampler unavailable"}`);
@@ -128,9 +150,6 @@ function decide(s: State, $: Context, strategy: boolean, alive: () => boolean) {
 export const register: Register = (on) => {
   const s: State = { mode: "default", held: undefined, reset: false, firstRequest: true, dealt: [] };
   const turns = new Map<string, Promise<Turn | undefined>>();
-  // The draw made when an idle session accepted a prompt, for the turn that
-  // prompt starts next.
-  let submitted: Promise<Turn | undefined> | undefined;
 
 
   on("session.start", async ($, e, next) => {
@@ -180,6 +199,11 @@ export const register: Register = (on) => {
     return { text: `RDD installed. Request sampling ${summary}.` };
   });
 
+  // Draws made when an idle conversation accepted a prompt, for the turn that
+  // prompt starts. The text identifies it, unless another hook rewrote it.
+  let pending: Pending[] = [];
+  const waiting = (draw: Promise<Turn | undefined>) => pending.some((entry) => entry.draw === draw);
+
   // A prompt that starts a new main-loop turn draws here, so the strategy can
   // travel beside it as context the user does not see. Subagents receive
   // their prompts through agent.spawn and never pass this hook, and a prompt
@@ -189,18 +213,17 @@ export const register: Register = (on) => {
     // peer messages that start a turn draw model and effort at turn.start.
     const own = e.origin.kind === "composer" || e.origin.kind === "bridge" || e.origin.kind === "sdk";
     if (!own || e.command || e.isMeta || e.turnId !== undefined || e.text === "") return next(e);
-    const draw: Promise<Turn | undefined> = decide(s, $, true, () => submitted === draw);
-    submitted = draw;
+    const draw: Promise<Turn | undefined> = decide(s, $, true, () => waiting(draw));
+    if (pending.length >= 8) pending = [];
+    pending.push({ text: e.text, draw });
     const turn = await draw;
     const advice = turn && guidance(turn.held.decision);
-    const entered = await next(advice && submitted === draw
-      ? { ...e, context: [...(e.context ?? []), advice] } : e);
+    const attach = advice !== undefined && waiting(draw);
+    const entered = await next(attach ? { ...e, context: [...(e.context ?? []), advice] } : e);
     if (entered.drop !== undefined) {
-      if (submitted === draw) submitted = undefined;
-    } else if (turn && advice) {
+      pending = pending.filter((entry) => entry.draw !== draw);
+    } else if (turn && attach) {
       turn.guided = true;
-      // Only a played card leaves the deck.
-      if (turn.fresh && turn.held.decision.dealt) s.dealt = turn.held.decision.dealt;
     }
     return entered;
   });
@@ -215,8 +238,9 @@ export const register: Register = (on) => {
       return next(e);
     }
     // A turn whose prompt was not seen at submission draws without guidance.
-    const draw = submitted ?? decide(s, $, false, () => turns.has(turnId) && !next.signal.aborted);
-    submitted = undefined;
+    const matched = pending.find((entry) => entry.text === e.text) ?? (pending.length === 1 ? pending[0] : undefined);
+    pending = [];
+    const draw = matched?.draw ?? decide(s, $, false, () => turns.has(turnId) && !next.signal.aborted);
     turns.set(turnId, draw);
     await draw;
     if (!next.signal.aborted && turns.get(turnId) === draw) {
@@ -236,6 +260,8 @@ export const register: Register = (on) => {
       turn.baseline = { model: e.model, effort: e.effort };
       if (turn.fresh) turn.held.native = turn.baseline;
       s.held = turn.held;
+      // A card is played once its guidance reaches a model request.
+      if (turn.guided && turn.dealt) s.dealt = turn.dealt;
     }
     const baseline = turn.baseline!;
     const original = turn.held.native;
@@ -244,12 +270,13 @@ export const register: Register = (on) => {
     // If the host changes the input model mid-turn, leave that path to it.
     const native = overridden || e.model !== baseline.model;
     if (first || (native && !turn.overridden)) {
-      const state = native ? "overridden" : turn.fresh ? "requested" : "held";
+      const state = native ? "overridden" : turn.fresh || turn.card ? "requested" : "held";
       $.ui.status(native ? "RDD · native override"
         : `RDD · ${turn.fresh ? "" : "held · "}${decision.model}${decision.effort ? ` · ${decision.effort}` : ""}`);
       record(() => $.session.id(), (stdin) =>
         $.process.run([installation.program, "__record"], { timeoutMs: 3000, stdin }), state, decision,
-        turn.guided === true && !native);
+        // Guidance already sent stays with the request after a native override.
+        turn.guided === true);
     }
     turn.overridden ||= native;
     if (turn.overridden) return yield* next(e);
@@ -270,7 +297,7 @@ export const register: Register = (on) => {
 
   on("session.end", async ($, e, next) => {
     turns.clear();
-    submitted = undefined;
+    pending = [];
     s.dealt = [];
     s.held = undefined;
     s.mode = "default";

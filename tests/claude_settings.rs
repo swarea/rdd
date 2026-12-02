@@ -394,8 +394,47 @@ fn request_strategies_are_opt_in_and_dealt_from_a_deck() {
         ),
     )
     .unwrap();
-    assert_eq!(hold("Tests"), Value::Null);
-    assert_eq!(hold("Retired")["strategy"]["name"], "Tests");
+    // The held card keeps its current guidance without a new card.
+    let kept = hold("Tests");
+    assert_eq!(kept["held"], true);
+    assert_eq!(kept["strategy"]["guidance"], "Write the test first.");
+    assert!(kept.get("dimensions").is_none());
+    // A retired card, or a held draw that carried none, gets a new card
+    // while the model and effort stay.
+    let replaced = hold("Retired");
+    assert_eq!(replaced["held"], true);
+    assert_eq!(replaced["strategy"]["name"], "Tests");
+    assert!(replaced.get("model").is_none());
+    assert_eq!(replaced["dimensions"][0]["name"], "strategy");
+    let none = answer(json!({"strategy":true,"requests_since":1,
+        "retained":{"model":"sonnet","effort":null}}));
+    assert_eq!(none["strategy"]["name"], "Tests");
+    // Without guidance to send, a hold stays a plain hold.
+    assert_eq!(
+        answer(json!({"strategy":false,"requests_since":1,
+            "retained":{"model":"sonnet","effort":null,"strategy":"Tests"}})),
+        Value::Null
+    );
+    // Dealing every request keeps the model but never the card.
+    fs::write(
+        &profile,
+        format!(
+            r#"{{{models},"request_strategies":true,"strategy_draws":"every_request",
+            "draw_every_requests":0,"strategy_deck":true,"strategies":[
+            {{"name":"Tests","guidance":"Write the test first."}},
+            {{"name":"Sketch","guidance":"Sketch the change."}}]}}"#
+        ),
+    )
+    .unwrap();
+    let dealt = hold("Tests");
+    assert_eq!(dealt["held"], true);
+    assert_eq!(dealt["dimensions"][0]["name"], "deck");
+    fs::write(
+        &profile,
+        format!(r#"{{{models},"strategy_draws":"every_request"}}"#),
+    )
+    .unwrap();
+    assert!(!draw(json!({})).status.success());
 }
 
 /// Claude Code loads a module only when `$` is passed to functions declared

@@ -121,6 +121,7 @@ root sampling and delegation require an explicit pool.
 | `strategies` | yes | yes | yes | Your own strategy cards, drawn independently |
 | `strategy_deck` | yes | yes | yes | Deal the strategy cards without repeats |
 | `request_strategies` | — | — | yes | Draw a strategy for each sampled root request |
+| `strategy_draws` | — | — | yes | `every_request` deals a new card per prompt while the model is held |
 | `requests` | — | — | yes | `sample` draws before each request you submit |
 | `delegation` | — | yes | yes | `recursive` draws for each new subagent |
 | `redraw_after_seconds` | — | yes | — | Redraw a long request at the next tool boundary |
