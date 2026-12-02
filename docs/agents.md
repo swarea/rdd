@@ -202,8 +202,10 @@ Use `/rdd` to inspect root request sampling, `/rdd on` to enable it in
 this conversation, or `/rdd once` to sample the next request and then turn
 it off. `/rdd off` pauses root sampling. `/rdd pause` suspends RDD
 request sampling, delegation, and recovery for this conversation.
-`/rdd default` restores the profile. Session overrides reset on a new
-or resumed conversation.
+`/rdd default` restores the profile. `/rdd profile NAME` uses
+`rdd.NAME.json` for this conversation, including its subagent and recovery
+hooks; see [Named profiles](getting-started.md#named-profiles). Session
+overrides reset on a new or resumed conversation.
 `"requests": "sample"` enables root sampling by default.
 
 The module passes the selected model and effort at each model step of a

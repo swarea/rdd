@@ -383,6 +383,43 @@ impl Profile {
     }
 }
 
+/// A named profile: `rdd.<name>.json` beside the default `rdd.json`.
+/// Names are short and plain, so they never reach another path.
+pub(crate) fn named_profile(default: &Path, name: &str) -> io::Result<PathBuf> {
+    let valid = (1..=32).contains(&name.len())
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+    if !valid {
+        return Err(invalid(
+            "a profile name has 1 to 32 lowercase letters, digits, - or _",
+        ));
+    }
+    Ok(default.with_file_name(format!("rdd.{name}.json")))
+}
+
+/// The profiles beside a default `rdd.json`, by name.
+pub(crate) fn profile_names(default: &Path) -> Vec<String> {
+    let mut names: Vec<String> = default
+        .parent()
+        .and_then(|directory| fs::read_dir(directory).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let file = entry.file_name().into_string().ok()?;
+            let name = file.strip_prefix("rdd.")?.strip_suffix(".json")?.to_owned();
+            named_profile(default, &name).ok().map(|_| name)
+        })
+        .collect();
+    names.sort();
+    names
+}
+
 /// Where a host's profile lives, beside its own configuration.
 pub(crate) fn profile_path(host: Host, explicit: Option<PathBuf>) -> io::Result<PathBuf> {
     Ok(host.directory(explicit)?.join("rdd.json"))
@@ -578,9 +615,13 @@ impl Snapshot {
 /// Answer one request from a host extension on stdout: `"native"` leaves the
 /// request to the host, `null` keeps the held draw, and a record is a fresh
 /// draw with the reels that present it.
-pub fn draw(host: Host, path: &Path) -> io::Result<i32> {
+pub fn draw(host: Host, path: &Path, named: bool) -> io::Result<i32> {
     let profile: Profile = match File::open(path) {
         Ok(file) => decode(file, 64 * 1024, &format!("{} profile", host.label()))?,
+        // A chosen profile must exist rather than quietly become the defaults.
+        Err(error) if error.kind() == io::ErrorKind::NotFound && named => {
+            return Err(invalid(format!("no profile at {}", path.display())));
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Profile::default(),
         Err(error) => return Err(error),
     };

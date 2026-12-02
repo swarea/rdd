@@ -22,6 +22,8 @@ session is idle again, switches back to the model and variant it had
 before, unless you chose another during the request or OpenCode no
 longer offers them. These commands take effect at the next request boundary
 and are local to the native session ID while the plugin is loaded.
+`/rdd-profile-NAME` switches the session to `rdd.NAME.json`; see
+[Named profiles](getting-started.md#named-profiles).
 Disabling leaves the session's stored model and variant in place. Use
 `rdd watch` to see each draw and its state.
 

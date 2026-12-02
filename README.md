@@ -95,7 +95,9 @@ pool and offers separate profile switches for subagents and recovery.
 `rdd configure <claude|pi|opencode>` sets up the profile, `rdd.json`,
 through a few questions: the model pool, how efforts are chosen, how
 long a draw holds, whether effort and strategy are drawn again while the
-model is held, and strategy decks or capsule pools. `rdd codex-live
+model is held, and strategy decks or capsule pools. Named profiles sit
+beside it, and a conversation can switch to one with `/rdd profile NAME`
+without affecting others. `rdd codex-live
 control` changes sampling in a running Codex session.
 [Getting started](docs/getting-started.md) walks through each step.
 

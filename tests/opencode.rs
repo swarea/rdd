@@ -565,3 +565,50 @@ fn a_held_model_survives_the_loss_of_its_previous_effort() {
     let value = decision(&draw("pi", &profile, catalog));
     assert!(value.get("held").is_none() && value["model"].is_string());
 }
+
+#[test]
+fn a_named_profile_is_drawn_from_only_when_it_exists() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    std::fs::write(
+        scratch.path().join("rdd.plain.json"),
+        r#"{"models":[{"provider":"fixture","model":"m1","efforts":["thinking"]}]}"#,
+    )
+    .unwrap();
+    let named = |name: &str| {
+        let mut child = rdd()
+            .args(["__pi-draw"])
+            .arg(&profile)
+            .args(["--profile", name])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = writeln!(
+            child.stdin.take().unwrap(),
+            "{}",
+            snapshot(false, Value::Null)
+        );
+        child.wait_with_output().unwrap()
+    };
+    for _ in 0..10 {
+        assert_eq!(decision(&named("plain"))["effort"], "thinking");
+    }
+    // The default name is the default profile, missing or not.
+    let efforts: std::collections::BTreeSet<_> = (0..30)
+        .map(|_| {
+            decision(&named("default"))["effort"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert!(efforts.len() > 1, "{efforts:?}");
+    let missing = named("gone");
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("rdd.gone.json"));
+    for bad in ["../x", "Upper", "", "a.b"] {
+        assert!(!named(bad).status.success(), "{bad}");
+    }
+}

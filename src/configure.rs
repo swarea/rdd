@@ -26,6 +26,12 @@ pub struct Options {
     pub target: Target,
     pub location: Option<PathBuf>,
     pub show: bool,
+    /// List the named profiles beside the default one.
+    pub list: bool,
+    /// Work on `rdd.<name>.json` instead of the default `rdd.json`.
+    pub profile: Option<String>,
+    /// Start from this profile's contents (`default` for `rdd.json`).
+    pub from: Option<String>,
     pub set: Vec<(String, Value)>,
     pub unset: Vec<String>,
 }
@@ -45,6 +51,14 @@ impl Target {
             Self::Pi => "--agent-dir",
             Self::OpenCode => "--config-dir",
             Self::Claude => "--settings",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Pi => "pi",
+            Self::OpenCode => "opencode",
+            Self::Claude => "claude",
         }
     }
 
@@ -82,15 +96,59 @@ impl Target {
 pub fn run(options: Options) -> io::Result<i32> {
     let target = options.target;
     let catalog_directory = options.location.clone();
-    let path = target.path(options.location)?;
+    let default = target.path(options.location)?;
+    let mut output = io::stdout().lock();
+    if options.list {
+        return list(target, &default, &mut output).map(|()| 0);
+    }
+    let named = |name: &str| -> io::Result<PathBuf> {
+        if name == "default" {
+            Ok(default.clone())
+        } else {
+            crate::integrate::named_profile(&default, name)
+        }
+    };
+    let path = match &options.profile {
+        Some(name) => named(name)?,
+        None => default.clone(),
+    };
     let before = fs::read(&path).ok();
     let current = read(&path)?;
-    let mut output = io::stdout().lock();
     if options.show {
+        if path != default && before.is_none() {
+            return Err(invalid(format!(
+                "no profile {}; create it with rdd configure {} --profile {}",
+                path.display(),
+                target.name(),
+                options.profile.as_deref().unwrap_or_default()
+            )));
+        }
         show(target, &path, &current, &mut output)?;
         return Ok(0);
     }
     let mut next = current.clone();
+    if let Some(source) = &options.from {
+        let source = named(source)?;
+        if source != default && !source.exists() {
+            return Err(invalid(format!("no profile at {}", source.display())));
+        }
+        next = read(&source)?;
+    }
+    let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
+    // A copy without questions must not replace an existing profile.
+    if options.from.is_some() && !interactive && before.is_some() {
+        return Err(invalid(format!(
+            "{} exists; edit it, or remove it before copying another profile over it",
+            path.display()
+        )));
+    }
+    if options.from.is_some() && !interactive && options.set.is_empty() && options.unset.is_empty()
+    {
+        let summary = target.review(&next)?;
+        write(&path, &next)?;
+        writeln!(output, "{}\n{summary}", path.display())?;
+        return Ok(0);
+    }
     if !options.set.is_empty() || !options.unset.is_empty() {
         let fields = next.as_object_mut().expect("profiles are objects");
         for (name, value) in options.set {
@@ -104,9 +162,9 @@ pub fn run(options: Options) -> io::Result<i32> {
         writeln!(output, "{}\n{summary}", path.display())?;
         return Ok(0);
     }
-    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+    if !interactive {
         return Err(invalid(
-            "rdd configure asks questions in a terminal; use --show, --set, or --unset otherwise",
+            "rdd configure asks questions in a terminal; use --show, --set, --unset, or --from otherwise",
         ));
     }
     let mut ask = Ask {
@@ -158,6 +216,32 @@ pub fn run(options: Options) -> io::Result<i32> {
     write(&path, &next)?;
     eprintln!("Written. Integrations read it at the next request.");
     Ok(0)
+}
+
+/// The default profile and the named ones beside it, each in one line.
+fn list(target: Target, default: &Path, output: &mut impl Write) -> io::Result<()> {
+    let describe = |path: &Path| match read(path).and_then(|profile| target.review(&profile)) {
+        Ok(summary) if path.exists() => summary,
+        Ok(_) => "not created; defaults apply".to_owned(),
+        Err(error) => format!("invalid: {error}"),
+    };
+    let names = crate::integrate::profile_names(default);
+    let width = names.iter().map(String::len).max().unwrap_or(0).max(7) + 2;
+    writeln!(output, "{:<width$}{}", "default", describe(default))?;
+    for name in names {
+        let path = crate::integrate::named_profile(default, &name)?;
+        writeln!(output, "{name:<width$}{}", describe(&path))?;
+    }
+    let selection = match target {
+        Target::Pi => "/rdd profile NAME",
+        Target::OpenCode => "/rdd-profile-NAME",
+        Target::Claude => "/rdd profile NAME",
+    };
+    writeln!(
+        output,
+        "\nA conversation chooses one with {selection}; RDD_PROFILE=NAME sets it for every conversation a host process starts."
+    )?;
+    Ok(())
 }
 
 /// What the profile says, what it changes, and what happens next.

@@ -68,9 +68,20 @@ pub struct Profile {
 
 impl Profile {
     pub fn load(path: &Path) -> io::Result<Self> {
+        Self::load_selected(path, false)
+    }
+
+    /// Load a profile; a named one that was chosen must exist, rather than
+    /// quietly falling back to defaults.
+    pub fn load_selected(path: &Path, named: bool) -> io::Result<Self> {
         let file = match File::open(path) {
             Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !named => {
+                return Ok(Self::default());
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(invalid(format!("no profile at {}", path.display())));
+            }
             Err(error) => return Err(error),
         };
         let mut bytes = Vec::new();
@@ -500,8 +511,8 @@ struct Retained {
 }
 
 /// Answer the request module: `"native"`, `null` to hold, or a fresh draw.
-pub fn draw_request(profile: &Path, session_policy: bool) -> io::Result<i32> {
-    let profile = Profile::load(profile)?;
+pub fn draw_request(profile: &Path, session_policy: bool, named: bool) -> io::Result<i32> {
+    let profile = Profile::load_selected(profile, named)?;
     let request: Request = if session_policy {
         crate::integrate::decode(io::stdin().lock(), 4096, "Claude Code request state")?
     } else {

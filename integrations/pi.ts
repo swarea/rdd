@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { getSupportedThinkingLevels, type Model, type Api } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -6,6 +8,21 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 const installation = { program: "", profile: "", automatic: true };
 
 const activationEntry = "rdd:activation";
+const profileEntry = "rdd:profile";
+
+/** Named profiles are `rdd.<name>.json` beside the default `rdd.json`. */
+const profileName = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const namedProfile = (name: string) => join(dirname(installation.profile), `rdd.${name}.json`);
+function profileNames() {
+  try {
+    return readdirSync(dirname(installation.profile))
+      .map((file) => /^rdd\.(.+)\.json$/.exec(file)?.[1])
+      .filter((name): name is string => name !== undefined && profileName.test(name))
+      .sort();
+  } catch {
+    return [];
+  }
+}
 type Activation = "on" | "off" | "once" | "restore";
 
 type Level = ReturnType<typeof getSupportedThinkingLevels>[number];
@@ -57,11 +74,11 @@ function catalogEntry(model: Model<Api>) {
   return { provider: model.provider, model: model.id, efforts: getSupportedThinkingLevels(model) };
 }
 
-function sample(snapshot: object, signal?: AbortSignal): Promise<Decision | Kept | null> {
+function sample(snapshot: object, profile: string | undefined, signal?: AbortSignal): Promise<Decision | Kept | null> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       installation.program,
-      ["__pi-draw", installation.profile],
+      ["__pi-draw", installation.profile, ...(profile ? ["--profile", profile] : [])],
       { timeout: 1500, maxBuffer: 32 * 1024, windowsHide: true, signal },
       (error, stdout, stderr) => {
         if (error) {
@@ -132,6 +149,10 @@ function report(ctx: ExtensionContext, message: string | undefined, error = fals
 
 export default function rdd(pi: ExtensionAPI) {
   let mode: Activation = installation.automatic ? "on" : "off";
+  // The profile this session uses: chosen with /rdd profile, else the one Pi
+  // was launched with through RDD_PROFILE, else the default.
+  const launched = () => process.env.RDD_PROFILE || undefined;
+  let profile = launched();
   let revision = 0;
   let appliedRevision = 0;
   let history = 0;
@@ -154,13 +175,23 @@ export default function rdd(pi: ExtensionAPI) {
     reset();
     const id = ctx.sessionManager.getSessionId();
     mode = installation.automatic ? "on" : "off";
+    profile = launched();
+    let modeFound = false;
+    let profileFound = false;
     for (const entry of ctx.sessionManager.getEntries().reverse()) {
-      if (entry.type !== "custom" || entry.customType !== activationEntry) continue;
-      const saved = entry.data as { session?: string; enabled?: boolean } | undefined;
-      if (saved?.session === id && typeof saved.enabled === "boolean") {
+      if (entry.type !== "custom") continue;
+      const saved = entry.data as { session?: string; enabled?: boolean; profile?: string | null } | undefined;
+      // Saved choices belong to the session that made them, not to forks.
+      if (saved?.session !== id) continue;
+      if (!modeFound && entry.customType === activationEntry && typeof saved.enabled === "boolean") {
         mode = saved.enabled ? "on" : "off";
-        break;
+        modeFound = true;
       }
+      if (!profileFound && entry.customType === profileEntry && saved.profile !== undefined) {
+        profile = saved.profile ?? launched();
+        profileFound = true;
+      }
+      if (modeFound && profileFound) break;
     }
     report(ctx, mode === "off" ? undefined : "RDD ready");
   });
@@ -227,10 +258,43 @@ export default function rdd(pi: ExtensionAPI) {
 
   pi.registerCommand("rdd", {
     description: "Show or change RDD sampling for this session",
-    getArgumentCompletions: (prefix) => ["on", "off", "once", "once --restore", "on --save", "off --save"]
+    getArgumentCompletions: (prefix) => ["on", "off", "once", "once --restore", "on --save", "off --save",
+      "profile default", ...profileNames().map((name) => `profile ${name}`)]
       .filter((arg) => arg.startsWith(prefix)).map((arg) => ({ value: arg, label: arg })),
     handler: async (args, ctx) => {
       const command = args.trim();
+      const words = command.split(/\s+/);
+      if (words[0] === "profile") {
+        const [, name, flag] = words;
+        const save = flag === "--save";
+        if (words.length > 3 || (flag !== undefined && !save)
+          || (name !== undefined && name !== "default" && !profileName.test(name))) {
+          ctx.ui.notify("Use /rdd profile NAME or /rdd profile default, with --save to keep it with the session.", "warning");
+          return;
+        }
+        if (name !== undefined) {
+          if (name !== "default" && !existsSync(namedProfile(name))) {
+            ctx.ui.notify(`No profile ${namedProfile(name)}. Create it with rdd configure pi --profile ${name}.`, "warning");
+            return;
+          }
+          if (save) {
+            if (!ctx.sessionManager.getSessionFile()) {
+              ctx.ui.notify("This Pi session has no session file", "warning");
+              return;
+            }
+            pi.appendEntry(profileEntry, { session: ctx.sessionManager.getSessionId(), profile: name });
+          }
+          if ((profile ?? "default") !== name) {
+            profile = name === "default" ? undefined : name;
+            // The next request draws under the new profile.
+            revision++;
+          }
+        }
+        const others = profileNames().filter((other) => other !== profile);
+        ctx.ui.notify(`RDD uses profile ${profile ?? "default"} in this session from its next request.`
+          + (others.length ? ` Others: ${others.join(", ")}.` : ""), "info");
+        return;
+      }
       if (command === "on" || command === "off" || command === "once"
         || command === "once --restore" || command === "on --save" || command === "off --save") {
         if (command.endsWith(" --save")) {
@@ -250,7 +314,7 @@ export default function rdd(pi: ExtensionAPI) {
           revision++;
         }
       } else if (command) {
-        ctx.ui.notify("Use /rdd on, off, or once. Add --save to on or off, or --restore to once.", "warning");
+        ctx.ui.notify("Use /rdd on, off, once, or profile NAME. Add --save to on, off, or profile, or --restore to once.", "warning");
         return;
       }
       const status = mode === "restore" ? "armed for one request with restoration"
@@ -324,7 +388,7 @@ export default function rdd(pi: ExtensionAPI) {
           ? { provider: held.provider, model: held.model, effort: held.effort, strategy: held.strategy }
           : null,
         dealt,
-      }, ctx.signal);
+      }, profile, ctx.signal);
       const kept = answer !== null && "held" in answer ? answer : undefined;
       const decision = kept ? null : answer as Decision | null;
       if (requestHistory !== history || ctx.signal?.aborted) return;
