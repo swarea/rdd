@@ -15,7 +15,7 @@ Rust 1.88 is the minimum supported version, and the checks run on it.
 | Tests | `cargo +1.88.0 test --locked` | Linux, macOS, Windows |
 | Release build | `cargo +1.88.0 build --locked --release` | Linux, macOS, Windows |
 | Integrations | `tsc --strict` on the Pi and OpenCode extensions; a syntax check of the Claude Code module | Linux |
-| Research scripts | `scripts/pool-sequences.py`, `scripts/strategy-sequences.py`, and `scripts/outcome-pilot.py --plan` against the release build | Linux |
+| Research scripts | `scripts/pool-sequences.py`, `scripts/strategy-sequences.py`, `scripts/effort-sequences.py`, and `scripts/outcome-pilot.py --plan` against the release build | Linux |
 
 CI runs these checks for every pull request and every commit on `main`
 that changes more than Markdown or `docs/`. A newer push to a pull
