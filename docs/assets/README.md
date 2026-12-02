@@ -1,8 +1,11 @@
 # Assets
 
 `mark.png` is the repository mark the README displays at 96×96, and
-`mark-source.png` is the card it is cut from. `watch.gif` is the terminal
-recording the README shows.
+`mark-source.png` is the card it is cut from. `watch.gif` and `effort.gif`
+are the terminal recordings the README shows. `effort.gif` is `rdd watch`
+at 116×22 replaying the first four decisions of a Pi 1.7.0 session with a
+Galton effort policy, recorded against a local fixture provider, rendered
+with agg.
 
 The selected artwork was drawn on pure white. `mark-source.png` is that
 artwork, 1254×1254, with only the white ground changed to the
