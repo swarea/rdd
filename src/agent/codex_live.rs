@@ -4,8 +4,6 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -21,6 +19,9 @@ use crate::journal::{self, Event, Instrument, Record, State};
 use crate::sample::{Agent, Catalog, Harness, Model, builtin_strategies};
 
 use super::{Forwarded, LivePolicy as Policy, codex::Page, invalid};
+
+mod socket;
+use socket::{Listener, Stream};
 
 /// Codex versions whose App Server protocol and remote TUI the relay was
 /// verified against. Others are refused rather than relayed on trust.
@@ -54,16 +55,16 @@ pub fn run(
             VERSIONS.join(" and ")
         )));
     }
-    let directory = tempfile::Builder::new().prefix("rdd-").tempdir()?;
+    let directory = socket::directory()?;
     let server_path = directory.path().join("server.sock");
     let client_path = directory.path().join("client.sock");
-    let listener = UnixListener::bind(&client_path)?;
+    let listener = Listener::bind(&client_path)?;
     listener.set_nonblocking(true)?;
     // The private directory admits only this user, and so does its control
     // socket. A registration in the state directory lets the control
     // command find it.
     let control_path = directory.path().join("control.sock");
-    let control = UnixListener::bind(&control_path)?;
+    let control = Listener::bind(&control_path)?;
     control.set_nonblocking(true)?;
     let _registration = Registration::new(&control_path);
     let interrupts = Interrupts::new()?;
@@ -92,7 +93,7 @@ pub fn run(
     }
     let mut server = Process(start.process_group(0).spawn()?, true);
     let upstream = wait_socket(&mut server.0, &interrupts, Some(STARTUP), || {
-        UnixStream::connect(&server_path)
+        Stream::connect(&server_path)
     })?;
     // A cold App Server can be slow to answer its first handshake as well.
     upstream.set_read_timeout(Some(STARTUP))?;
@@ -134,8 +135,7 @@ pub fn run(
                 journal::append(&record);
             }
         })?;
-    let again = again(&models, effort.as_deref(), policy, &native);
-    let mut state = Relay::new(models, effort, policy, records);
+    let mut state = Relay::new(models.clone(), effort.clone(), policy, records);
     let relayed = relay(
         &mut upstream,
         &mut downstream,
@@ -155,10 +155,8 @@ pub fn run(
             // Codex suggests reconnecting to this bridge's socket, which is
             // gone once it closes. Name the command that resumes through RDD.
             if let Some(thread) = &state.last {
-                let _ = writeln!(
-                    io::stderr(),
-                    "To continue with RDD, run: {again} --resume {thread}"
-                );
+                let resume = resume_command(thread, &models, effort.as_deref(), policy, &native);
+                let _ = writeln!(io::stderr(), "To continue with RDD, run: {resume}");
             }
             return relayed.map(|()| {
                 interrupts.status().map_or_else(
@@ -212,8 +210,8 @@ fn wait_socket(
     child: &mut Child,
     interrupts: &Interrupts,
     limit: Option<Duration>,
-    mut connect: impl FnMut() -> io::Result<UnixStream>,
-) -> io::Result<UnixStream> {
+    mut connect: impl FnMut() -> io::Result<Stream>,
+) -> io::Result<Stream> {
     let deadline = limit.map(|limit| Instant::now() + limit);
     loop {
         match connect() {
@@ -259,10 +257,10 @@ fn ws_config() -> WebSocketConfig {
 }
 
 fn relay(
-    server: &mut WebSocket<UnixStream>,
-    tui: &mut WebSocket<UnixStream>,
+    server: &mut WebSocket<Stream>,
+    tui: &mut WebSocket<Stream>,
     state: &mut Relay,
-    control: &UnixListener,
+    control: &Listener,
     child: &mut Child,
     interrupts: &Interrupts,
 ) -> io::Result<()> {
@@ -296,18 +294,7 @@ fn relay(
             }
             Read::Binary(data) => send(tui, data)?,
             Read::Closed => return Ok(()),
-            Read::Idle if idle => {
-                let mut fds = [
-                    poll_fd(tui.get_ref(), libc::POLLIN),
-                    poll_fd(server.get_ref(), libc::POLLIN),
-                    libc::pollfd {
-                        fd: control.as_raw_fd(),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    },
-                ];
-                poll(&mut fds, 40)?;
-            }
+            Read::Idle if idle => socket::wait_for_read(tui.get_ref(), server.get_ref(), control)?,
             Read::Idle => {}
         }
     }
@@ -315,7 +302,7 @@ fn relay(
 }
 
 /// Answer one control request between relayed messages.
-fn answer(stream: UnixStream, state: &mut Relay) {
+fn answer(stream: Stream, state: &mut Relay) {
     use std::io::BufRead;
     let limit = Some(Duration::from_millis(250));
     if stream.set_nonblocking(false).is_err()
@@ -382,7 +369,7 @@ pub fn control(thread: Option<String>, action: &str, machine: bool) -> io::Resul
         .ok_or_else(|| invalid("no RDD state directory; set RDD_STATE_DIR"))?
         .join("live");
     let ask = |socket: &Path, request: &Value| -> io::Result<Value> {
-        let stream = UnixStream::connect(socket)?;
+        let stream = Stream::connect(socket)?;
         stream.set_read_timeout(Some(Duration::from_secs(2)))?;
         writeln!(&stream, "{request}")?;
         let mut line = String::new();
@@ -554,7 +541,7 @@ enum Read {
     Closed,
 }
 
-fn read(socket: &mut WebSocket<UnixStream>) -> io::Result<Read> {
+fn read(socket: &mut WebSocket<Stream>) -> io::Result<Read> {
     use tungstenite::error::ProtocolError;
     let message = match socket.read() {
         Ok(Message::Text(text)) => Read::Text(text),
@@ -578,36 +565,17 @@ fn read(socket: &mut WebSocket<UnixStream>) -> io::Result<Read> {
     Ok(message)
 }
 
-fn send(socket: &mut WebSocket<UnixStream>, message: Message) -> io::Result<()> {
+fn send(socket: &mut WebSocket<Stream>, message: Message) -> io::Result<()> {
     let mut written = socket.send(message);
     let deadline = Instant::now() + Duration::from_secs(2);
     while matches!(&written, Err(WsError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock)
         && Instant::now() < deadline
     {
         // Tungstenite retains the partially sent frame until flush succeeds.
-        poll(&mut [poll_fd(socket.get_ref(), libc::POLLOUT)], 40)?;
+        socket::wait_for_write(socket.get_ref())?;
         written = socket.flush();
     }
     written.map_err(|_| io::Error::other("Codex connection stopped accepting messages"))
-}
-
-fn poll_fd(stream: &UnixStream, events: libc::c_short) -> libc::pollfd {
-    libc::pollfd {
-        fd: stream.as_raw_fd(),
-        events,
-        revents: 0,
-    }
-}
-
-fn poll(fds: &mut [libc::pollfd], timeout_ms: libc::c_int) -> io::Result<()> {
-    // The slice contains live descriptors and remains valid for the call.
-    if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) } < 0 {
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
-    }
-    Ok(())
 }
 
 struct Process(Child, bool);
@@ -1480,9 +1448,20 @@ impl Relay {
     }
 }
 
-/// The `codex-live` invocation that repeats this one.
-fn again(models: &[String], effort: Option<&str>, policy: Policy, native: &[OsString]) -> String {
-    let mut words = vec!["rdd".to_owned(), "codex-live".to_owned()];
+/// Resume a saved conversation with the original bridge options.
+fn resume_command(
+    thread: &str,
+    models: &[String],
+    effort: Option<&str>,
+    policy: Policy,
+    native: &[OsString],
+) -> String {
+    let mut words = vec![
+        "rdd".to_owned(),
+        "codex-live".to_owned(),
+        "--resume".to_owned(),
+        quote(thread),
+    ];
     for model in models {
         words.extend(["--model".to_owned(), quote(model)]);
     }
@@ -1736,13 +1715,16 @@ mod tests {
             ..Policy::default()
         };
         assert_eq!(
-            again(
+            resume_command(
+                main,
                 &["a".into(), "b c".into()],
                 Some("high"),
                 policy,
                 &["--config".into(), "model_provider=\"it's\"".into()]
             ),
-            "rdd codex-live --model a --model 'b c' --effort high --every 2 --min-interval 60 -- --config 'model_provider=\"it'\\''s\"'"
+            format!(
+                "rdd codex-live --resume {main} --model a --model 'b c' --effort high --every 2 --min-interval 60 -- --config 'model_provider=\"it'\\''s\"'"
+            )
         );
     }
 
