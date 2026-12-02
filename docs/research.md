@@ -215,6 +215,13 @@ stochastic configuration helps or hurts development work.
   provider saw the drawn pair through a shell continuation and resume.
   A cancellation and a declined approval were handled by the native TUI.
   Native auxiliary calls, such as title generation, can use other settings.
+  A turn's model and effort persist as thread settings: App Server
+  reports them in `thread/settings/updated`, and the TUI adopts them. With
+  a loopback provider, the TUI's next `turn/start` carried the drawn pair
+  and its footer showed it. A draw therefore outlives its request unless
+  something restores the earlier pair. `--once` rewrites the following
+  request back to it, after which the TUI sent the original pair itself.
+  The TUI's title request runs in an ephemeral thread on the adopted model.
   [App Server protocol](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server/README.md)
   · [Native TUI client](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/tui/src/app_server_session.rs)
 - **Claude Code.** The Agent SDK exposes `supportedModels()` and

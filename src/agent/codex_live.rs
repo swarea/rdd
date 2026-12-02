@@ -23,6 +23,8 @@ use super::{Forwarded, LivePolicy as Policy, codex::Page, invalid};
 
 const VERSION: &str = "codex-cli 0.172.0";
 const SETUP: Duration = Duration::from_secs(8);
+/// A first App Server start can migrate its state before it listens.
+const STARTUP: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(12);
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 
@@ -61,7 +63,7 @@ pub fn run(
         start.current_dir(cwd);
     }
     let mut server = Process(start.process_group(0).spawn()?, true);
-    let upstream = wait_socket(&mut server.0, &interrupts, || {
+    let upstream = wait_socket(&mut server.0, &interrupts, Some(STARTUP), || {
         UnixStream::connect(&server_path)
     })?;
     upstream.set_read_timeout(Some(SETUP))?;
@@ -82,7 +84,8 @@ pub fn run(
     }
     let _terminal = Terminal::capture();
     let mut tui = Process(start.spawn()?, false);
-    let downstream = wait_socket(&mut tui.0, &interrupts, || {
+    // The TUI may first ask about onboarding or trust, so wait while it runs.
+    let downstream = wait_socket(&mut tui.0, &interrupts, None, || {
         listener.accept().map(|(socket, _)| socket)
     })?;
     drop(listener);
@@ -102,6 +105,7 @@ pub fn run(
                 journal::append(&record);
             }
         })?;
+    let again = again(&models, effort.as_deref(), policy, &native);
     let mut state = Relay::new(models, effort, policy, records);
     let relayed = relay(
         &mut upstream,
@@ -118,6 +122,14 @@ pub fn run(
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
         if let Some(status) = tui.0.try_wait()? {
+            // Codex suggests reconnecting to this bridge's socket, which is
+            // gone once it closes. Name the command that resumes through RDD.
+            if let Some(thread) = &state.last {
+                let _ = writeln!(
+                    io::stderr(),
+                    "To continue with RDD, run: {again} --resume {thread}"
+                );
+            }
             return relayed.map(|()| {
                 interrupts.status().map_or_else(
                     || {
@@ -139,9 +151,10 @@ pub fn run(
 fn wait_socket(
     child: &mut Child,
     interrupts: &Interrupts,
+    limit: Option<Duration>,
     mut connect: impl FnMut() -> io::Result<UnixStream>,
 ) -> io::Result<UnixStream> {
-    let deadline = Instant::now() + SETUP;
+    let deadline = limit.map(|limit| Instant::now() + limit);
     loop {
         match connect() {
             Ok(socket) => return Ok(socket),
@@ -156,7 +169,9 @@ fn wait_socket(
                 if interrupts.status().is_some() {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
-                if child.try_wait()?.is_some() || Instant::now() >= deadline {
+                if child.try_wait()?.is_some()
+                    || deadline.is_some_and(|deadline| Instant::now() >= deadline)
+                {
                     return Err(io::Error::other(
                         "could not establish the private Codex connection",
                     ));
@@ -400,6 +415,8 @@ struct Relay {
     inventories: HashMap<String, Inventory>,
     queries: Vec<Query>,
     next_query: u64,
+    /// The root thread opened most recently, to resume after the bridge closes.
+    last: Option<String>,
 }
 
 impl Relay {
@@ -421,6 +438,7 @@ impl Relay {
             inventories: HashMap::new(),
             queries: Vec::new(),
             next_query: 0,
+            last: None,
         }
     }
 
@@ -685,6 +703,10 @@ impl Relay {
         {
             return;
         }
+        // Ephemeral threads, such as the TUI's title request, cannot resume.
+        if super::session_id(id) && value["ephemeral"] != true {
+            self.last = Some(id.to_owned());
+        }
         if self.threads.len() < 128 {
             self.threads.entry(id.to_owned()).or_insert_with(|| Thread {
                 provider: provider.to_owned(),
@@ -831,6 +853,44 @@ impl Relay {
             }],
             strategies: builtin_strategies(),
         })
+    }
+}
+
+/// The `codex-live` invocation that repeats this one.
+fn again(models: &[String], effort: Option<&str>, policy: Policy, native: &[OsString]) -> String {
+    let mut words = vec!["rdd".to_owned(), "codex-live".to_owned()];
+    for model in models {
+        words.extend(["--model".to_owned(), quote(model)]);
+    }
+    if let Some(effort) = effort {
+        words.extend(["--effort".to_owned(), quote(effort)]);
+    }
+    if let Some(every) = policy.every {
+        words.extend(["--every".to_owned(), every.to_string()]);
+    }
+    if policy.interval > 0 {
+        words.extend(["--min-interval".to_owned(), policy.interval.to_string()]);
+    }
+    if policy.once {
+        words.push("--once".to_owned());
+    }
+    if !native.is_empty() {
+        words.push("--".to_owned());
+        words.extend(native.iter().map(|arg| quote(&arg.to_string_lossy())));
+    }
+    words.join(" ")
+}
+
+/// Quote a word for a POSIX shell when it needs it.
+fn quote(word: &str) -> String {
+    if !word.is_empty()
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./=:,@%+".contains(&b))
+    {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
     }
 }
 
@@ -1003,6 +1063,42 @@ mod tests {
             sent["params"]["model"].as_str().unwrap().to_owned(),
             sent["params"]["effort"].as_str().unwrap().to_owned(),
         )
+    }
+
+    #[test]
+    fn the_resume_hint_names_the_conversation_and_repeats_the_options() {
+        let (records, _receive) = mpsc::sync_channel(8);
+        let mut bridge = Relay::new(vec!["a".into()], None, Policy::default(), records);
+        let mut outbound = Vec::new();
+        let main = "01a2341e-53e5-7cf3-b16d-e5aec9ea4ad7";
+        for (id, ephemeral) in [
+            (main, false),
+            ("01a2341e-5f80-7fe1-8711-72649101a771", true),
+        ] {
+            bridge.server(
+                &json!({"method":"thread/started","params":{"thread":{
+                    "id":id,"modelProvider":"vendor","ephemeral":ephemeral,
+                    "parentThreadId":null,"status":{"type":"idle"}
+                }}})
+                .to_string(),
+                &mut outbound,
+            );
+        }
+        assert_eq!(bridge.last.as_deref(), Some(main));
+        let policy = Policy {
+            every: Some(2),
+            interval: 60,
+            once: false,
+        };
+        assert_eq!(
+            again(
+                &["a".into(), "b c".into()],
+                Some("high"),
+                policy,
+                &["--config".into(), "model_provider=\"it's\"".into()]
+            ),
+            "rdd codex-live --model a --model 'b c' --effort high --every 2 --min-interval 60 -- --config 'model_provider=\"it'\\''s\"'"
+        );
     }
 
     #[test]

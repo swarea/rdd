@@ -90,8 +90,10 @@ no longer advertises them. Later requests are left to Codex.
 Each thread uses the catalog for its reported provider. Wait for the
 native TUI to finish opening the thread. While a catalog is unavailable
 or still being refreshed, RDD forwards the request with native settings.
-The bridge closes on disconnect. Restart with `--resume` to continue the
-saved conversation through a fresh connection.
+The bridge closes on disconnect. When the TUI exits, RDD prints the
+`codex-live` command that resumes the conversation through a fresh
+bridge. The reconnect command Codex prints names the bridge's private
+socket, which closes with it.
 
 ## Requests in a saved conversation
 
@@ -252,7 +254,7 @@ mean the same reasoning budget, cost, or latency as `high` on another.
 
 | Agent | Setting | Where RDD gets the values | Documented requirement | Exercised |
 | --- | --- | --- | --- | --- |
-| Codex | Reasoning effort, per model | Discovered from the local app server (`model/list`) | — | 0.172.0 with a real provider: startup and saved-session requests. With a loopback provider: live TUI, tool continuation, approval, cancellation, and resume |
+| Codex | Reasoning effort, per model | Discovered from the local app server (`model/list`) | — | 0.172.0 with a real provider: startup and saved-session requests. With a loopback provider: live TUI, tool continuation, approval, cancellation, resume, held draws, and one-request restoration |
 | Claude Code | Effort; models by alias or ID | The request module passes explicit candidates through `turn.step` and reads the effective effort cap. Startup passes model IDs to `--model`. The subagent hook accepts the Agent tool's aliases (`haiku`, `sonnet`, `opus`, `fable`) and efforts (`low` to `max`), maintained in `src/hook/delegation.rs` | Model forcing from 2.1.257; per-subagent effort from 2.1.292 | 2.1.330 with a real provider: startup, saved-session requests, recovery, and delegation. 2.1.333 with a real provider and 2.1.330 against a local fixture: request module and tool continuations. 2.1.331 with a loopback provider: session pause and outcome pilot |
 | OpenCode | Variant, provider-specific; it can carry more than reasoning effort | The host's available model list and model variants. Startup leaves the variant to OpenCode | The OpenCode 2 plugin API | 2.4.1 against a local fixture provider: headless, TUI, and session controls via the native API |
 | Pi | Thinking level, per model | Pi's available model registry, session scope, and supported levels | — | 1.7.0 against a local fixture provider: TUI and RPC, including saved activation on resume and one-request restoration |
