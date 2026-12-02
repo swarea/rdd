@@ -247,6 +247,13 @@ stochastic configuration helps or hurts development work.
   something restores the earlier pair. `--once` rewrites the following
   request back to it, after which the TUI sent the original pair itself.
   The TUI's title request runs in an ephemeral thread on the adopted model.
+  `thread/settings/update` sets a thread's model and effort for later
+  turns without a model request, and a natively resumed conversation
+  starts from those saved settings. In one of nine loopback runs under
+  heavy memory pressure, App Server accepted such an update without ever
+  reporting it applied, and the next turn kept the drawn pair. RDD
+  therefore records a restoration only when App Server reports the
+  restored settings, and otherwise restores at the next request.
   [App Server protocol](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server/README.md)
   · [Native TUI client](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/tui/src/app_server_session.rs)
 - **Claude Code.** The Agent SDK exposes `supportedModels()` and

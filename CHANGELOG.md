@@ -8,6 +8,10 @@ links the pull requests that introduced it.
 
 ### Added
 
+- `rdd codex-live control` turns sampling on or off, arms one request, or
+  returns to the launch options for a conversation in a running bridge.
+  One-request draws are restored when their request completes, without
+  another model request.
 - Claude Code's `strategy_draws: every_request` deals a new strategy for
   each prompt while the model and effort are held. A held draw without a
   card gets one at the next prompt, and a card leaves the deck when its

@@ -83,9 +83,35 @@ Codex keeps a turn's model and effort as the thread's settings, and the
 TUI shows them as current. After a draw, the TUI therefore shows the
 drawn settings, and they remain the conversation's settings after the
 bridge closes. `--once` samples only the first request the bridge
-manages. On the next request it restores the settings in effect before
-the draw, unless they were changed natively in between or the provider
-no longer advertises them. Later requests are left to Codex.
+manages, across all its conversations, so a later fork is not sampled.
+When that request completes, whether it finished or was interrupted,
+RDD sets the conversation back to the settings in effect before the
+draw through App Server's thread settings, without another model
+request, and records the restoration once App Server reports those
+settings. It does not if they were changed natively during the request.
+When the earlier pair had no explicit effort, which App Server cannot
+restore, or the restoration is refused, the next request restores it
+instead, provided the provider still advertises it. Later requests are
+left to Codex.
+
+### Control a running bridge
+
+```sh
+rdd codex-live control                     # every open conversation
+rdd codex-live control off                 # the only open conversation
+rdd codex-live control --thread UUID once
+```
+
+From another terminal, `off` keeps a conversation's native settings,
+`on` samples every request, `once` samples its next request and then
+restores the earlier settings as `--once` does, and `default` returns to
+the launch options. A change applies from the conversation's next new
+request; a running request, its tools, and approvals continue as they
+are. Without `--thread`, a change applies only when one conversation is
+open. `--json` prints the bridge's answer. Each bridge listens on a
+socket in its private temporary directory and registers it in RDD's
+state directory (`RDD_STATE_DIR`) while it runs. Pausing leaves the
+settings Codex last adopted, which after a draw are the drawn ones.
 
 Each thread uses the catalog for its reported provider. Wait for the
 native TUI to finish opening the thread. While a catalog is unavailable
