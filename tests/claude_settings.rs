@@ -317,3 +317,125 @@ fn request_scope_and_native_effort_limit_apply_before_the_hold() {
         Value::Null
     );
 }
+
+#[test]
+fn request_strategies_are_opt_in_and_dealt_from_a_deck() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    let draw = |mut input: Value| {
+        input["force"] = json!(false);
+        let mut child = rdd()
+            .arg("__claude-draw")
+            .arg(&profile)
+            .arg("--session-policy")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), &input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let answer = |input: Value| {
+        let out = draw(input);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let models = r#""requests":"sample","models":[{"model":"sonnet"},{"model":"haiku"}]"#;
+
+    // Without the opt-in, no strategy is drawn even when the module can send one.
+    fs::write(&profile, format!("{{{models}}}")).unwrap();
+    let plain = answer(json!({"strategy":true}));
+    assert!(plain.get("strategy").is_none());
+    fs::write(&profile, format!(r#"{{{models},"strategy_deck":true}}"#)).unwrap();
+    assert!(!draw(json!({})).status.success());
+
+    // A deck of three cards deals each once before any repeats.
+    fs::write(
+        &profile,
+        format!(
+            r#"{{{models},"request_strategies":true,"strategy_deck":true,"strategies":[
+            {{"name":"Tests","guidance":"Write the test first."}},
+            {{"name":"Sketch","guidance":"Sketch the change."}},
+            {{"name":"Read","guidance":"Read the module."}}]}}"#
+        ),
+    )
+    .unwrap();
+    let mut dealt: Vec<String> = Vec::new();
+    for round in 0..3 {
+        let fresh = answer(json!({"strategy":true,"dealt":dealt}));
+        let name = fresh["strategy"]["name"].as_str().unwrap().to_owned();
+        assert!(!dealt.contains(&name), "{name} dealt twice");
+        assert!(!fresh["strategy"]["guidance"].as_str().unwrap().is_empty());
+        let card = fresh["dimensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|dimension| dimension["name"] == "deck")
+            .unwrap()
+            .clone();
+        assert_eq!(card["labels"].as_array().unwrap().len(), 3 - round);
+        dealt = serde_json::from_value(fresh["dealt"].clone()).unwrap();
+    }
+    // The third card completes the cycle, and the deck is shuffled again.
+    assert!(dealt.is_empty());
+    // A turn that cannot carry guidance draws no card.
+    assert!(answer(json!({"strategy":false})).get("strategy").is_none());
+    // A held draw keeps its card only while the profile still offers it.
+    let hold = |strategy: &str| {
+        answer(json!({"strategy":true,"requests_since":1,
+            "retained":{"model":"sonnet","effort":null,"strategy":strategy}}))
+    };
+    fs::write(
+        &profile,
+        format!(
+            r#"{{{models},"request_strategies":true,"draw_every_requests":0,"strategies":[
+            {{"name":"Tests","guidance":"Write the test first."}}]}}"#
+        ),
+    )
+    .unwrap();
+    assert_eq!(hold("Tests"), Value::Null);
+    assert_eq!(hold("Retired")["strategy"]["name"], "Tests");
+}
+
+/// Claude Code loads a module only when `$` is passed to functions declared
+/// at the top of its file. A closure that receives it stops the module.
+#[test]
+fn the_request_module_passes_its_context_only_to_top_level_functions() {
+    let source = include_str!("../integrations/claude.ts");
+    let mut callees = Vec::new();
+    for (index, _) in source.match_indices('$') {
+        let after = source[index + 1..].chars().next();
+        if !matches!(after, Some(',' | ')')) {
+            continue;
+        }
+        // Walk back to the call's opening parenthesis and its name.
+        let before = &source[..index];
+        let Some(open) = before.rfind('(') else {
+            continue;
+        };
+        if before[open + 1..].contains([')', '{', ';']) {
+            continue;
+        }
+        let name: String = before[..open]
+            .chars()
+            .rev()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        // Parameter lists such as `async ($, e, next) =>` declare `$`.
+        if name.is_empty() || name == "async" || name == "function" {
+            continue;
+        }
+        callees.push(name);
+    }
+    assert!(!callees.is_empty());
+    for name in callees {
+        assert!(
+            source.contains(&format!("\nfunction {name}(")),
+            "{name} receives $ but is not a top-level function"
+        );
+    }
+}

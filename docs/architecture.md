@@ -31,7 +31,7 @@ flowchart LR
 | Application | `rdd run` passes native launch options and replaces its process with the agent. Pi and OpenCode apply settings through their own setters and read them back. Claude Code hooks patch the Agent tool input or return advisory context. Permissions and approvals stay with the host. | `agent/mod.rs`, `integrations/`, `hook/` |
 | Lifecycle intervention | The recovery hook draws after an eligible failed build or test, with a per-session cooldown and limit. The OpenCode plugin can redraw a long request at the next tool boundary. | `hook.rs`, `integrations/opencode.ts` |
 | Recording | Each committed outcome is appended to a bounded local journal with its candidates, selected index, identifiers, and state. Prompts and task content are never recorded. | `journal.rs` |
-| Presentation | Reels, the wheel, and the deck render from presentation data. The observer builds the same instruments from journal records and gives each session a lane. | `terminal/` |
+| Presentation | Reels, the wheel, the deck, dice, and the Galton board render from presentation data. Per-user preferences choose color, glyphs, motion, and legends without reaching the draw. The observer builds the same instruments from journal records and gives each session a lane. | `terminal/`, `dice.rs`, `galton.rs` |
 
 ## Boundaries and identity
 

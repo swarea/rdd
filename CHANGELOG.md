@@ -8,6 +8,10 @@ links the pull requests that introduced it.
 
 ### Added
 
+- Claude Code profiles can draw a strategy for each sampled root request
+  with `request_strategies`, including custom cards and a deck. The
+  guidance travels with the submitted prompt, so subagents do not
+  receive it.
 - `rdd galton` drops a ball through a Galton board. Bins follow the
   binomial distribution, which the board shows beneath its pegs, and
   `--labels` names the bins of an ordered choice.

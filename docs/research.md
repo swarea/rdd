@@ -233,8 +233,15 @@ stochastic configuration helps or hurts development work.
   execution. `turn.start` carries a turn ID and text, while prompt
   submission carries origin metadata. The request module uses distinct
   nonempty root turns as its boundary. A host automation that reaches
-  that boundary with text can also receive a draw.
-  [Claude Code mod declarations](https://github.com/anthropics/claude-code/blob/v2.1.330/mods/types/claude-code.d.ts)
+  that boundary with text can also receive a draw. In 2.1.331,
+  `prompt.submit` also accepts context that the transcript does not
+  show. With a loopback provider, guidance attached there reached each
+  root request and none of a subagent's requests, which receive their
+  prompts through the Agent tool. A background agent's completion
+  notice returns as a new root turn through the same hook, so the module
+  limits guidance to prompts a person submits. The host loads a module
+  only when `$` is passed to functions declared at the top of its file.
+  [Claude Code mod declarations](https://github.com/anthropics/claude-code/blob/v2.1.331/mods/types/claude-code.d.ts)
   · [Agent SDK reference](https://platform.claude.com/docs/en/agent-sdk/typescript)
 - **OpenCode and Pi.** OpenCode's effective model list is built from
   available providers and filters out disabled chat models. Its
