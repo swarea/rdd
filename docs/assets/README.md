@@ -2,11 +2,15 @@
 
 `mark.png` is the repository mark the README displays at 96×96, and
 `mark.svg` is the vector artwork it is rendered from. `watch.gif` and
-`effort.gif`
-are the terminal recordings the README shows. `effort.gif` is `rdd watch`
-at 116×22 replaying the first four decisions of a Pi 1.7.0 session with a
-Galton effort policy, recorded against a local fixture provider, rendered
-with agg.
+`watch-walk.gif` are the terminal recordings the README shows.
+
+`watch-walk.gif` is `rdd watch` at 92×18 with default presentation
+settings, recorded in a pseudo-terminal while a native Pi 1.7.0 session
+in RPC mode sent seven requests to a local fixture provider. Its profile
+draws between two models with walk efforts, a new effort for every
+request, and a 35% redraw chance. Each frame is the observer's own
+output; the recording was rendered with agg 1.9.0 at 16px with pauses over
+1.5 seconds shortened.
 
 `mark.svg` is the artwork as drawn: one ink colour, `#1d232c`, on a
 1024 × 1024 canvas with no ground of its own. Its arcs are a dial's

@@ -24,9 +24,19 @@ model is shown first, as its pool, and a weighted model or strategy on
 a wheel in proportion; the model then stays still beside the effort and
 strategy drawn for it. When a request
 keeps its model and draws only the effort or the strategy, the lane shows
-just the new instrument, headed by the settings it joins. A recorded path
-or pool that does not agree with the recorded selection is shown as an
-ordinary reel instead.
+just the new instrument, headed by the settings it joins.
+
+A walk effort is replayed as a coin over the effort the walk stood on,
+then the marker moving one place along the model's efforts, or bumping
+against the end and staying. The coin's face and the starting effort are
+the ones the journal recorded. A renewal gate is a percentile die: a face
+at or under the redraw chance redraws, and anything higher keeps the
+draw. When it keeps, the die is all that plays, with the kept settings
+beneath it, and the record's state is `held`; when it redraws, the new
+draw's instruments follow. A redraw is a new draw, so it can land on the
+model already in use, which then continues its walk. A recorded Galton
+path, walk step, pool, or gate face that does not agree with the recorded
+selection is shown as an ordinary reel instead.
 
 The history lists recent decisions with their host, session, selection,
 and state. Held draws, native overrides, and unmanaged requests appear
@@ -54,7 +64,7 @@ same `--host` filter.
 | --- | --- | --- |
 | `requested` | requested | Passed to the host as launch options or tool input |
 | `configured` | configured | The host reported the drawn settings as set (Pi, OpenCode) |
-| `held` | held | The integration reused its earlier decision |
+| `held` | held | The integration reused its earlier decision; with a renewal gate, the gate decided to keep it |
 | `overridden` | override | A native selection replaced the drawn settings |
 | `native` | native | The session paused RDD or restored its earlier native settings |
 | `advised` | advised | Recovery guidance was sent to the agent |

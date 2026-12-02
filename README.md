@@ -60,6 +60,7 @@ rdd dice 2d6           # dice, with the exact chance of the total
 rdd galton --labels low,medium,high   # a Galton board over an ordered choice
 rdd capsules A:3,B:2,C --draws 3      # a finite pool, drawn without replacement
 rdd spin --effort-policy galton       # efforts that favor the middle
+rdd presentation --preview            # every instrument, walks and renewal gates included
 rdd --json --seed 42   # the same draw as JSON, reproducibly
 ```
 
@@ -109,29 +110,34 @@ rdd watch
 ```
 
 Keep a spare pane open and every draw from your integrated agents appears
-on its instrument: reels for the model, a Galton board or reel for the
-effort, a dealt card or a capsule pool for the strategy, a percentile die
-and then the wheel for recovery. A setting that was held rather than
-drawn again is named, not spun. Agent sessions get their own lanes. The
+on its instrument: reels, a wheel, or a capsule pool for the model; a
+reel, a Galton board, or a walk's coin and track for the effort; a dealt
+card or a capsule pool for the strategy; a percentile die for a renewal
+gate, and a die then a wheel for recovery. A setting that was held rather
+than drawn again is named, not spun. Agent sessions get their own lanes. The
 pane replays committed decisions and never draws, so closing it affects
 nothing. [Observer](docs/observe.md)
 
-<img src="docs/assets/effort.gif" alt="rdd watch: model and strategy reels settle, then a ball falls through two rows of pegs to the high effort. Later requests keep the model and drop only a new effort." width="820">
+<img src="docs/assets/watch-walk.gif" alt="rdd watch: the first request spins model, effort, and strategy reels. Each later request rolls a percentile die that keeps the draw above 35 or redraws at 35 or less, then a coin moves the effort one level along a track, staying at an end." width="736">
 
-*`rdd watch` replaying a Pi session recorded against a local fixture
-provider. The first request draws the model, the strategy, and the effort
-on a Galton board; later requests keep the model and draw only the effort.*
+*`rdd watch` beside a Pi 1.7.0 session against a local fixture provider,
+with walk efforts, a new effort for each request, and a 35% redraw chance.
+After the first draw, each request rolls the renewal die; the coin then
+steps the effort one level from the last.*
 
 ## How a draw works
 
 RDD picks an agent uniformly, then a model within it, then an effort
-that model supports, evenly or on a Galton board that favors the middle
-of the agent's own effort order. The strategy is drawn independently,
+that model supports: evenly, on a Galton board that favors the middle of
+the agent's own effort order, or by a walk that moves one level up or
+down from the model's last effort. The strategy is drawn independently,
 dealt from a deck without repeats, or drawn from a finite pool of
 capsules. Models can be weighted or dealt from a finite pool the same
 way. An agent with more models is not more likely to be picked.
-A draw can hold the model for several requests or the whole session
-while the effort and the strategy are drawn again at every request. A draw stays binding until the next boundary: tool calls,
+A draw can hold the model for a fixed number of requests, for a random
+number with a renewal gate that redraws with a chosen chance, or for the
+whole session, while the effort and the strategy are drawn again at every
+request. A draw stays binding until the next boundary: tool calls,
 retries, and queued input inside a request keep it, and a model you pick
 yourself is kept as an override. [Architecture](docs/architecture.md)
 

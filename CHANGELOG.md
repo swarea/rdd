@@ -1,12 +1,25 @@
 # Changelog
 
-RDD's versions so far are internal development milestones of a private
-repository. None has been tagged or published as a release. Each entry
-links the pull requests that introduced it.
+RDD's versions so far are development milestones. None has been tagged
+or published as a release. Each entry links the pull requests that
+introduced it.
 
 ## Unreleased
 
 ### Fixed
+
+- The terminal no longer keeps residue from earlier frames. A line a
+  terminal draws wider than measured, as consoles in a CJK locale draw
+  the instruments' ambiguous-width glyphs, wrapped into the next row
+  and stayed there; the screen now disables autowrap, erases a changed
+  or vacated row whole, and no longer clears the whole screen between
+  frames.
+- A renewal gate that keeps a draw is recorded as `held`, not as newly
+  configured, and `rdd watch` shows it as the die with the settings it
+  kept.
+- Dice, the compact Galton board and walk, and stacked compositions are
+  centered on their content, and a board or walk names the model it
+  decides for.
 
 - A codex-live walk continues from the last draw Codex accepted, not
   from a rejected proposal or restored native settings.
@@ -78,7 +91,8 @@ links the pull requests that introduced it.
 - `codex-live` supports Codex 0.173.0 alongside 0.172.0, and a control
   change is refused rather than sent to another bridge when the named
   conversation is open twice or a bridge does not answer.
-- Presentation themes (`classic`, `mark`, `terminal`, `mono`) color
+- Presentation themes (`classic`, `mark`, later renamed `signal`,
+  `terminal`, `mono`) color
   settled results, motion, held settings, and warnings; `rdd watch`
   marks held and overridden lanes.
 - Strategy capsule pools: `capsules` gives a strategy several capsules,
