@@ -26,6 +26,8 @@ pub struct LivePolicy {
     /// Once the fixed hold lapses, the chance in percent that each request
     /// redraws the held draw.
     pub redraw_chance: Option<u8>,
+    /// Deal models from a finite pool of their capsules, per conversation.
+    pub model_deck: bool,
 }
 
 pub struct Request {

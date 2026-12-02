@@ -29,7 +29,8 @@ const HELP: &str = "RDD — Roulette-Driven Development
 
 Usage: rdd [spin] [OPTIONS]
        rdd run <codex|claude|opencode>[,...] [OPTIONS] [-- NATIVE_OPTIONS]
-       rdd codex-live --model ID [--model ID ...] [--effort ID] [--every N]
+       rdd codex-live --model ID [--capsules N] [--model ID ...] [--model-deck]
+                      [--effort ID] [--every N]
                       [--min-interval SECONDS] [--once] [--effort-policy POLICY]
                       [--effort-draws with_model|every_request]
                       [--redraw-chance PERCENT] [--resume UUID] [-- NATIVE_OPTIONS]
@@ -105,6 +106,8 @@ struct RunOptions {
 
 struct LiveOptions {
     models: Vec<String>,
+    /// Capsules of each model, in the order of `models`.
+    capsules: Vec<u32>,
     effort: Option<String>,
     policy: agent::LivePolicy,
     resume: Option<String>,
@@ -673,6 +676,7 @@ fn live_control(thread: Option<String>, action: &str, machine: bool) -> io::Resu
 fn parse_codex_live(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
     let mut options = LiveOptions {
         models: Vec::new(),
+        capsules: Vec::new(),
         effort: None,
         policy: agent::LivePolicy::default(),
         resume: None,
@@ -686,7 +690,21 @@ fn parse_codex_live(mut args: impl Iterator<Item = OsString>) -> io::Result<Comm
                     return Err(invalid("invalid Codex model identifier"));
                 }
                 options.models.push(model);
+                options.capsules.push(1);
             }
+            Some("--capsules") => {
+                let count = utf8(next(&mut args, "--capsules")?, "capsules")?;
+                let slot = options
+                    .capsules
+                    .last_mut()
+                    .ok_or_else(|| invalid("--capsules follows the --model it weights"))?;
+                *slot = count
+                    .parse()
+                    .ok()
+                    .filter(|count| (1..=12).contains(count))
+                    .ok_or_else(|| invalid("--capsules takes 1 to 12"))?;
+            }
+            Some("--model-deck") => options.policy.model_deck = true,
             Some("--effort") if options.effort.is_none() => {
                 let effort = utf8(next(&mut args, "--effort")?, "effort")?;
                 if !agent::valid_id(&effort) {
@@ -762,6 +780,9 @@ fn parse_codex_live(mut args: impl Iterator<Item = OsString>) -> io::Result<Comm
             "codex-live requires 1 to 32 authorized --model entries",
         ));
     }
+    if options.policy.model_deck && options.models.len() < 2 {
+        return Err(invalid("--model-deck needs at least two --model entries"));
+    }
     if options.policy.redraw_chance.is_some() && options.policy.every == Some(0) {
         return Err(invalid(
             "--redraw-chance cannot end a draw held for the whole session; drop --every 0",
@@ -773,12 +794,13 @@ fn parse_codex_live(mut args: impl Iterator<Item = OsString>) -> io::Result<Comm
 fn codex_live(options: LiveOptions) -> io::Result<i32> {
     let LiveOptions {
         models,
+        capsules,
         effort,
         policy,
         resume,
         native,
     } = options;
-    agent::codex_live::run(models, effort, policy, resume, native)
+    agent::codex_live::run(models, capsules, effort, policy, resume, native)
 }
 
 fn codex_catalog(machine: bool, native: &[OsString]) -> io::Result<i32> {
