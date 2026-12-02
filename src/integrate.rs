@@ -294,6 +294,9 @@ struct Profile {
     /// each one independently by weight.
     model_deck: bool,
     redraw_after_seconds: u32,
+    /// Once a draw's fixed hold has lapsed, the chance in percent that each
+    /// later request redraws it rather than keeping it.
+    redraw_chance: Option<u8>,
     /// `galton` favors the middle of each model's ordered efforts.
     effort_policy: crate::sample::EffortPolicy,
     /// Whether a held model and effort also keep their strategy.
@@ -315,6 +318,7 @@ pub(crate) enum Lifetime {
 
 impl Profile {
     fn check(&self, host: Host) -> io::Result<()> {
+        check_renewal(self.redraw_chance, self.draw_every_requests)?;
         if host == Host::Pi && self.delegation != Delegation::Native {
             return Err(invalid("Pi profiles do not support delegation"));
         }
@@ -394,6 +398,13 @@ impl Profile {
                 summary.push_str(&format!(". Draws every {every} requests"))
             }
             _ => {}
+        }
+        if let Some(chance) = self.redraw_chance {
+            summary.push_str(&renewal_summary(
+                chance,
+                self.draw_every_requests,
+                self.min_interval_seconds,
+            ));
         }
         if self.redraw_after_seconds > 0 {
             summary.push_str(&format!(
@@ -501,6 +512,7 @@ pub(crate) fn model_dimension(
     let total = full.iter().sum::<u32>() as usize;
     if deck {
         Some(crate::journal::Dimension {
+            roll: None,
             name: "model".into(),
             labels,
             selected,
@@ -512,6 +524,7 @@ pub(crate) fn model_dimension(
         })
     } else if full.iter().any(|&count| count != 1) {
         Some(crate::journal::Dimension {
+            roll: None,
             name: "model".into(),
             labels,
             selected,
@@ -782,26 +795,44 @@ pub fn draw(host: Host, path: &Path, named: bool) -> io::Result<i32> {
     let catalog = snapshot.catalog(host, &profile)?;
     // A held draw stays while either rule still holds it, and only while
     // the current catalog authorizes it.
-    let held = retained.filter(|held| {
-        holds(
-            profile.draw_every_requests,
-            profile.min_interval_seconds,
-            snapshot_requests,
-            elapsed,
-        ) && if profile.effort_draws == Lifetime::EveryRequest {
+    let authorized = |held: &Retained| {
+        if profile.effort_draws == Lifetime::EveryRequest {
             // The effort is drawn again anyway; only the model must remain.
             offers_model(&catalog, held)
         } else {
             authorizes(&catalog, held)
         }
-    });
+    };
+    let fixed = holds(
+        profile.draw_every_requests,
+        profile.min_interval_seconds,
+        snapshot_requests,
+        elapsed,
+    );
+    // Past its fixed hold, a held draw meets the renewal gate, if any. A
+    // draw the catalog no longer authorizes is replaced without one.
+    let mut gate = None;
+    let held = match retained {
+        Some(held) if authorized(&held) && fixed => Some(held),
+        Some(held) if authorized(&held) && snapshot_requests.is_some() => {
+            match profile.redraw_chance {
+                Some(chance) => {
+                    let (redraw, dimension) = renewal(chance)?;
+                    gate = Some(dimension);
+                    (!redraw).then_some(held)
+                }
+                None => None,
+            }
+        }
+        _ => None,
+    };
     if let Some(held) = held {
         // The model stays. Its effort stays too unless the profile draws one
         // per request, among the efforts this model offers now. The strategy
         // keeps the held card, with its current guidance, unless the profile
         // deals one per request or the card has left the profile.
         let mut answer = serde_json::json!({ "held": true });
-        let mut dimensions = Vec::new();
+        let mut dimensions: Vec<crate::journal::Dimension> = gate.into_iter().collect();
         if profile.effort_draws == Lifetime::EveryRequest
             && let Some(model) = catalog.agents[0].models.iter().find(|model| {
                 model.provider.as_deref() == Some(held.provider.as_str())
@@ -822,6 +853,7 @@ pub fn draw(host: Host, path: &Path, named: bool) -> io::Result<i32> {
                 answer["effort_seed"] = serde_json::json!(seed.to_string());
                 if model.efforts.len() > 1 {
                     dimensions.push(crate::journal::Dimension {
+                        roll: None,
                         name: "effort".into(),
                         labels: model
                             .efforts
@@ -904,6 +936,10 @@ pub fn draw(host: Host, path: &Path, named: bool) -> io::Result<i32> {
             .ok_or_else(|| invalid(format!("no eligible {} configurations", host.label())))?;
         // The extension reports the applied state with these reels.
         let mut dimensions = crate::journal::dimensions(&draw);
+        // The gate that ended the previous draw leads the new one.
+        if let Some(gate) = gate {
+            dimensions.insert(0, gate);
+        }
         let mut record = serde_json::to_value(draw.record())?;
         let models = &catalog.agents[0].models;
         let keys: Vec<String> = models.iter().map(crate::sample::Model::key).collect();
@@ -990,6 +1026,7 @@ pub(crate) fn deck(
     }
     (
         crate::journal::Dimension {
+            roll: None,
             name: "deck".into(),
             labels,
             selected,
@@ -1029,6 +1066,7 @@ fn pool(
         .collect();
     (
         crate::journal::Dimension {
+            roll: None,
             name: "pool".into(),
             selected: labels.iter().position(|name| name == drawn).unwrap_or(0),
             labels,
@@ -1070,6 +1108,57 @@ fn authorizes(catalog: &Catalog, held: &Retained) -> bool {
                 None => model.efforts.is_empty(),
             }
     })
+}
+
+/// Evaluate a renewal gate for a held draw whose fixed hold has lapsed: a
+/// percentile die redraws when its face is at most `chance` percent, and
+/// otherwise keeps the draw. Returns whether to redraw and the dimension
+/// that records the face.
+pub(crate) fn renewal(chance: u8) -> io::Result<(bool, crate::journal::Dimension)> {
+    use rand::{Rng, SeedableRng};
+    let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(crate::entropy::random_seed()?);
+    let face: u16 = rng.random_range(1..=100);
+    let redraw = face <= u16::from(chance);
+    Ok((
+        redraw,
+        crate::journal::Dimension {
+            name: "renewal".into(),
+            labels: vec!["keep".into(), "redraw".into()],
+            selected: usize::from(redraw),
+            weights: Some(vec![100 - u32::from(chance), u32::from(chance)]),
+            roll: Some(face),
+            ..Default::default()
+        },
+    ))
+}
+
+/// Describe a renewal gate: when it applies, its chance, and the mean
+/// number of requests a draw serves, which is exact only without a time
+/// rule: N - 1 + 100 / chance after a fixed hold of N requests.
+pub(crate) fn renewal_summary(chance: u8, every: Option<u32>, interval: u32) -> String {
+    let after = every.unwrap_or(1).max(1);
+    let plural = if after == 1 { "" } else { "s" };
+    let mean = (interval == 0).then(|| f64::from(after - 1) + 100.0 / f64::from(chance));
+    match mean {
+        Some(mean) => format!(
+            ". After {after} request{plural}, each request redraws with chance {chance}%, so a draw serves {mean:.1} requests on average"
+        ),
+        None => format!(". Once the hold lapses, each request redraws with chance {chance}%"),
+    }
+}
+
+/// Check a profile's renewal chance against its fixed hold.
+pub(crate) fn check_renewal(chance: Option<u8>, every: Option<u32>) -> io::Result<()> {
+    match chance {
+        None => Ok(()),
+        Some(chance) if !(1..=99).contains(&chance) => {
+            Err(invalid("redraw_chance must be from 1 to 99 percent"))
+        }
+        Some(_) if every == Some(0) => Err(invalid(
+            "redraw_chance cannot end a draw held for the whole session; drop draw_every_requests 0",
+        )),
+        Some(_) => Ok(()),
+    }
 }
 
 pub(crate) fn holds(

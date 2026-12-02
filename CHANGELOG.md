@@ -6,6 +6,11 @@ links the pull requests that introduced it.
 
 ## Unreleased
 
+### Fixed
+
+- A codex-live walk continues from the last draw Codex accepted, not
+  from a rejected proposal or restored native settings.
+
 ### Changed
 
 - The repository mark is a monochrome dial drawn as vector artwork,
@@ -15,6 +20,12 @@ links the pull requests that introduced it.
 
 ### Added
 
+- `redraw_chance` in Pi, OpenCode, and Claude Code profiles, and
+  `rdd codex-live --redraw-chance`, give draws a random length: past the
+  fixed hold, each request rolls a percentile die that redraws with that
+  chance. The journal records each roll, `rdd watch` and
+  `rdd presentation --preview` show it as a die, `rdd configure` offers
+  it, and `scripts/renewal-lengths.py` compares random and fixed lengths.
 - `effort_policy: walk` (`--effort-policy walk`) moves a model's effort
   one level up or down from the effort last drawn for it, by a fair coin,
   in Pi, OpenCode, Claude Code requests, and `rdd codex-live`. Every

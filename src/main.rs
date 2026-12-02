@@ -32,7 +32,7 @@ Usage: rdd [spin] [OPTIONS]
        rdd codex-live --model ID [--model ID ...] [--effort ID] [--every N]
                       [--min-interval SECONDS] [--once] [--effort-policy POLICY]
                       [--effort-draws with_model|every_request]
-                      [--resume UUID] [-- NATIVE_OPTIONS]
+                      [--redraw-chance PERCENT] [--resume UUID] [-- NATIVE_OPTIONS]
        rdd codex-live control [--thread UUID] [--json] [status|on|off|once|default]
        rdd catalog codex [--json] [-- NATIVE_OPTIONS]
        rdd wheel [--sectors FILE] [OPTIONS]
@@ -713,6 +713,16 @@ fn parse_codex_live(mut args: impl Iterator<Item = OsString>) -> io::Result<Comm
                     .ok_or_else(|| invalid("--min-interval takes 0 to 86400 seconds"))?;
             }
             Some("--once") => options.policy.once = true,
+            Some("--redraw-chance") => {
+                let chance = utf8(next(&mut args, "--redraw-chance")?, "chance")?;
+                options.policy.redraw_chance = Some(
+                    chance
+                        .parse()
+                        .ok()
+                        .filter(|chance| (1..=99).contains(chance))
+                        .ok_or_else(|| invalid("--redraw-chance takes 1 to 99 percent"))?,
+                );
+            }
             Some("--effort-draws") => {
                 options.policy.effort_each =
                     match utf8(next(&mut args, "--effort-draws")?, "lifetime")?.as_str() {
@@ -750,6 +760,11 @@ fn parse_codex_live(mut args: impl Iterator<Item = OsString>) -> io::Result<Comm
     if options.models.is_empty() || options.models.len() > 32 {
         return Err(invalid(
             "codex-live requires 1 to 32 authorized --model entries",
+        ));
+    }
+    if options.policy.redraw_chance.is_some() && options.policy.every == Some(0) {
+        return Err(invalid(
+            "--redraw-chance cannot end a draw held for the whole session; drop --every 0",
         ));
     }
     Ok(Command::CodexLive(options))
@@ -1434,6 +1449,7 @@ fn roll(options: Options, dice: dice::Dice) -> io::Result<i32> {
         let interrupts = Interrupts::new()?;
         let exhibit = || terminal::Exhibit {
             dice: Some(terminal::Roll {
+                verbs: None,
                 title: "",
                 faces: dice.faces,
                 values: values.clone(),

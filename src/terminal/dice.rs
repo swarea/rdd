@@ -15,6 +15,9 @@ pub struct Roll {
     pub probability: Option<(u128, u128)>,
     /// The instrument this roll enables, shown once the dice settle.
     pub next: Option<&'static str>,
+    /// What a roll at or below the threshold does, and what one above it
+    /// does, when not activation.
+    pub verbs: Option<[&'static str; 2]>,
 }
 
 const TUMBLE: f64 = 0.9;
@@ -93,13 +96,20 @@ impl View {
         match self.roll.threshold {
             Some(threshold) if settled => {
                 let total = self.sum();
+                let [pass, fail] = self
+                    .roll
+                    .verbs
+                    .unwrap_or(["activates", "does not activate"]);
                 if total <= threshold {
-                    format!("{total} {at_most} {threshold}{separator}activates")
+                    format!("{total} {at_most} {threshold}{separator}{pass}")
                 } else {
-                    format!("{total} > {threshold}{separator}does not activate")
+                    format!("{total} > {threshold}{separator}{fail}")
                 }
             }
-            Some(threshold) => format!("{dice}{separator}activates at {threshold} or less"),
+            Some(threshold) => {
+                let [pass, _] = self.roll.verbs.unwrap_or(["activates", ""]);
+                format!("{dice}{separator}{pass} at {threshold} or less")
+            }
             None if settled && self.roll.values.len() > 1 => match self.roll.probability {
                 Some((ways, total)) => format!(
                     "Sum {}{separator}{ways}/{total} of rolls ({:.2}%)",
@@ -213,6 +223,7 @@ mod tests {
         let palette = Palette::plain();
         let percentile = View::new(
             Roll {
+                verbs: None,
                 title: "RECOVERY",
                 faces: 100,
                 values: vec![37],
@@ -224,6 +235,7 @@ mod tests {
         );
         let pair = View::new(
             Roll {
+                verbs: None,
                 title: "STANDALONE",
                 faces: 6,
                 values: vec![3, 6],
@@ -235,6 +247,7 @@ mod tests {
         );
         let many = View::new(
             Roll {
+                verbs: None,
                 title: "STANDALONE",
                 faces: 1000,
                 values: vec![1000; 10],

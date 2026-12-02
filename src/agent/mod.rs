@@ -23,6 +23,9 @@ pub struct LivePolicy {
     pub effort_policy: crate::sample::EffortPolicy,
     /// Draw the effort again at every request while the model is held.
     pub effort_each: bool,
+    /// Once the fixed hold lapses, the chance in percent that each request
+    /// redraws the held draw.
+    pub redraw_chance: Option<u8>,
 }
 
 pub struct Request {

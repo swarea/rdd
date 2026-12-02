@@ -415,18 +415,68 @@ model no longer offers, for example under a lower native effort cap,
 restarts the walk from a uniform draw. Claude Code's subagent hook has no
 state, so subagents always start fresh.
 
+Codex live first kept the walk's state in the same field as the settings
+it last wrote into a request, which also tracks restorations and detects
+native changes. A rejected proposal cleared that field and a restoration
+replaced it with native settings, so the walk could restart or continue
+from a native effort. The walk now reads the last draw Codex accepted,
+which only an accepted draw moves and a provider change resets. Native
+runs with Pi 1.7.0, OpenCode 2.4.1, Claude Code 2.1.331, and Codex 0.173.0
+against loopback providers each started uniformly, stepped from the
+previous effort, stayed at the ends, and sent the journaled effort;
+separate OpenCode sessions kept separate walks, and a Codex request
+paused with `control off` left the walk where it was.
+
+## Random lifetimes
+
+`redraw_chance` implements a Bernoulli renewal gate. After a draw's fixed
+hold of $N$ requests (one without fixed rules), each eligible request
+redraws with probability $q$, so a draw serves $N - 1 + G$ requests with
+$G$ geometric on $1, 2, \ldots$: mean $N - 1 + 1/q$ and variance
+$(1 - q)/q^2$, against zero variance for `draw_every_requests` with the
+same mean. A bounded random count drawn once per draw would also vary the
+length, but it needs a distribution to choose and gives no memoryless
+gate; the renewal gate is one parameter and decides only what the
+evidence at each boundary allows.
+
+Four events are distinct. A **gate evaluation** happens at every request
+past the fixed hold. A **renewal** is a gate that redraws; it is a new
+draw. A **switch** is a renewal that lands on a different model: among
+$k$ equally weighted models a renewal keeps the model with probability
+$1/k$, so with three models only two thirds of renewals switch. A
+**forced redraw** replaces a draw the agent no longer offers, without a
+gate. Exact values over a 20-request session with three models and
+$q = 25\%$, from `scripts/renewal-lengths.py`, against a fixed hold of 4:
+
+| Per session | Random, $q$ = 25% | Fixed, 4 |
+| --- | --- | --- |
+| Draws, the first included | 5.75 | 5.00 |
+| Gate evaluations | 19 | 0 |
+| Renewals | 4.75 | — |
+| Model switches | 3.17 | 2.67 |
+| Requests per draw | 3.48 | 4.00 |
+| Length of the last, censored draw | 3.99 | 4.00 |
+
+A finite session censors the last draw, so the realized requests per draw
+(3.48) fall short of the mean length (4). Over 300 sessions, RDD's Pi
+sampler, called as the extension calls it, measured 5.58 draws, 4.58
+renewals, and 3.11 switches, within sampling error. Because the gate does
+not depend on the model, the expected share of requests each model serves
+is still its draw probability; what changes is the variance of each
+model's exposure and the run lengths, which are what a user notices.
+
+At real boundaries, a rejected request is not a boundary that ends a
+draw: the gate runs when the sampler is asked, and a draw it kept is
+counted only once the host applies it. A native change keeps its
+existing priority, and a profile switch starts a new draw without a
+gate. Native Pi 1.7.0 and Codex 0.173.0 runs against loopback providers
+recorded a gate at every request after the first, kept the model on
+every keep, and applied the journaled model on every request; one
+renewal in each run landed on the model already in use.
+
 ## Policies considered
 
 A further policy was analyzed before deciding whether to add it.
-
-**Random hold lengths.** Redrawing at each eligible request boundary
-with probability $q$ gives geometric hold lengths with mean $1/q$ and
-variance $(1 - q)/q^2$, against the fixed length and zero variance of
-`draw_every_requests` with the same mean. The redraw would remain
-eligible only at a request boundary; neither elapsed time nor a random
-event interrupts a request, tool, or approval. Each such decision is
-itself a draw, which the journal would need to record, as it records
-the recovery activation roll, for the observer to show it honestly.
 
 **Repeated decision points.** Each sampled request is a decision point
 at which RDD randomizes with probabilities it records: the candidates,

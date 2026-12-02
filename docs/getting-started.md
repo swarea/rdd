@@ -178,6 +178,7 @@ root sampling and delegation require an explicit pool.
 | `models` | yes | yes | yes | Authorized models and optional efforts (Claude Code: no `provider`, Agent tool aliases for recursive delegation) |
 | `min_interval_seconds` | yes | yes | yes | Hold a draw across requests for this long |
 | `draw_every_requests` | yes | yes | yes | Draw at every Nth request, or once per session with `0` |
+| `redraw_chance` | yes | yes | yes | Once the fixed hold lapses, redraw at each later request with this chance in percent, 1 to 99 ([details](interaction.md#random-lifetimes)) |
 | `strategies` | yes | yes | yes | Your own strategy cards, drawn independently |
 | `strategy_deck` | yes | yes | yes | Deal the strategy cards without repeats |
 | `model_deck` | yes | yes | yes | Deal models from a finite pool of their `capsules` ([details](interaction.md#model-pools)) |

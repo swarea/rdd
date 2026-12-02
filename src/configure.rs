@@ -653,7 +653,26 @@ fn interview(
         }
         _ => {}
     }
-    let held = lifetime != 0;
+    // A random length: after the fixed hold, or after each request when there
+    // is none, a gate redraws with a chance. A whole-session draw has no end.
+    let chance = fields.get("redraw_chance").and_then(Value::as_u64);
+    let random = lifetime != 2
+        && ask.yes(
+            "After that, keep the draw for a random number of requests",
+            chance.is_some(),
+        )?;
+    if random {
+        let chance = ask.number(
+            "Chance in percent that each later request redraws",
+            chance.unwrap_or(25),
+            1,
+            99,
+        )?;
+        set(fields, "redraw_chance", Some(json!(chance)));
+    } else {
+        set(fields, "redraw_chance", None);
+    }
+    let held = lifetime != 0 || random;
     let effort_each = held
         && ask.yes(
             "While the model is held, draw its effort again at every request",
@@ -941,7 +960,7 @@ mod tests {
         assert!(crate::integrate::review(Host::OpenCode, &profile).is_ok());
         // Choosing the defaults removes the fields again.
         let mut ask = Ask {
-            input: io::Cursor::new("\n\n1\n1\n1\n"),
+            input: io::Cursor::new("\n\n1\n1\nn\n1\n"),
         };
         interview(Target::OpenCode, &mut ask, &mut profile, &Vec::new)
             .unwrap()
@@ -968,7 +987,7 @@ mod tests {
         let listed: Vec<String> = (0..40).map(|i| format!("p/m{i}")).collect();
         // Search once, keep both models and their efforts, capsules 3,1,
         // a finite pool, then the defaults for the rest.
-        let answers = "m3\n\n\n\n\n3,1\n2\n1\n1\n1\n";
+        let answers = "m3\n\n\n\n\n3,1\n2\n1\n1\nn\n1\n";
         let mut ask = Ask {
             input: io::Cursor::new(answers),
         };
@@ -981,7 +1000,7 @@ mod tests {
         assert_eq!(profile["model_deck"], true);
         // Back to one model: no pool, no capsules.
         let mut ask = Ask {
-            input: io::Cursor::new("\na/one\n\n1\n1\n1\n"),
+            input: io::Cursor::new("\na/one\n\n1\n1\nn\n1\n"),
         };
         interview(Target::OpenCode, &mut ask, &mut profile, &|| listed.clone())
             .unwrap()
@@ -991,10 +1010,30 @@ mod tests {
     }
 
     #[test]
+    fn a_random_lifetime_is_offered_after_any_ending_hold() {
+        let mut profile = json!({"models": [{"provider": "a", "model": "one"}]});
+        // Keep the model, even efforts, every 4 requests, then a random
+        // length at 30%, efforts held, independent strategies.
+        let mut ask = Ask {
+            input: io::Cursor::new("\n\n1\n2\n4\ny\n30\nn\n1\nn\n"),
+        };
+        interview(Target::Pi, &mut ask, &mut profile, &Vec::new)
+            .unwrap()
+            .unwrap();
+        assert_eq!(profile["draw_every_requests"], 4);
+        assert_eq!(profile["redraw_chance"], 30);
+        let summary = crate::integrate::review(Host::Pi, &profile).unwrap();
+        assert!(
+            summary.contains("serves 6.3 requests on average"),
+            "{summary}"
+        );
+    }
+
+    #[test]
     fn a_dash_clears_a_listed_value() {
         let mut profile = json!({"models": [{"provider": "a", "model": "one"}]});
         let mut ask = Ask {
-            input: io::Cursor::new("-\n1\n1\n1\n"),
+            input: io::Cursor::new("-\n1\n1\nn\n1\n"),
         };
         interview(Target::Pi, &mut ask, &mut profile, &Vec::new)
             .unwrap()

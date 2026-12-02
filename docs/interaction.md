@@ -209,6 +209,30 @@ watch` replays them: the coin spins above the previous effort, then the
 marker moves one place or bumps against the end. A recorded step that
 does not lead to the recorded effort is shown as a plain reel.
 
+## Random lifetimes
+
+`"redraw_chance": 25` in a Pi, OpenCode, or Claude Code profile, or
+`rdd codex-live --redraw-chance 25`, gives each draw a random length. The
+first request draws as usual. From then on, each request that the fixed
+rules (`draw_every_requests`, `min_interval_seconds`) no longer hold rolls
+a percentile die: a face of 25 or less redraws, and anything higher keeps
+the draw for this request. Without fixed rules, the number of requests a
+draw serves is geometric: 4 on average at 25%, 1 in a quarter of draws,
+and more than 12 in about one in thirty. After a fixed hold of N requests,
+the mean is N − 1 + 100 / chance.
+
+The roll happens only at a request boundary, never inside a request, tool
+call, or approval, and a draw the agent no longer offers is replaced
+without one. A redraw is a new draw, so it can land on the same model; a
+model pool takes a capsule only for a model draw actually applied, as
+before, and the gate alone takes none. `effort_draws` and `strategy_draws`
+still decide what a kept draw changes at each request. `0` for
+`draw_every_requests` holds a draw for the whole session and cannot be
+combined with a redraw chance. The journal records each roll, and `rdd
+watch` shows the die first, alone when it kept the draw and before the
+new draw's instruments when it redrew. `scripts/renewal-lengths.py`
+compares random and fixed lengths over a session exactly.
+
 ## Strategy cards and decks
 
 Pi and OpenCode profiles can replace the six built-in strategies with your
