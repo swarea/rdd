@@ -573,7 +573,14 @@ struct Thread {
     idle: bool,
     pending: bool,
     native: Option<Settings>,
+    /// The settings RDD last wrote into a request of this thread, or the
+    /// earlier settings it restored: what the TUI is expected to send next.
+    /// A request carrying anything else was changed natively.
     selected: Option<Settings>,
+    /// The settings of the last draw Codex accepted. A walk continues from
+    /// them; a rejected proposal, a native change, or a restoration does not
+    /// move them.
+    drawn: Option<Settings>,
     /// The accepted draw that later requests of this thread may keep.
     held: Option<Held>,
     /// The thread has been told that its requests are native again.
@@ -661,6 +668,9 @@ struct Pending {
     fresh: Option<Settings>,
     /// The request was sampled, fresh or held, rather than restored.
     sampled: bool,
+    /// The settings a draw wrote into this request, which become the
+    /// thread's last draw once Codex accepts it.
+    drawn: Option<Settings>,
 }
 
 struct Query {
@@ -765,6 +775,7 @@ impl Relay {
                 record: None,
                 fresh: None,
                 sampled: false,
+                drawn: None,
             },
         );
 
@@ -883,7 +894,7 @@ impl Relay {
                 // A walk continues from the effort last drawn for this model,
                 // which per-request draws move away from the held one.
                 && let from = thread
-                    .selected
+                    .drawn
                     .as_ref()
                     .filter(|(selected, _)| *selected == model)
                     .and_then(|(_, effort)| effort.as_deref())
@@ -919,11 +930,12 @@ impl Relay {
             let pending = self.pending.get_mut(&id)?;
             pending.record = Some(record);
             pending.sampled = true;
+            pending.drawn = thread.selected.clone();
             return Some(message);
         }
         // A walk continues from the settings last drawn in this thread when
         // the same model comes up again.
-        let previous = thread.selected.clone();
+        let previous = thread.drawn.clone();
         let Some(draw) = catalog.and_then(|catalog| {
             let prior = previous.as_ref().and_then(|(model, effort)| {
                 let key = catalog
@@ -962,8 +974,9 @@ impl Relay {
             .retain(|dimension| dimension.name != "strategy");
         let pending = self.pending.get_mut(&id)?;
         pending.record = Some(record);
-        pending.fresh = Some(settings);
+        pending.fresh = Some(settings.clone());
         pending.sampled = true;
+        pending.drawn = Some(settings);
         Some(message)
     }
 
@@ -1002,6 +1015,7 @@ impl Relay {
                     thread.provider = provider.to_owned();
                     thread.native = None;
                     thread.selected = None;
+                    thread.drawn = None;
                     thread.held = None;
                     // Earlier settings belong to the previous provider.
                     thread.baseline = None;
@@ -1064,6 +1078,7 @@ impl Relay {
             record,
             fresh,
             sampled,
+            drawn,
         }) = self.pending.remove(id)
         {
             if let Some(thread) = self.threads.get_mut(&session) {
@@ -1071,6 +1086,9 @@ impl Relay {
                 if rejected {
                     thread.selected = None;
                 } else if record.is_some() {
+                    if drawn.is_some() {
+                        thread.drawn = drawn;
+                    }
                     // Only an accepted request commits or extends a draw.
                     match fresh {
                         Some(settings) => {
@@ -1129,6 +1147,7 @@ impl Relay {
                 pending: false,
                 native: None,
                 selected: None,
+                drawn: None,
                 held: None,
                 released: false,
                 baseline: None,
@@ -1990,6 +2009,55 @@ mod tests {
                 previous = now;
             }
             assert!(walked > 10, "{every:?}");
+        }
+    }
+
+    #[test]
+    fn a_walk_continues_from_the_last_committed_draw_only() {
+        let walk = Policy {
+            effort_policy: crate::sample::EffortPolicy::Walk,
+            ..Policy::default()
+        };
+        let effort_of = |record: &Record| {
+            record
+                .dimensions
+                .iter()
+                .find(|dimension| dimension.name == "effort")
+                .cloned()
+        };
+        let index = |effort: &str| ["low", "high"].iter().position(|e| *e == effort);
+        for _ in 0..40 {
+            let (mut bridge, receive) = ready(walk);
+            // A committed draw, then a proposal Codex rejects.
+            let committed = submit(&mut bridge, 10, ("native", "high"), true);
+            let _ = receive.try_recv();
+            let _ = submit(&mut bridge, 11, (&committed.0, &committed.1), false);
+            assert_eq!(receive.try_recv().unwrap().state, State::Unmanaged);
+            // The rejected proposal neither advanced nor erased the walk.
+            let next = submit(&mut bridge, 12, (&committed.0, &committed.1), true);
+            let record = receive.try_recv().unwrap();
+            let effort = effort_of(&record).unwrap();
+            if next.0 == committed.0 {
+                assert_eq!(effort.from, index(&committed.1), "{record:?}");
+            }
+
+            // A native effort change between requests is not a step either.
+            let (mut bridge, receive) = ready(walk);
+            let committed = submit(&mut bridge, 10, ("native", "high"), true);
+            let _ = receive.try_recv();
+            let other = if committed.1 == "low" { "high" } else { "low" };
+            // Codex keeps a native change for at least the next request.
+            let _ = submit(&mut bridge, 11, (&committed.0, other), true);
+            assert_eq!(receive.try_recv().unwrap().state, State::Overridden);
+            let next = submit(&mut bridge, 12, (&committed.0, other), true);
+            let record = receive.try_recv().unwrap();
+            if next.0 == committed.0 {
+                assert_eq!(
+                    effort_of(&record).unwrap().from,
+                    index(&committed.1),
+                    "{record:?}"
+                );
+            }
         }
     }
 
