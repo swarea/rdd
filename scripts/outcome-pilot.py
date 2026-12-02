@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Exercise the outcome pilot with a deterministic loopback Claude provider."""
+"""Exercise the outcome pilot with a deterministic loopback Claude provider.
+
+The configurations study compares fixed, session-sampled, and request-sampled
+model choices with fixed Direct guidance. The strategies study holds the model
+and compares independent strategy draws with a dealt deck over the requests of
+one native conversation.
+"""
 
 import argparse
 from collections import Counter
@@ -19,6 +25,13 @@ import time
 
 MODELS = ("haiku", "sonnet")
 ARMS = ("fixed-haiku", "fixed-sonnet", "session", "request")
+STRATEGY_ARMS = ("independent", "deck")
+# Two cards over two requests: a deck always shows both, independent draws
+# repeat one with probability 1/2.
+CARDS = (
+    {"name": "Direct", "guidance": "Use the most straightforward implementation path."},
+    {"name": "Careful", "guidance": "Check edge cases and failure paths before finishing."},
+)
 
 
 @dataclass(frozen=True)
@@ -118,7 +131,16 @@ class Handler(BaseHTTPRequestHandler):
         tools = {tool["name"] for tool in request.get("tools", [])}
         main = "Write" in tools and step is not None
         if main:
-            self.server.calls.append({"model": model, "effort": effort, "continuation": continuation})
+            # The card whose guidance the newest guided message carries; earlier
+            # cards stay in the transcript's history.
+            guided = []
+            for message in reversed(request["messages"]):
+                text = json.dumps(message.get("content", ""))
+                if "RDD approach for this request." in text:
+                    guided = [card["name"] for card in CARDS if card["guidance"] in text]
+                    break
+            self.server.calls.append({"model": model, "effort": effort, "continuation": continuation,
+                                      "guidance": guided})
         if main and self.server.fail:
             self.reply(400, "application/json", json.dumps({
                 "type": "error", "error": {"type": "invalid_request_error", "message": "RDD pilot injected failure"}
@@ -182,6 +204,20 @@ def read_result(stdout):
     return {}
 
 
+def environment(args, provider, root):
+    """A scratch Claude Code environment: the loopback fixture, or the real
+    provider with only the API key the caller exported."""
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith(("ANTHROPIC_", "CLAUDE_", "RDD_"))}
+    env.update(CLAUDE_CONFIG_DIR=str(root / "claude"), RDD_STATE_DIR=str(root / "journal"),
+               CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1")
+    if args.provider == "anthropic":
+        env["ANTHROPIC_API_KEY"] = os.environ["ANTHROPIC_API_KEY"]
+    else:
+        env.update(ANTHROPIC_BASE_URL=provider.url, ANTHROPIC_API_KEY="loopback-fixture")
+    return env
+
+
 def execute(args, provider, task, arm, seeds, row):
     with tempfile.TemporaryDirectory(prefix="rdd-pilot-") as scratch:
         root = Path(scratch).resolve()
@@ -191,11 +227,7 @@ def execute(args, provider, task, arm, seeds, row):
         provider.task, provider.workspace, provider.calls = task, workspace, []
         # Supply the local provider explicitly and omit inherited Anthropic
         # credentials, setup variables and session settings.
-        env = {key: value for key, value in os.environ.items()
-               if not key.startswith(("ANTHROPIC_", "CLAUDE_", "RDD_"))}
-        env.update(CLAUDE_CONFIG_DIR=str(root / "claude"), RDD_STATE_DIR=str(root / "journal"),
-                   ANTHROPIC_BASE_URL=provider.url, ANTHROPIC_API_KEY="loopback-fixture",
-                   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1")
+        env = environment(args, provider, root)
         native_id = None
         fixed = arm.removeprefix("fixed-") if arm.startswith("fixed-") else None
         journal = root / "journal" / "decisions.jsonl"
@@ -250,33 +282,136 @@ def execute(args, provider, task, arm, seeds, row):
         return "completed"
 
 
+def converse(args, provider, task, arm, row):
+    """One native conversation: the request module draws a strategy for each
+    prompt, independently or from a deck, while the model stays fixed."""
+    with tempfile.TemporaryDirectory(prefix="rdd-pilot-") as scratch:
+        root = Path(scratch).resolve()
+        workspace = root / "checkout"
+        workspace.mkdir()
+        (workspace / "solution.py").write_text(task.initial, encoding="utf-8")
+        provider.task, provider.workspace, provider.calls = task, workspace, []
+        env = environment(args, provider, root)
+        settings = root / "claude" / "settings.json"
+        subprocess.run([args.rdd, "integrate", "claude", "install", "--settings", str(settings)],
+                       env=env, capture_output=True, check=True, timeout=args.timeout)
+        (root / "claude" / "rdd.json").write_text(json.dumps({
+            "requests": "sample", "models": [{"model": args.model}], "request_strategies": True,
+            "strategy_deck": arm == "deck", "strategies": list(CARDS),
+        }), encoding="utf-8")
+        journal = root / "journal" / "decisions.jsonl"
+        child = subprocess.Popen(
+            ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+             "--verbose", "--tools", "Read,Write", "--allowedTools", "Read,Write"],
+            cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+        try:
+            for index, prompt in enumerate(task.requests):
+                start_call = len(provider.calls)
+                started = time.monotonic()
+                turn = {}
+                row["requests"].append(turn)
+                child.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content":
+                    f"RDD pilot step {index + 1}. Update solution.py. {prompt}"}}) + "\n")
+                child.stdin.flush()
+                result = None
+                deadline = started + args.timeout
+                while result is None and time.monotonic() < deadline:
+                    line = child.stdout.readline()
+                    if not line:
+                        break
+                    try:
+                        event_row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(event_row, dict) and event_row.get("type") == "result":
+                        result = event_row
+                turn["duration_ms"] = round((time.monotonic() - started) * 1000)
+                turn["observed"] = provider.calls[start_call:]
+                if result is None:
+                    turn["status"] = "timeout" if time.monotonic() >= deadline else "ended"
+                    return turn["status"]
+                turn["usage"] = {key: value for key, value in (result.get("usage") or {}).items()
+                                 if isinstance(value, (int, float))}
+                if result.get("is_error"):
+                    return "native_error"
+                records = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()] \
+                    if journal.exists() else []
+                requested = [record for record in records if record.get("event") == "request"]
+                if len(requested) > index:
+                    turn["requested"] = requested[index].get("selection", {})
+                score = subprocess.run([sys.executable, "-I", "-c",
+                                        "import runpy, sys\n"
+                                        "value = runpy.run_path(sys.argv[1])['value']\n" + task.checks[index],
+                                        str(workspace / "solution.py")],
+                                       cwd=root, capture_output=True, timeout=args.timeout)
+                turn["passed"] = score.returncode == 0
+        finally:
+            child.stdin.close()
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        cards = [turn.get("requested", {}).get("strategy") for turn in row["requests"]]
+        row["cards"] = cards
+        row["distinct_cards"] = len({card for card in cards if card})
+        row["passed"] = all(turn["passed"] for turn in row["requests"])
+        return "completed"
+
+
 def trial(args, task, arm, seeds, row, fail):
     with Provider() as provider:
         provider.fail = fail
         worker = threading.Thread(target=provider.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         worker.start()
         try:
+            if args.study == "strategies":
+                return converse(args, provider, task, arm, row)
             return execute(args, provider, task, arm, seeds, row)
         finally:
             provider.shutdown()
             worker.join()
 
 
+def plan(args):
+    arms = STRATEGY_ARMS if args.study == "strategies" else ARMS
+    trials = args.replicates * len(TASKS) * len(arms)
+    requests = trials * 2
+    print(f"study {args.study}: {len(arms)} arms x {len(TASKS)} tasks x {args.replicates} replicates"
+          f" = {trials} trials, {requests} requests")
+    if args.study == "strategies":
+        print(f"model {args.model}, native effort, cards {', '.join(card['name'] for card in CARDS)}")
+    else:
+        print(f"models {', '.join(MODELS)}, fixed Direct strategy")
+    # Each request reads the file, writes it, and answers: three model calls
+    # in the fixture flow. A real model may use more.
+    print(f"at least {requests * 3} model calls; provider: "
+          + ("Anthropic API, billed to ANTHROPIC_API_KEY" if args.provider == "anthropic"
+             else "deterministic loopback fixture"))
+    return requests
+
+
 def run(args):
+    if args.plan:
+        plan(args)
+        return
     rng = random.Random(args.seed)
     rdd_version, claude_version = version(args.rdd), version("claude")
     results = Counter()
     with args.output.open("x", encoding="utf-8") as evidence:
         for replicate in range(args.replicates):
             for task in TASKS:
-                order = list(ARMS)
+                order = list(STRATEGY_ARMS if args.study == "strategies" else ARMS)
                 rng.shuffle(order)
                 for index, arm in enumerate(order):
                     seeds = [rng.getrandbits(64) for _ in task.requests]
                     row = {"task": task.name, "revision": task.revision(), "arm": arm,
                            "seed": args.seed, "replicate": replicate, "order": index,
                            "harness": claude_version, "rdd": rdd_version,
-                           "provider": "deterministic-loopback", "strategy": "Direct",
+                           "provider": "anthropic" if args.provider == "anthropic" else "deterministic-loopback",
+                           "study": args.study,
+                           "strategy": "Direct" if args.study == "configurations" else arm,
                            "requests": [], "passed": None}
                     started = time.monotonic()
                     try:
@@ -303,12 +438,26 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rdd", type=lambda value: str(Path(value).resolve()), required=True)
-    parser.add_argument("--output", type=Path, required=True, help="new JSONL evidence file")
+    parser.add_argument("--output", type=Path, help="new JSONL evidence file")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--replicates", type=int, default=1)
     parser.add_argument("--timeout", type=float, default=60.0)
     parser.add_argument("--inject-failure", action="store_true", help="fail the first trial at the fixture provider")
+    parser.add_argument("--study", choices=("configurations", "strategies"), default="configurations")
+    parser.add_argument("--model", default="sonnet", help="the held model in the strategies study")
+    parser.add_argument("--plan", action="store_true", help="print the trials and requests, then stop")
+    parser.add_argument("--provider", choices=("loopback", "anthropic"), default="loopback")
+    parser.add_argument("--confirm-requests", type=int, help="the planned request count of a paid run")
     args = parser.parse_args()
     if args.replicates < 1 or args.timeout <= 0:
         parser.error("replicates and timeout must be positive")
+    if not args.plan and args.output is None:
+        parser.error("--output is required unless --plan is given")
+    if args.provider == "anthropic" and not args.plan:
+        # A paid run states its size before it starts.
+        if "ANTHROPIC_API_KEY" not in os.environ:
+            parser.error("--provider anthropic reads ANTHROPIC_API_KEY from the environment")
+        planned = args.replicates * len(TASKS) * len(STRATEGY_ARMS if args.study == "strategies" else ARMS) * 2
+        if args.confirm_requests != planned:
+            parser.error(f"this run sends {planned} requests; pass --confirm-requests {planned} to start it")
     run(args)
