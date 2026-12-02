@@ -47,7 +47,7 @@ drawn, started, or recorded. Enter or Space moves on, and Esc stops.
 
 ```json
 {
-  "theme": "mark",
+  "theme": "signal",
   "accent": "amber",
   "speed": "fast",
   "settle_ms": 700,
@@ -59,8 +59,9 @@ drawn, started, or recorded. Enter or Space moves on, and Esc stops.
 `theme` sets the colors of the instruments' roles: settled results,
 apertures in motion, held settings, and warnings for overridden or
 unmanaged settings. `classic` (the default) uses cyan results on the
-terminal's colors; `mark` uses the repository mark's red results and
-blue motion, chosen to read on light and dark backgrounds; `terminal`
+terminal's colors; `signal` uses red results and blue motion, chosen
+to read on light and dark backgrounds, and is still accepted by its
+earlier name, `mark`; `terminal`
 keeps the terminal's foreground with attributes; `mono` uses attributes
 only. `accent` overrides the theme's result color and accepts `cyan`,
 `amber`, `magenta`, `terminal`, a 256-color index such as `208`, or a

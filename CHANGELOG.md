@@ -6,6 +6,13 @@ links the pull requests that introduced it.
 
 ## Unreleased
 
+### Changed
+
+- The repository mark is a monochrome dial drawn as vector artwork,
+  `docs/assets/mark.svg`, from which `mark.png` is rendered.
+- The `mark` presentation theme is named `signal`, since its red and
+  blue no longer come from the mark. `mark` still selects it.
+
 ### Added
 
 - `effort_policy: walk` (`--effort-policy walk`) moves a model's effort
