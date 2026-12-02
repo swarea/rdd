@@ -1,7 +1,8 @@
 # Contributing
 
-RDD is a small Rust application with two TypeScript host extensions. This
-page covers what you need to change it and show that the change works.
+RDD is a Rust application with three small TypeScript host integrations:
+a Claude Code request module and Pi and OpenCode extensions. This page
+covers what you need to change it and show that the change works.
 
 ## Develop
 
@@ -13,9 +14,12 @@ Rust 1.88 is the minimum supported version, and the checks run on it.
 | Lints | `cargo +1.88.0 clippy --locked --all-targets -- -D warnings` | Linux |
 | Tests | `cargo +1.88.0 test --locked` | Linux, macOS, Windows |
 | Release build | `cargo +1.88.0 build --locked --release` | Linux, macOS, Windows |
+| Integrations | `tsc --strict` on the Pi and OpenCode extensions; a syntax check of the Claude Code module | Linux |
+| Research scripts | `scripts/pool-sequences.py`, `scripts/strategy-sequences.py`, and `scripts/outcome-pilot.py --plan` against the release build | Linux |
 
-CI runs these commands for every pull request that changes more than
-Markdown or `docs/`. A separate check, which runs for every pull request,
+CI runs these checks for every pull request and every commit on `main`
+that changes more than Markdown or `docs/`. A newer push to a pull
+request cancels its older run. A separate check, which runs for every pull request,
 rejects AI co-author trailers and tool footers in commits and in the pull
 request description.
 

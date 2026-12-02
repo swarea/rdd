@@ -1,6 +1,11 @@
 name: Check
 
 on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - docs/**
   pull_request:
     paths-ignore:
       - "**.md"
@@ -9,9 +14,16 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request supersedes its running check. Every main
+# commit keeps its own result.
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - run: rustup toolchain install 1.88.0 --profile minimal --component rustfmt,clippy
@@ -24,8 +36,46 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - run: rustup toolchain install 1.88.0 --profile minimal
       - run: cargo +1.88.0 test --locked
       - run: cargo +1.88.0 build --locked --release
+      # The research scripts compute exact sequence properties and measure
+      # the sampler through the CLI; a short run keeps both working.
+      - name: Research scripts
+        if: runner.os == 'Linux'
+        run: |
+          python3 scripts/pool-sequences.py --capsules 3,2,1 --draws 12 --rdd target/release/rdd --trials 200
+          python3 scripts/strategy-sequences.py --rdd target/release/rdd --trials 200
+          python3 scripts/outcome-pilot.py --rdd target/release/rdd --plan
+
+  integrations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install the type packages
+        run: >
+          npm install --no-save --no-package-lock --no-audit --no-fund --ignore-scripts
+          typescript@5.9.3 @types/node@22 @earendil-works/pi-coding-agent@1.7.0
+      - name: Type-check the Pi and OpenCode extensions
+        run: >
+          npx tsc --strict --noEmit --skipLibCheck --target es2022
+          --module nodenext --moduleResolution nodenext --types node
+          integrations/pi.ts integrations/opencode.ts
+      # Claude Code writes its plugin types beside a loaded mod and does not
+      # publish them, so the request module is checked for syntax only.
+      - name: Check the Claude Code request module's syntax
+        run: |
+          node -e '
+            const ts = require("typescript"), fs = require("node:fs");
+            const file = "integrations/claude.ts";
+            const { diagnostics } = ts.transpileModule(fs.readFileSync(file, "utf8"), {
+              fileName: file, reportDiagnostics: true,
+              compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+            });
+            for (const d of diagnostics) console.error(file + ": " + ts.flattenDiagnosticMessageText(d.messageText, "\n"));
+            process.exit(diagnostics.length ? 1 : 0);
+          '
