@@ -695,6 +695,51 @@ fn hooks_use_the_profile_their_conversation_chose() {
 }
 
 #[test]
+fn a_large_claude_model_pool_can_reach_its_last_capsule() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    let models = ["a", "b", "c", "d"].map(|letter| format!("fixture-{}", letter.repeat(96)));
+    fs::write(
+        &profile,
+        json!({
+            "requests": "sample", "model_deck": true,
+            "models": models.iter().map(|model| json!({"model": model, "capsules": 12})).collect::<Vec<_>>(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let used = models
+        .iter()
+        .flat_map(|model| std::iter::repeat_n(model, 12))
+        .take(47)
+        .collect::<Vec<_>>();
+    let mut child = rdd()
+        .arg("__claude-draw")
+        .arg(profile)
+        .arg("--session-policy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            json!({"force": false, "models_used": used})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let answer: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(answer["model"], models[3]);
+    assert_eq!(answer["models_used"], json!([]));
+}
+
+#[test]
 fn claude_code_requests_deal_models_from_a_pool_and_subagents_draw_by_weight() {
     let scratch = tempfile::tempdir().unwrap();
     let profile = scratch.path().join("rdd.json");

@@ -269,13 +269,13 @@ omit `provider`.
 
 The model is still chosen within the eligible catalog: listed models must
 be available, efforts are then drawn among the chosen model's, and the
-strategy keeps its own policy. A capsule is taken only when the drawn
-model is in effect: when Pi or OpenCode confirms the switch, or when
-Claude Code sends the first model request of the turn with it. A held
-model, a newly drawn effort or strategy, a draw that could not be
-applied, a request cancelled first, and a native model choice made
-before the request all leave the pool as it was; a native choice made
-after the drawn model was applied does not return its capsule. The pool
+strategy keeps its own policy. A capsule is taken when Pi starts the
+run with the confirmed settings, when OpenCode confirms the session
+settings, or at Claude Code's first model step with the draw. A fresh
+draw can confirm the model already in use. Held models, independent
+effort and strategy draws, failed applications, and cancellations or
+overrides before application leave the pool as it was. A cancellation
+or native choice after application keeps the capsule spent. The pool
 belongs to the session, or to the conversation in Claude Code. Turning
 sampling off and on, choosing another profile, or a new session starts
 a full pool. Editing the counts keeps the capsules already taken that
@@ -283,9 +283,10 @@ still apply. Claude Code's subagent hooks keep no state between
 launches, so subagents draw by weight even with `model_deck`, and
 `codex-live` takes its models from `--model` without capsules.
 
-`rdd watch` shows a pooled model first, as its pool, then the efforts and
-strategies drawn for it beside the model, which no longer moves. A
-weighted independent draw turns on a wheel with sectors in proportion,
+`rdd watch` shows a pooled model first, as its pool, then the effort and
+strategy drawn for it. A Galton board gives way to the strategy reel
+after its ball lands. A weighted independent draw turns on a wheel
+with sectors in proportion,
 and a weighted strategy drawn without a deck does the same.
 
 ## Replay
