@@ -91,6 +91,31 @@ The first card after a reshuffle equals the last card before it with
 probability $1/n$. A held draw deals no card, so the deck advances only
 with fresh draws.
 
+The marginals match, but the sequences do not. Over $m$ requests with
+$n$ independent cards, a card's exposure count is binomial with variance
+$m \cdot \tfrac{1}{n}(1 - \tfrac{1}{n})$, the expected number of distinct
+cards is $n(1 - (1 - 1/n)^m)$, and every card appears with probability
+$n!\,S(m, n)/n^m$, where $S$ is a Stirling number of the second kind. A
+deck shows every card once per pass, so over whole passes the exposure
+variance is zero and immediate repeats occur only at reshuffles. With
+the six built-in cards over twelve requests:
+
+| | Independent | Deck |
+| --- | --- | --- |
+| Expected distinct cards | 5.33 | 6 |
+| All six seen | 0.438 | 1 |
+| Expected immediate repeats | 1.83 | 0.17 |
+| Variance of one card's count | 1.67 | 0 |
+
+`scripts/strategy-sequences.py` computes these exactly and, given an
+`rdd` executable, measures them from the Claude Code sampler as its
+module calls it. Over 300 simulated conversations each, the measured
+values agreed within sampling error. An outcome study that compares the
+two policies therefore compares exposure balance and repetition, not the
+chance of any single card, and one that attributes outcomes to
+individual cards must account for the unequal exposure that independent
+draws produce.
+
 ### Weighted wheel and recovery
 
 The wheel draws sector i with probability w_i / Σw. The recovery hook
@@ -241,6 +266,11 @@ stochastic configuration helps or hurts development work.
   notice returns as a new root turn through the same hook, so the module
   limits guidance to prompts a person submits. The host loads a module
   only when `$` is passed to functions declared at the top of its file.
+  The sampler process itself answered in about 2 ms (median, debug and
+  release builds, load average 8); when a draw exceeded the module's
+  1.5 s limit under heavier load, the time therefore went to starting and
+  scheduling the process rather than to sampling. The request ran
+  unmanaged, as designed.
   [Claude Code mod declarations](https://github.com/anthropics/claude-code/blob/v2.1.331/mods/types/claude-code.d.ts)
   · [Agent SDK reference](https://platform.claude.com/docs/en/agent-sdk/typescript)
 - **OpenCode and Pi.** OpenCode's effective model list is built from
@@ -261,6 +291,13 @@ stochastic configuration helps or hurts development work.
   A real-provider study could estimate the effect of switching between
   requests relative to a session-scoped mixture, including prompt-cache
   costs.
+- **Strategy sequences.** Does dealing strategies without replacement
+  change task outcomes compared with independent draws, holding the
+  model, effort, cards, and tasks fixed? A bounded study would give each
+  trial a sequence of at least one full pass of dependent requests on a
+  fixed task series, randomize the arm per trial, and record per-request
+  cards, test results, duration, and native usage. The fixture provider
+  only validates such a procedure.
 - **Delegation identity.** Which host events mark a genuinely new
   delegated execution, as opposed to a continuation, a retry, or a
   resumed child, for hosts beyond Claude Code and OpenCode?
