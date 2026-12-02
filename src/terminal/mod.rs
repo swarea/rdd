@@ -46,9 +46,9 @@ pub fn presentation() -> io::Result<i32> {
         preferences::Source::Defaults(None) => "defaults".to_owned(),
     };
     let mut output = io::stdout().lock();
-    writeln!(output, "{:<8}{origin}", "file")?;
+    writeln!(output, "{:<8} {origin}", "file")?;
     for (name, value) in preferences.describe() {
-        writeln!(output, "{name:<8}{value}")?;
+        writeln!(output, "{name:<8} {value}")?;
     }
     Ok(0)
 }
