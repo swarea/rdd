@@ -92,11 +92,12 @@ pub struct Scene {
     pool: Option<capsules::View>,
     dice: Option<dice::View>,
     board: Option<galton::View>,
+    strategy_reel: Option<Reel>,
     observing: bool,
 }
 
 impl Scene {
-    pub fn new(exhibit: Exhibit) -> Self {
+    pub fn new(mut exhibit: Exhibit) -> Self {
         let lead = exhibit.lead.map(|lead| match lead {
             Lead::Pool(pool) => LeadView::Pool(capsules::View::new(pool, 0.0)),
             Lead::Dial(dial) => LeadView::Dial(View::new(dial, 0.0)),
@@ -104,6 +105,18 @@ impl Scene {
         // Everything else depends on the lead, so it starts once the lead
         // has settled and been seen, on its own clock from then.
         let lead_end = lead.as_ref().map_or(0.0, |lead| lead.stop() + LEAD_HOLD);
+        // Give a strategy reel its own stage after the board so it stays
+        // visible through its full motion even in a narrow pane.
+        let strategy = if exhibit.board.is_some()
+            && exhibit
+                .strips
+                .last()
+                .is_some_and(|strip| strip.title == "STRATEGY")
+        {
+            exhibit.strips.pop()
+        } else {
+            None
+        };
         let mut reels: Vec<Reel> = Vec::with_capacity(exhibit.strips.len());
         for (index, strip) in exhibit.strips.into_iter().enumerate() {
             let opens_after = strip.follows.map(|prior| reels[prior].motion.stop());
@@ -126,6 +139,7 @@ impl Scene {
         let dial = exhibit.dial.map(|dial| View::new(dial, delay));
         let card = exhibit.card.map(|card| card::View::new(card, delay));
         let pool = exhibit.pool.map(|pool| capsules::View::new(pool, delay));
+        let strategy_reel = strategy.map(|strip| Reel::new(strip, 0, None));
         Self {
             lead,
             lead_end,
@@ -135,6 +149,7 @@ impl Scene {
             pool,
             dice,
             board,
+            strategy_reel,
             observing: false,
         }
     }
@@ -157,6 +172,9 @@ impl Scene {
     }
 
     fn stop_after_lead(&self) -> f64 {
+        if let Some(reel) = &self.strategy_reel {
+            return self.board_handoff() + reel.motion.stop();
+        }
         if let Some(pool) = &self.pool {
             return pool.stop();
         }
@@ -186,6 +204,10 @@ impl Scene {
 
     pub fn selects(&self, key: u8) -> bool {
         self.reels.iter().any(|reel| reel.key == key)
+            || self
+                .strategy_reel
+                .as_ref()
+                .is_some_and(|reel| reel.key == key)
             || self.dial.as_ref().and_then(|dial| dial.key()) == Some(key)
             || self.board.as_ref().and_then(|board| board.key()) == Some(key)
     }
@@ -198,6 +220,7 @@ impl Scene {
             + usize::from(self.pool.is_some())
             + usize::from(self.dice.is_some())
             + usize::from(self.board.is_some())
+            + usize::from(self.strategy_reel.is_some())
     }
 
     pub fn frame(
@@ -238,12 +261,7 @@ impl Scene {
             );
             let time = elapsed.filter(|time| *time >= self.follow_delay());
             let successor = time.and_then(|time| {
-                let follower = self
-                    .card
-                    .as_ref()
-                    .map(card::View::delay)
-                    .or_else(|| self.pool.as_ref().map(capsules::View::delay))
-                    .or_else(|| self.dial.as_ref().map(View::delay));
+                let follower = self.successor_delay();
                 match &self.board {
                     Some(board) if follower.is_none_or(|start| time < start) => {
                         Some(board.frame(right_size, Some(time), palette, true))
@@ -255,12 +273,7 @@ impl Scene {
                         });
                         let reserved = if kept.is_some() { 3 } else { 0 };
                         let size = (right_size.0, right_size.1.saturating_sub(reserved));
-                        let follower = match (&self.card, &self.pool, &self.dial) {
-                            (Some(card), _, _) => Some(card.frame(size, Some(time), palette, true)),
-                            (_, Some(pool), _) => Some(pool.frame(size, Some(time), palette, true)),
-                            (_, _, Some(dial)) => Some(dial.frame(size, Some(time), palette, true)),
-                            _ => None,
-                        };
+                        let follower = self.successor_frame(size, time, palette, true);
                         match (kept, follower) {
                             (Some(kept), Some(follower)) => Some(stacked(kept, 3, follower)),
                             (_, follower) => follower,
@@ -284,15 +297,23 @@ impl Scene {
             return composed;
         }
         if let Some(board) = &self.board {
-            let follower = self
-                .card
-                .as_ref()
-                .map(card::View::delay)
-                .or_else(|| self.pool.as_ref().map(capsules::View::delay))
-                .or_else(|| self.dial.as_ref().map(View::delay));
             let showing =
                 self.reels.is_empty() || elapsed.is_some_and(|time| time >= board.delay());
-            if showing && elapsed.is_none_or(|time| follower.is_none_or(|start| time < start)) {
+            if showing {
+                if let Some(time) = elapsed
+                    && self.successor_delay().is_some_and(|start| time >= start)
+                {
+                    if self.strategy_reel.is_some() && size.1 >= 10 {
+                        let kept = board.frame((size.0, 2), Some(board.stop()), palette, true);
+                        let reel = self
+                            .successor_frame((size.0, size.1 - 3), time, palette, self.observing)
+                            .expect("strategy reel");
+                        return stacked(kept, 3, reel);
+                    }
+                    if let Some(frame) = self.successor_frame(size, time, palette, self.observing) {
+                        return frame;
+                    }
+                }
                 return board.frame(size, elapsed, palette, self.observing);
             }
         }
@@ -333,10 +354,52 @@ impl Scene {
         self.board
             .as_ref()
             .map(galton::View::delay)
-            .or_else(|| self.card.as_ref().map(|card| card.delay()))
-            .or_else(|| self.pool.as_ref().map(capsules::View::delay))
-            .or_else(|| self.dial.as_ref().map(|dial| dial.delay()))
+            .or_else(|| self.successor_delay())
             .unwrap_or(0.0)
+    }
+
+    fn successor_delay(&self) -> Option<f64> {
+        self.card
+            .as_ref()
+            .map(card::View::delay)
+            .or_else(|| self.pool.as_ref().map(capsules::View::delay))
+            .or_else(|| self.dial.as_ref().map(View::delay))
+            .or_else(|| self.strategy_reel.as_ref().map(|_| self.board_handoff()))
+    }
+
+    fn board_handoff(&self) -> f64 {
+        self.board
+            .as_ref()
+            .map_or(0.0, |board| board.stop() + BOARD_HOLD)
+    }
+
+    fn successor_frame(
+        &self,
+        size: (u16, u16),
+        time: f64,
+        palette: Palette,
+        observing: bool,
+    ) -> Option<Frame> {
+        let elapsed = Some(time);
+        if let Some(card) = &self.card {
+            Some(card.frame(size, elapsed, palette, observing))
+        } else if let Some(pool) = &self.pool {
+            Some(pool.frame(size, elapsed, palette, observing))
+        } else if let Some(dial) = &self.dial {
+            Some(dial.frame(size, elapsed, palette, observing))
+        } else {
+            self.strategy_reel.as_ref().map(|reel| {
+                super::view::frame(
+                    size,
+                    std::slice::from_ref(reel),
+                    Some(time - self.board_handoff()),
+                    "",
+                    Layout::Auto,
+                    palette,
+                    observing,
+                )
+            })
+        }
     }
 
     pub fn review(
@@ -382,6 +445,14 @@ impl Scene {
                 board.title(),
                 &board.selected_label(),
                 board.held(),
+            ));
+        }
+        if let Some(reel) = &self.strategy_reel {
+            choices.push(format_choice(
+                Some(reel.key),
+                reel.title,
+                reel.selected_label(),
+                reel.held,
             ));
         }
         let visible = usize::from(size.1)
@@ -488,6 +559,56 @@ fn format_choice(key: Option<u8>, title: &str, label: &str, held: bool) -> Strin
 mod tests {
     use super::*;
     use crate::terminal::view::Palette;
+
+    #[test]
+    fn a_board_hands_off_to_the_strategy_reel_at_every_width() {
+        let scene = Scene::observed(Exhibit {
+            strips: vec![
+                Strip {
+                    key: 0,
+                    title: "MODEL",
+                    labels: vec!["Alpha".into()],
+                    selected: 0,
+                    follows: None,
+                    held: true,
+                },
+                Strip {
+                    key: 2,
+                    title: "STRATEGY",
+                    labels: vec!["Trace".into(), "Explore".into()],
+                    selected: 1,
+                    follows: None,
+                    held: false,
+                },
+            ],
+            board: Some(Fall::ordered(
+                "EFFORT",
+                Some(1),
+                false,
+                vec!["Low".into(), "High".into()],
+                vec![true],
+            )),
+            ..Exhibit::default()
+        });
+        let handoff = scene.board_handoff();
+        assert!(scene.selects(2));
+        assert!(scene.stop() > handoff);
+        for size in [(40, 7), (48, 15), (108, 15)] {
+            let frame = |at| scene.frame(size, Some(at), "", Layout::Auto, Palette::plain());
+            assert!(frame(handoff - 0.01).lines.join("\n").contains("High"));
+            let moving = frame(handoff + 0.2);
+            let stopped = frame(scene.stop());
+            assert!(moving.lines.join("\n").contains("STRATEGY"));
+            assert!(stopped.lines.join("\n").contains("Explore"));
+            assert!(usize::from(stopped.top) + stopped.lines.len() <= usize::from(size.1));
+            assert!(
+                stopped
+                    .lines
+                    .iter()
+                    .all(|line| visible(line) < usize::from(size.0))
+            );
+        }
+    }
 
     #[test]
     fn wide_composition_keeps_the_settled_reel_next_to_the_wheel() {
