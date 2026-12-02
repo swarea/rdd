@@ -114,6 +114,29 @@ rdd configure opencode --show # which profile, what it draws, what happens next
 rdd configure pi --set 'effort_draws="every_request"'
 ```
 
+A profile can combine the mechanisms, each optional. This Pi or OpenCode
+profile weights two models 2:1, walks the effort one level at a time,
+draws a new effort for every request while the model is held, and keeps
+each model for four requests on average:
+
+```json
+{
+  "models": [
+    { "provider": "openai", "model": "gpt-6-astra", "capsules": 2 },
+    { "provider": "openai", "model": "gpt-6-sol" }
+  ],
+  "effort_policy": "walk",
+  "effort_draws": "every_request",
+  "redraw_chance": 25
+}
+```
+
+Add `"model_deck": true` to deal the two models from a finite pool of
+three capsules instead of weighting them, and `"draw_every_requests": 3`
+to hold each draw at least three requests before the gate applies.
+[Interaction](interaction.md#walk-efforts) explains walks and random
+lifetimes.
+
 `rdd configure` asks for the candidate models and their efforts, their
 capsules and whether they form a finite pool, how efforts are chosen, how long a draw holds, whether effort and strategy
 are drawn again while the model is held, and the strategy mechanism,

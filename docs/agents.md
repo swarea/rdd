@@ -337,6 +337,12 @@ mean the same reasoning budget, cost, or latency as `high` on another.
 | OpenCode | Variant, provider-specific; it can carry more than reasoning effort | The host's available model list and model variants. Startup leaves the variant to OpenCode | The OpenCode 2 plugin API | 2.4.1 against a local fixture provider: headless, TUI, session controls via the native API, named profiles, model pools, and walk efforts, with separate walks per session |
 | Pi | Thinking level, per model | Pi's available model registry, session scope, and supported levels | Pi 1.7.0 needs Node.js 22.19 or later | 1.7.0 against a local fixture provider: TUI and RPC, including saved activation on resume, one-request restoration, named profiles, model pools, walk efforts, and random lifetimes. On Windows 11 with Node.js 24.23: extension installed into a path with spaces and Hangul, RPC requests sampled through the Windows `rdd.exe`, walk efforts matching the provider-observed settings |
 
+Native runs used Linux under WSL unless the table names Windows 11. On
+macOS, RDD is built and tested in CI only; no agent integration has run
+there natively. Random lifetimes were exercised natively with Pi and
+Codex; for OpenCode and Claude Code they are covered by protocol tests
+of the sampler the extensions call.
+
 Other versions have not been exercised. RDD does not refuse them. If an
 interface changed, the request runs unmanaged (Pi, OpenCode) or the
 profile is refused, never as a silently different draw. Pi and OpenCode
