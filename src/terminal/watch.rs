@@ -625,11 +625,9 @@ fn arrange(record: &Record) -> Exhibit {
             // An effort drawn for a held model names the model it joins.
             // A board alone in a narrow pane still names the model it joins:
             // a held one, or the one a leading instrument chose.
-            let joins = if strips.is_empty() {
-                record.selection.model.clone()
-            } else {
-                decided.map(|item| item.labels[item.selected].clone())
-            };
+            let joins = decided
+                .map(|item| item.labels[item.selected].clone())
+                .or_else(|| record.selection.model.clone());
             let board = board.map(|mut fall| {
                 fall.context.clone_from(&joins);
                 fall

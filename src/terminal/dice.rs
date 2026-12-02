@@ -2,7 +2,7 @@
 //! value. The faces shown while tumbling are a display effect derived from
 //! time, not draws.
 
-use super::view::{Frame, Glyphs, Palette, center, clip, glyphs, place};
+use super::view::{Frame, Glyphs, Palette, center, center_lines, clip, glyphs, place};
 
 pub struct Roll {
     pub title: &'static str,
@@ -158,6 +158,7 @@ impl View {
                 lines.push(palette.dim(&clip(&outcome, width)));
             }
             lines.truncate(usize::from(size.1));
+            let width = center_lines(&mut lines, width);
             return place(size, width, lines);
         }
 
@@ -215,6 +216,7 @@ impl View {
         }
         lines.push(palette.dim(&clip(hint, width)));
         lines.truncate(usize::from(size.1));
+        let width = center_lines(&mut lines, width);
         place(size, width, lines)
     }
 }
