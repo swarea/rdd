@@ -20,6 +20,8 @@ pub struct LivePolicy {
     pub interval: u32,
     /// Sample only the first request the bridge manages.
     pub once: bool,
+    /// How an effort is chosen among a model's advertised efforts.
+    pub effort_policy: crate::sample::EffortPolicy,
 }
 
 pub struct Request {
@@ -223,6 +225,7 @@ impl Launch {
             source: "live",
             agents,
             strategies: crate::sample::builtin_strategies(),
+            effort_policy: crate::sample::EffortPolicy::Uniform,
         })
     }
 

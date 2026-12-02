@@ -439,3 +439,70 @@ fn the_request_module_passes_its_context_only_to_top_level_functions() {
         );
     }
 }
+
+#[test]
+fn galton_requests_order_efforts_from_low_to_max_under_the_native_cap() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    std::fs::write(
+        &profile,
+        r#"{"requests":"sample","effort_policy":"galton",
+            "models":[{"model":"sonnet","efforts":["max","low","high","medium"]}]}"#,
+    )
+    .unwrap();
+    let draw = |cap: Option<&str>| {
+        let mut child = rdd()
+            .arg("__claude-draw")
+            .arg(&profile)
+            .arg("--session-policy")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(
+            child.stdin.take().unwrap(),
+            &json!({"force": false, "max_effort": cap}),
+        )
+        .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let mut counts = std::collections::BTreeMap::<String, u32>::new();
+    for _ in 0..240 {
+        let value = draw(None);
+        let reel = value["dimensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == "effort")
+            .unwrap()
+            .clone();
+        assert_eq!(reel["labels"], json!(["low", "medium", "high", "max"]));
+        let path = reel["path"].as_str().unwrap();
+        assert_eq!(
+            path.matches('R').count() as u64,
+            reel["selected"].as_u64().unwrap()
+        );
+        assert_eq!(
+            reel["labels"][reel["selected"].as_u64().unwrap() as usize],
+            value["effort"]
+        );
+        *counts
+            .entry(value["effort"].as_str().unwrap().to_owned())
+            .or_default() += 1;
+    }
+    // 1:3:3:1 over low, medium, high, max.
+    assert!(counts["medium"] + counts["high"] > 150, "{counts:?}");
+    // The native cap removes candidates before the board is built.
+    let capped = draw(Some("medium"));
+    let reel = capped["dimensions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "effort")
+        .unwrap()
+        .clone();
+    assert_eq!(reel["labels"], json!(["low", "medium"]));
+    assert_eq!(reel["path"].as_str().unwrap().len(), 1);
+}

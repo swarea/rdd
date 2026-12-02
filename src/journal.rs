@@ -127,6 +127,39 @@ pub struct Dimension {
     /// For a deck: the number of cards in the full deck.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<usize>,
+    /// For a Galton board: each bounce, `L` or `R`. The labels are its bins
+    /// in order, and the number of `R` is the selected bin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+impl Dimension {
+    /// The recorded fall, only when it is consistent with the selection, so a
+    /// presentation never shows a path that did not decide this outcome.
+    pub fn fall(&self) -> Option<Vec<bool>> {
+        let path = self.path.as_deref()?;
+        let fall = path
+            .chars()
+            .map(|bounce| match bounce {
+                'L' => Some(false),
+                'R' => Some(true),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (fall.len() + 1 == self.labels.len()
+            && crate::galton::bin(&fall) == self.selected
+            && fall.len() <= usize::from(crate::galton::MAX_ROWS))
+        .then_some(fall)
+    }
+}
+
+/// A ball's path as recorded.
+pub fn path(fall: &[bool]) -> Option<String> {
+    (!fall.is_empty()).then(|| {
+        fall.iter()
+            .map(|&right| if right { 'R' } else { 'L' })
+            .collect()
+    })
 }
 
 /// Exact identifiers of the selection, kept apart from display labels.
@@ -277,6 +310,7 @@ pub fn dimensions(draw: &Draw<'_>) -> Vec<Dimension> {
             selected: selection.selected.min(MAX_LABELS - 1),
             weights: None,
             total: None,
+            path: path(&selection.fall),
         })
         .collect()
 }
@@ -504,6 +538,7 @@ mod tests {
             selected: 1,
             weights: Some(vec![1, 2]),
             total: None,
+            path: None,
         });
         assert!(record.validate().is_ok());
         record.dimensions[0].selected = 2;

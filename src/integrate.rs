@@ -291,6 +291,8 @@ struct Profile {
     strategies: Option<Vec<Strategy>>,
     strategy_deck: bool,
     redraw_after_seconds: u32,
+    /// `galton` favors the middle of each model's ordered efforts.
+    effort_policy: crate::sample::EffortPolicy,
 }
 
 impl Profile {
@@ -303,6 +305,16 @@ impl Profile {
         }
         if let Some(strategies) = &self.strategies {
             check_strategies(strategies)?;
+        }
+        // OpenCode variants are provider-defined names with no common order,
+        // so the profile supplies the order a Galton board uses.
+        if host == Host::OpenCode
+            && self.effort_policy == crate::sample::EffortPolicy::Galton
+            && (self.models.is_empty() || self.models.iter().any(|model| model.efforts.is_none()))
+        {
+            return Err(invalid(
+                "with effort_policy galton, list each OpenCode model's efforts in the order to use",
+            ));
         }
         Ok(())
     }
@@ -329,6 +341,9 @@ impl Profile {
         }
         if self.strategy_deck {
             summary.push_str(". Strategies are dealt from a deck");
+        }
+        if self.effort_policy == crate::sample::EffortPolicy::Galton {
+            summary.push_str(". Efforts fall on a Galton board");
         }
         match self.draw_every_requests {
             Some(0) => summary.push_str(". Draws once per session"),
@@ -415,7 +430,12 @@ struct Candidate {
 }
 
 impl Candidate {
-    fn model(mut self, host: Host, efforts: Option<&[String]>) -> io::Result<Model> {
+    fn model(
+        mut self,
+        host: Host,
+        efforts: Option<&[String]>,
+        profile_order: bool,
+    ) -> io::Result<Model> {
         if !valid_id(&self.provider)
             || !valid_id(&self.model)
             || self.efforts.iter().any(|effort| !valid_id(effort))
@@ -430,6 +450,9 @@ impl Candidate {
                 )));
             }
             self.efforts.retain(|effort| efforts.contains(effort));
+            if profile_order {
+                self.efforts = efforts.to_vec();
+            }
         }
         // Keep the host's own identifiers and order: Pi's thinking levels for
         // this model, or OpenCode's provider-specific variants. A value RDD
@@ -467,7 +490,7 @@ impl Snapshot {
                             host.label()
                         ))
                     })?
-                    .model(host, None)?,
+                    .model(host, None, false)?,
             ]
         } else {
             let mut models = Vec::new();
@@ -486,11 +509,12 @@ impl Snapshot {
                             candidate.model
                         ))
                     })?;
-                models.push(
-                    available
-                        .swap_remove(index)
-                        .model(host, candidate.efforts.as_deref())?,
-                );
+                models.push(available.swap_remove(index).model(
+                    host,
+                    candidate.efforts.as_deref(),
+                    host == Host::OpenCode
+                        && profile.effort_policy == crate::sample::EffortPolicy::Galton,
+                )?);
             }
             models.sort_unstable_by(|left, right| {
                 (&left.provider, &left.choice.as_ref().unwrap().id)
@@ -506,6 +530,7 @@ impl Snapshot {
                 models,
             }],
             strategies: profile.strategies(),
+            effort_policy: profile.effort_policy,
         })
     }
 }
@@ -618,6 +643,7 @@ pub(crate) fn deck(
             selected,
             weights: None,
             total: Some(total),
+            path: None,
         },
         after,
     )

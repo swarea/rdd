@@ -124,6 +124,7 @@ root sampling and delegation require an explicit pool.
 | `requests` | — | — | yes | `sample` draws before each request you submit |
 | `delegation` | — | yes | yes | `recursive` draws for each new subagent |
 | `redraw_after_seconds` | — | yes | — | Redraw a long request at the next tool boundary |
+| `effort_policy` | yes | yes | yes | `galton` favors the middle of each model's ordered efforts ([details](interaction.md#galton-efforts)) |
 | `recovery_chance` | — | — | yes | Share of eligible failures that draw recovery guidance |
 
 | Agent | Profile path |

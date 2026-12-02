@@ -1,5 +1,5 @@
 use crate::sample::{Dimension, Draw};
-use crate::terminal::{Dial, Exhibit, Strip};
+use crate::terminal::{Dial, Exhibit, Fall, Strip};
 use crate::wheel;
 
 const DIMENSIONS: [Dimension; 4] = [
@@ -30,7 +30,16 @@ pub fn startup(draw: &Draw<'_>, mask: u8, strategy_wheel: bool) -> Exhibit {
             .into_iter()
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        if dimension == Dimension::Strategy && strategy_wheel {
+        if !selection.fall.is_empty() {
+            // The ball's recorded path is what decided this dimension.
+            exhibit.board = Some(Fall::ordered(
+                dimension.title(),
+                Some(dimension.key()),
+                is_held,
+                labels,
+                selection.fall,
+            ));
+        } else if dimension == Dimension::Strategy && strategy_wheel {
             exhibit.dial = Some(Dial {
                 title: "STRATEGY",
                 key: Some(dimension.key()),

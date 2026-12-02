@@ -14,7 +14,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use super::preferences::{Preferences, Speed};
 use super::scene::Scene;
 use super::view::{Frame, Glyphs, Palette, clip, glyphs, visible};
-use super::{Card, Dial, Exhibit, FRAME_INTERVAL, IDLE_POLL, Layout, Roll, Screen, Strip};
+use super::{Card, Dial, Exhibit, FRAME_INTERVAL, Fall, IDLE_POLL, Layout, Roll, Screen, Strip};
 use crate::interrupt::Interrupts;
 use crate::journal::{Follower, Instrument, Record, State};
 use crate::sample::Dimension;
@@ -399,11 +399,23 @@ fn arrange(record: &Record) -> Exhibit {
             }
         }
         Instrument::Reels => {
-            // A deck dimension becomes a card dealt after the reels settle.
+            // A deck dimension becomes a card dealt after the reels settle,
+            // and a dimension with a consistent recorded path a Galton board.
             let (decks, reels): (Vec<_>, Vec<_>) = record
                 .dimensions
                 .iter()
                 .partition(|item| item.name == "deck");
+            let (boards, reels): (Vec<_>, Vec<_>) =
+                reels.into_iter().partition(|item| item.fall().is_some());
+            let board = boards.first().map(|item| {
+                Fall::ordered(
+                    title(&item.name),
+                    None,
+                    false,
+                    item.labels.clone(),
+                    item.fall().unwrap_or_default(),
+                )
+            });
             let kinds = reels
                 .iter()
                 .map(|item| dimension(&item.name))
@@ -426,6 +438,7 @@ fn arrange(record: &Record) -> Exhibit {
                 .collect();
             let context = reels
                 .iter()
+                .chain(&boards)
                 .map(|item| item.labels[item.selected].as_str())
                 .collect::<Vec<_>>()
                 .join(glyphs().separator);
@@ -440,7 +453,7 @@ fn arrange(record: &Record) -> Exhibit {
                 dial: None,
                 card,
                 dice: None,
-                board: None,
+                board,
             }
         }
     }
@@ -688,6 +701,42 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
 
     #[test]
+    fn a_recorded_galton_path_is_shown_only_when_it_decided_the_selection() {
+        let mut record = Record::new("codex", Event::Request, State::Requested, Instrument::Reels);
+        record.dimensions.push(Reel {
+            name: "effort".into(),
+            labels: ["low", "medium", "high", "xhigh"].map(String::from).into(),
+            selected: 2,
+            weights: None,
+            total: None,
+            path: Some("RLR".into()),
+        });
+        let shown = exhibit(&record);
+        let board = shown.board.as_ref().unwrap();
+        assert_eq!(board.path, [true, false, true]);
+        assert!(shown.strips.is_empty());
+        let scene = Scene::observed(shown);
+        let settled = scene
+            .frame(
+                (100, 30),
+                Some(scene.stop()),
+                "",
+                Layout::Auto,
+                Palette::plain(),
+            )
+            .lines
+            .join("\n");
+        assert!(settled.contains("high") && settled.contains("3 of 8 paths"));
+        // A path that does not land on the selection is not presented as one.
+        for path in ["RRR", "RL", "RXR"] {
+            record.dimensions[0].path = Some(path.into());
+            let shown = exhibit(&record);
+            assert!(shown.board.is_none(), "{path}");
+            assert_eq!(shown.strips.len(), 1);
+        }
+    }
+
+    #[test]
     fn immediate_lanes_settle_the_latest_draw_and_clear_on_override() {
         let mut stage = Stage {
             no_animation: true,
@@ -702,6 +751,7 @@ mod tests {
             selected: 0,
             weights: None,
             total: None,
+            path: None,
         });
         stage.observe(&first);
         assert!(!stage.moving());
@@ -731,6 +781,7 @@ mod tests {
                 selected: 1,
                 weights: None,
                 total: None,
+                path: None,
             },
             Reel {
                 name: "effort".into(),
@@ -738,6 +789,7 @@ mod tests {
                 selected: 0,
                 weights: None,
                 total: None,
+                path: None,
             },
         ];
         let mut wheel = Record::new("claude", Event::Recovery, State::Advised, Instrument::Wheel);
@@ -747,6 +799,7 @@ mod tests {
             selected: 2,
             weights: Some(vec![3, 1, 1]),
             total: None,
+            path: None,
         }];
         let exhibit = exhibit(&reels);
         assert_eq!(exhibit.strips[1].follows, Some(0));

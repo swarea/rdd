@@ -321,3 +321,65 @@ fn draws_can_be_held_for_a_number_of_requests_or_a_session() {
         Value::Null
     );
 }
+
+#[test]
+fn galton_efforts_use_host_order_for_pi_and_the_profile_order_for_opencode() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    let mut catalog = snapshot(false, Value::Null);
+    catalog["current"]["efforts"] = json!(["off", "low", "medium", "high"]);
+    catalog["models"][0]["efforts"] = json!(["off", "low", "medium", "high"]);
+    let effort = |value: &Value| {
+        value["dimensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == "effort")
+            .unwrap()
+            .clone()
+    };
+
+    // Pi's thinking levels are its own ordered scale.
+    std::fs::write(&profile, r#"{"effort_policy":"galton"}"#).unwrap();
+    let mut counts = [0u32; 4];
+    for _ in 0..400 {
+        let value = decision(&draw("pi", &profile, catalog.clone()));
+        let reel = effort(&value);
+        let path = reel["path"].as_str().unwrap();
+        let selected = reel["selected"].as_u64().unwrap() as usize;
+        assert_eq!(path.len(), 3);
+        assert_eq!(path.matches('R').count(), selected);
+        assert_eq!(value["effort_path"], path);
+        assert_eq!(value["effort"], reel["labels"][selected]);
+        counts[selected] += 1;
+    }
+    // 1:3:3:1. The middle levels together take three quarters.
+    assert!(
+        counts[1] + counts[2] > 250 && counts[0] < 90 && counts[3] < 90,
+        "{counts:?}"
+    );
+
+    // OpenCode variants have no shared order, so the profile must give one.
+    std::fs::write(&profile, r#"{"effort_policy":"galton"}"#).unwrap();
+    assert_eq!(
+        draw("opencode", &profile, catalog.clone()).status.code(),
+        Some(2)
+    );
+    std::fs::write(
+        &profile,
+        r#"{"effort_policy":"galton","models":[{"provider":"fixture","model":"m1"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        draw("opencode", &profile, catalog.clone()).status.code(),
+        Some(2)
+    );
+    std::fs::write(
+        &profile,
+        r#"{"effort_policy":"galton","models":[
+            {"provider":"fixture","model":"m1","efforts":["high","off","medium"]}]}"#,
+    )
+    .unwrap();
+    let value = decision(&draw("opencode", &profile, catalog));
+    assert_eq!(effort(&value)["labels"], json!(["high", "off", "medium"]));
+}
