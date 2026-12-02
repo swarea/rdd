@@ -216,6 +216,9 @@ pub struct Draw<'a> {
     effort: Option<usize>,
     /// The ball's path when a Galton board chose the effort.
     fall: Vec<bool>,
+    /// The effort a redraw excluded when it was the only dimension free to
+    /// change, so the chance of this effort is conditional on avoiding it.
+    excluded: Option<usize>,
     strategy: usize,
     rerolls: Vec<Vec<Dimension>>,
 }
@@ -272,6 +275,7 @@ impl Catalog {
             model,
             effort,
             fall,
+            excluded: None,
             strategy,
             rerolls: Vec::new(),
         })
@@ -362,6 +366,13 @@ impl<'a> Draw<'a> {
 
     pub fn model_id(&self) -> Option<&'a str> {
         self.model().choice.as_ref().map(|model| model.id.as_str())
+    }
+
+    /// How a redraw conditions the effort's chance: `None` for a first draw,
+    /// `Some(Some(index))` when only that effort was excluded, and
+    /// `Some(None)` when the excluded proposal also involved other dimensions.
+    pub fn effort_condition(&self) -> Option<Option<usize>> {
+        (!self.rerolls.is_empty()).then_some(self.excluded)
     }
 
     /// The ball's path when a Galton board chose the effort.
@@ -461,6 +472,11 @@ impl<'a> Draw<'a> {
                     model,
                     effort,
                     fall,
+                    // With everything else held, the redraw avoided only the
+                    // previous effort.
+                    excluded: (keep_agent && keep_model && keep_strategy && !keep_effort)
+                        .then_some(self.effort)
+                        .flatten(),
                     strategy,
                     rerolls,
                     ..self.clone()
@@ -585,6 +601,49 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_galton_redraw_conditions_only_on_the_excluded_effort() {
+        let catalog = ladder(3);
+        let others = [Dimension::Agent, Dimension::Model, Dimension::Strategy];
+        let mut ends = [0u32; 3];
+        let mut redraws = 0;
+        for seed in 0..20_000 {
+            let draw = catalog.sample(seed).unwrap();
+            assert_eq!(draw.effort_condition(), None);
+            if draw.effort != Some(1) {
+                continue;
+            }
+            let redraw = draw.redraw(&others).unwrap();
+            assert_eq!(redraw.effort_condition(), Some(Some(1)));
+            assert_eq!(redraw.effort.unwrap(), crate::galton::bin(redraw.fall()));
+            ends[redraw.effort.unwrap()] += 1;
+            redraws += 1;
+        }
+        // 1/4 and 1/4 out of the 1/2 left once the middle is excluded.
+        assert_eq!(ends[1], 0);
+        let half = f64::from(redraws) / 2.0;
+        assert!(
+            (f64::from(ends[0]) - half).abs() < 5.0 * half.sqrt(),
+            "{ends:?}"
+        );
+        // When the strategy may change too, only the base chance is known.
+        let draw = catalog.sample(1).unwrap();
+        let free = draw.redraw(&[Dimension::Model]).unwrap();
+        assert_eq!(free.effort_condition(), Some(None));
+    }
+
+    #[test]
+    fn long_effort_ladders_record_paths_the_observer_accepts() {
+        let catalog = ladder(20);
+        let draw = catalog.sample(7).unwrap();
+        let dimension = crate::journal::dimensions(&draw)
+            .into_iter()
+            .find(|dimension| dimension.name == "effort")
+            .unwrap();
+        assert_eq!(dimension.path.as_ref().unwrap().len(), 19);
+        assert_eq!(dimension.fall().unwrap(), draw.fall());
     }
 
     #[test]

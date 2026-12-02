@@ -1123,6 +1123,7 @@ fn fall(options: Options, board: galton::Board, labels: Vec<String>) -> io::Resu
                 path: path.clone(),
                 labels: labels.clone(),
                 counts: counts.clone(),
+                condition: None,
             }),
             ..Default::default()
         };

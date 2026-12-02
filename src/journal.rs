@@ -148,10 +148,13 @@ impl Dimension {
             .collect::<Option<Vec<_>>>()?;
         (fall.len() + 1 == self.labels.len()
             && crate::galton::bin(&fall) == self.selected
-            && fall.len() <= usize::from(crate::galton::MAX_ROWS))
-        .then_some(fall)
+            && fall.len() <= MAX_FALL)
+            .then_some(fall)
     }
 }
+
+/// The longest recorded Galton path, as long as exact counts stay in range.
+pub const MAX_FALL: usize = 64;
 
 /// A ball's path as recorded.
 pub fn path(fall: &[bool]) -> Option<String> {

@@ -32,13 +32,15 @@ pub fn startup(draw: &Draw<'_>, mask: u8, strategy_wheel: bool) -> Exhibit {
             .collect::<Vec<_>>();
         if !selection.fall.is_empty() {
             // The ball's recorded path is what decided this dimension.
-            exhibit.board = Some(Fall::ordered(
+            let mut fall = Fall::ordered(
                 dimension.title(),
                 Some(dimension.key()),
                 is_held,
                 labels,
                 selection.fall,
-            ));
+            );
+            fall.condition = draw.effort_condition();
+            exhibit.board = Some(fall);
         } else if dimension == Dimension::Strategy && strategy_wheel {
             exhibit.dial = Some(Dial {
                 title: "STRATEGY",
