@@ -852,6 +852,8 @@ impl Relay {
                 models,
             }],
             strategies: builtin_strategies(),
+            // Codex lists a model's efforts from least to most.
+            effort_policy: self.policy.effort_policy,
         })
     }
 }
@@ -873,6 +875,9 @@ fn again(models: &[String], effort: Option<&str>, policy: Policy, native: &[OsSt
     }
     if policy.once {
         words.push("--once".to_owned());
+    }
+    if policy.effort_policy == crate::sample::EffortPolicy::Galton {
+        words.extend(["--effort-policy".to_owned(), "galton".to_owned()]);
     }
     if !native.is_empty() {
         words.push("--".to_owned());
@@ -1088,7 +1093,7 @@ mod tests {
         let policy = Policy {
             every: Some(2),
             interval: 60,
-            once: false,
+            ..Policy::default()
         };
         assert_eq!(
             again(

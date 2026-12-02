@@ -57,6 +57,8 @@ pub struct Profile {
     request_strategies: bool,
     strategies: Option<Vec<Strategy>>,
     strategy_deck: bool,
+    /// `galton` favors the middle of each model's efforts, low to max.
+    effort_policy: crate::sample::EffortPolicy,
 }
 
 impl Profile {
@@ -123,7 +125,7 @@ impl Profile {
                 ),
             }
         }
-        Pool::new(candidates)
+        Pool::new(candidates).map(|pool| pool.with_policy(self.effort_policy))
     }
 
     fn request_pool(&self) -> io::Result<Pool> {
@@ -141,7 +143,7 @@ impl Profile {
                 ),
             }
         }
-        Pool::root(candidates.into_iter())
+        Pool::root(candidates.into_iter()).map(|pool| pool.with_policy(self.effort_policy))
     }
 
     fn summary(&self) -> String {
@@ -172,7 +174,12 @@ impl Profile {
         } else {
             String::new()
         };
-        format!("{requests}{strategies}{delegation}, and {recovery}")
+        let efforts = if self.effort_policy == crate::sample::EffortPolicy::Galton {
+            "Efforts fall on a Galton board. "
+        } else {
+            ""
+        };
+        format!("{requests}{strategies}{efforts}{delegation}, and {recovery}")
     }
 }
 
@@ -493,6 +500,7 @@ pub fn draw_request(profile: &Path, session_policy: bool) -> io::Result<i32> {
                 models: vec![Model::inherited()],
             }],
             strategies: profile.strategies(),
+            effort_policy: crate::sample::EffortPolicy::Uniform,
         };
         let dealt = if profile.strategy_deck {
             request.dealt

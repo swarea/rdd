@@ -43,6 +43,48 @@ pub struct Catalog {
     /// Strategy cards in presentation order. Fingerprinted separately.
     #[serde(skip)]
     pub strategies: Vec<Strategy>,
+    /// How an effort is chosen among a model's candidates.
+    #[serde(skip)]
+    pub effort_policy: EffortPolicy,
+}
+
+/// How an effort is chosen among the candidates a model supports.
+///
+/// The model's candidates are in its own order, from least to most effort,
+/// after every restriction has been applied.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffortPolicy {
+    /// Each candidate equally.
+    #[default]
+    Uniform,
+    /// A ball falls through one row of pegs fewer than there are
+    /// candidates and lands on candidate k, the number of rightward
+    /// bounces, with probability C(n - 1, k) / 2^(n - 1). The middle is
+    /// favored and the ends are rare; two candidates stay even.
+    Galton,
+}
+
+impl EffortPolicy {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "uniform" => Some(Self::Uniform),
+            "galton" => Some(Self::Galton),
+            _ => None,
+        }
+    }
+
+    /// Choose among `count` ordered candidates. A Galton draw also returns
+    /// the ball's path, which is what decides it.
+    fn choose(self, rng: &mut ChaCha8Rng, count: usize) -> (Option<usize>, Vec<bool>) {
+        match (self, count) {
+            (Self::Galton, 2..) => {
+                let path: Vec<bool> = (1..count).map(|_| rng.random::<bool>()).collect();
+                (Some(crate::galton::bin(&path)), path)
+            }
+            _ => (pick(rng, count), Vec::new()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -161,6 +203,8 @@ pub struct Selection<'a> {
     pub dimension: Dimension,
     pub labels: Vec<&'a str>,
     pub selected: usize,
+    /// The Galton path that selected this candidate, if any.
+    pub fall: Vec<bool>,
 }
 
 #[derive(Clone)]
@@ -170,6 +214,8 @@ pub struct Draw<'a> {
     agent: usize,
     model: usize,
     effort: Option<usize>,
+    /// The ball's path when a Galton board chose the effort.
+    fall: Vec<bool>,
     strategy: usize,
     rerolls: Vec<Vec<Dimension>>,
 }
@@ -198,6 +244,7 @@ impl Catalog {
                 models,
             }],
             strategies: builtin_strategies(),
+            effort_policy: EffortPolicy::Uniform,
         }
     }
 
@@ -213,7 +260,9 @@ impl Catalog {
         let agent = pick(&mut rng, self.agents.len())?;
         let models = &self.agents[agent].models;
         let model = pick(&mut rng, models.len())?;
-        let effort = pick(&mut rng, models[model].efforts.len());
+        let (effort, fall) = self
+            .effort_policy
+            .choose(&mut rng, models[model].efforts.len());
         let remaining = self.remaining(dealt);
         let strategy = remaining[rng.random_range(0..remaining.len())];
         Some(Draw {
@@ -222,6 +271,7 @@ impl Catalog {
             agent,
             model,
             effort,
+            fall,
             strategy,
             rerolls: Vec::new(),
         })
@@ -244,6 +294,10 @@ impl Catalog {
         // Include the sampling semantics so a future algorithm can change its domain.
         let mut digest = Sha256::new();
         digest.update(b"rdd/uniform-hierarchy/v2\0");
+        // Uniform catalogs keep their earlier fingerprints.
+        if self.effort_policy == EffortPolicy::Galton {
+            digest.update(b"effort:galton/v1\0");
+        }
         digest.update(serialized);
         // Built-in cards serialize exactly as the former constant did.
         let strategies = self
@@ -282,6 +336,12 @@ pub struct ResultRecord<'a> {
     pub default_effort: Option<&'a str>,
     pub strategy: &'a str,
     pub guidance: &'a str,
+    /// How the effort was chosen, when not uniformly.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort_policy: Option<EffortPolicy>,
+    /// The ball's path when a Galton board chose the effort.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort_path: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rerolls: Vec<Vec<Dimension>>,
     pub applied: bool,
@@ -302,6 +362,12 @@ impl<'a> Draw<'a> {
 
     pub fn model_id(&self) -> Option<&'a str> {
         self.model().choice.as_ref().map(|model| model.id.as_str())
+    }
+
+    /// The ball's path when a Galton board chose the effort.
+    #[cfg(test)]
+    pub fn fall(&self) -> &[bool] {
+        &self.fall
     }
 
     pub fn effort_id(&self) -> Option<&'a str> {
@@ -329,6 +395,9 @@ impl<'a> Draw<'a> {
             default_effort: self.model().default_effort.as_deref(),
             strategy,
             guidance,
+            effort_policy: (self.catalog.effort_policy != EffortPolicy::Uniform)
+                .then_some(self.catalog.effort_policy),
+            effort_path: crate::journal::path(&self.fall),
             rerolls: self.rerolls.clone(),
             applied: false,
         }
@@ -368,10 +437,12 @@ impl<'a> Draw<'a> {
             } else {
                 pick(&mut rng, models.len())?
             };
-            let effort = if keep_effort {
-                self.effort
+            let (effort, fall) = if keep_effort {
+                (self.effort, self.fall.clone())
             } else {
-                pick(&mut rng, models[model].efforts.len())
+                self.catalog
+                    .effort_policy
+                    .choose(&mut rng, models[model].efforts.len())
             };
             let strategy = if keep_strategy {
                 self.strategy
@@ -389,6 +460,7 @@ impl<'a> Draw<'a> {
                     agent,
                     model,
                     effort,
+                    fall,
                     strategy,
                     rerolls,
                     ..self.clone()
@@ -409,6 +481,7 @@ impl<'a> Draw<'a> {
                     .map(|agent| agent.harness.unwrap().label())
                     .collect(),
                 selected: self.agent,
+                fall: Vec::new(),
             });
         }
         if self.agent().models.len() > 1 {
@@ -426,6 +499,7 @@ impl<'a> Draw<'a> {
                     })
                     .collect(),
                 selected: self.model,
+                fall: Vec::new(),
             });
         }
         if let Some(effort) = self.effort
@@ -440,6 +514,7 @@ impl<'a> Draw<'a> {
                     .map(|choice| choice.label.as_str())
                     .collect(),
                 selected: effort,
+                fall: self.fall.clone(),
             });
         }
         dimensions.push(Selection {
@@ -451,6 +526,7 @@ impl<'a> Draw<'a> {
                 .map(|strategy| strategy.name.as_str())
                 .collect(),
             selected: self.strategy,
+            fall: Vec::new(),
         });
         dimensions
     }
@@ -459,6 +535,77 @@ impl<'a> Draw<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ladder(efforts: usize) -> Catalog {
+        let mut catalog = Catalog::demo();
+        catalog.agents[0].models = vec![Model {
+            choice: Some(Choice::named("m")),
+            provider: None,
+            efforts: (0..efforts)
+                .map(|index| Choice::named(&format!("e{index}")))
+                .collect(),
+            default_effort: None,
+        }];
+        catalog.effort_policy = EffortPolicy::Galton;
+        catalog
+    }
+
+    #[test]
+    fn galton_efforts_follow_the_ball_and_the_binomial_distribution() {
+        for efforts in 1..=6 {
+            let catalog = ladder(efforts);
+            let mut counts = vec![0u32; efforts];
+            let draws = 64_000;
+            for seed in 0..draws {
+                let draw = catalog.sample(seed).unwrap();
+                let effort = draw.effort.unwrap();
+                // The path decides the effort; one candidate needs no board.
+                assert_eq!(draw.fall().len(), efforts.saturating_sub(1));
+                if efforts > 1 {
+                    assert_eq!(effort, crate::galton::bin(draw.fall()));
+                }
+                counts[effort] += 1;
+            }
+            let board = crate::galton::Board {
+                rows: efforts as u8 - 1,
+            };
+            for (k, &count) in counts.iter().enumerate() {
+                let (ways, total) = if efforts == 1 {
+                    (1, 1)
+                } else {
+                    board.counts(k)
+                };
+                let expected = f64::from(draws as u32) * ways as f64 / total as f64;
+                // Within five standard deviations of the binomial count.
+                let p = ways as f64 / total as f64;
+                let spread = 5.0 * (f64::from(draws as u32) * p * (1.0 - p)).sqrt() + 1.0;
+                assert!(
+                    (f64::from(count) - expected).abs() <= spread,
+                    "{efforts} candidates, bin {k}: {count} vs {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_effort_policy_never_changes_agent_or_model_selection() {
+        let uniform = Catalog::demo();
+        let mut galton = Catalog::demo();
+        galton.effort_policy = EffortPolicy::Galton;
+        assert_ne!(uniform.fingerprint(), galton.fingerprint());
+        for seed in 0..2_000 {
+            let (a, b) = (uniform.sample(seed).unwrap(), galton.sample(seed).unwrap());
+            assert_eq!((a.agent, a.model), (b.agent, b.model));
+            assert!(a.fall().is_empty());
+            let redraw = b.redraw(&[Dimension::Model]).unwrap();
+            assert_eq!(redraw.model, b.model);
+            if let Some(effort) = redraw.effort
+                && redraw.model().efforts.len() > 1
+            {
+                assert_eq!(effort, crate::galton::bin(redraw.fall()));
+            }
+        }
+    }
 
     #[test]
     fn seeded_demo_remains_compatible() {
@@ -486,6 +633,7 @@ mod tests {
         let demo = Catalog::demo();
         let mut catalog = Catalog {
             strategies: builtin_strategies(),
+            effort_policy: EffortPolicy::Uniform,
             source: "live",
             agents: vec![
                 Agent {

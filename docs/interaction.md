@@ -129,6 +129,28 @@ The result is a draw to read, like the dice. It does not configure an
 agent. A seed replays the same fall, and `--json` reports the path, the
 bin, and its exact fraction.
 
+### Galton efforts
+
+`--effort-policy galton` on `rdd spin`, `rdd run`, and `rdd codex-live`,
+or `"effort_policy": "galton"` in a Pi, OpenCode, or Claude Code profile,
+chooses a model's effort on a board instead of uniformly. The agent and
+model are drawn exactly as before, so a model with more efforts is not
+more likely. The board has one row fewer than the efforts that remain
+after every restriction (a fixed `--effort`, a profile's list, Claude
+Code's effort limit), and the ball's path is the draw: with low, medium,
+high, and max the chances are 1/8, 3/8, 3/8, and 1/8. One effort needs
+no board, two stay even, and an even number keeps two equally likely
+middles.
+
+The order is the agent's own: Codex lists efforts from least to most,
+Pi's thinking levels run from off to max, and Claude Code's from low to
+max. OpenCode variants are named by each provider with no shared order,
+so an OpenCode profile with this policy lists every model's `efforts`
+in the order to use. The journal keeps the path beside the efforts, and
+`rdd watch` drops the ball along it after the model settles. A saved
+preview records the policy and path, and replays only with the same
+policy. Held draws keep their effort without a new fall.
+
 ## Strategy cards and decks
 
 Pi and OpenCode profiles can replace the six built-in strategies with your

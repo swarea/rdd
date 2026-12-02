@@ -7,6 +7,8 @@ use super::view::{Frame, Palette, Reel, clean_label, clip, place, visible};
 
 /// How long settled dice stay visible before the instrument they enable.
 const DICE_HOLD: f64 = 0.8;
+/// How long a landed ball stays in view before a following instrument.
+const BOARD_HOLD: f64 = 0.6;
 
 pub struct Strip {
     pub key: u8,
@@ -52,6 +54,12 @@ impl Scene {
             // so it never turns unseen.
             .chain(dice.as_ref().map(|dice| dice.stop() + DICE_HOLD))
             .fold(0.0, f64::max);
+        // A board decides a dimension that depends on the reels, so its ball
+        // drops once they settle, and what follows waits for its landing.
+        let board = exhibit.board.map(|fall| galton::View::new(fall, delay));
+        let delay = board
+            .as_ref()
+            .map_or(delay, |board| board.stop() + BOARD_HOLD);
         let dial = exhibit.dial.map(|dial| View::new(dial, delay));
         let card = exhibit.card.map(|card| card::View::new(card, delay));
         Self {
@@ -59,7 +67,7 @@ impl Scene {
             dial,
             card,
             dice,
-            board: exhibit.board.map(|fall| galton::View::new(fall, 0.0)),
+            board,
             observing: false,
         }
     }
@@ -73,11 +81,13 @@ impl Scene {
     }
 
     pub fn stop(&self) -> f64 {
-        if let Some(board) = &self.board {
-            return board.stop();
-        }
         if let Some(card) = &self.card {
             return card.stop();
+        }
+        if self.dial.is_none()
+            && let Some(board) = &self.board
+        {
+            return board.stop();
         }
         if self.dial.is_none()
             && let Some(dice) = &self.dice
@@ -98,6 +108,7 @@ impl Scene {
     pub fn selects(&self, key: u8) -> bool {
         self.reels.iter().any(|reel| reel.key == key)
             || self.dial.as_ref().and_then(|dial| dial.key()) == Some(key)
+            || self.board.as_ref().and_then(|board| board.key()) == Some(key)
     }
 
     pub fn len(&self) -> usize {
@@ -121,7 +132,7 @@ impl Scene {
             && size.1 >= 12
             && !self.reels.is_empty()
             && self.dice.is_none()
-            && (self.card.is_some() || self.dial.is_some())
+            && (self.card.is_some() || self.dial.is_some() || self.board.is_some())
         {
             let left_width = size.0 / 2;
             let rows = size.1 - u16::from(!self.observing);
@@ -136,13 +147,36 @@ impl Scene {
                 true,
             );
             let time = elapsed.filter(|time| *time >= self.follow_delay());
-            let successor = time.and_then(|_| {
-                if let Some(card) = &self.card {
-                    Some(card.frame(right_size, time, palette, true))
-                } else {
-                    self.dial
-                        .as_ref()
-                        .map(|dial| dial.frame(right_size, time, palette, true))
+            let successor = time.and_then(|time| {
+                let follower = self
+                    .card
+                    .as_ref()
+                    .map(card::View::delay)
+                    .or_else(|| self.dial.as_ref().map(View::delay));
+                match &self.board {
+                    Some(board) if follower.is_none_or(|start| time < start) => {
+                        Some(board.frame(right_size, Some(time), palette, true))
+                    }
+                    board => {
+                        // A landed board keeps its result above what follows it.
+                        let kept = board.as_ref().map(|board| {
+                            board.frame((right_size.0, 2), Some(board.stop()), palette, true)
+                        });
+                        let reserved = if kept.is_some() { 3 } else { 0 };
+                        let size = (right_size.0, right_size.1.saturating_sub(reserved));
+                        let follower = self.card.as_ref().map_or_else(
+                            || {
+                                self.dial
+                                    .as_ref()
+                                    .map(|dial| dial.frame(size, Some(time), palette, true))
+                            },
+                            |card| Some(card.frame(size, Some(time), palette, true)),
+                        );
+                        match (kept, follower) {
+                            (Some(kept), Some(follower)) => Some(stacked(kept, 3, follower)),
+                            (_, follower) => follower,
+                        }
+                    }
                 }
             });
             let mut composed = side_by_side(rows, left_width, reels, successor);
@@ -161,7 +195,16 @@ impl Scene {
             return composed;
         }
         if let Some(board) = &self.board {
-            return board.frame(size, elapsed, palette, self.observing);
+            let follower = self
+                .card
+                .as_ref()
+                .map(card::View::delay)
+                .or_else(|| self.dial.as_ref().map(View::delay));
+            let showing =
+                self.reels.is_empty() || elapsed.is_some_and(|time| time >= board.delay());
+            if showing && elapsed.is_none_or(|time| follower.is_none_or(|start| time < start)) {
+                return board.frame(size, elapsed, palette, self.observing);
+            }
         }
         if let Some(dice) = &self.dice
             && self.reels.is_empty()
@@ -192,9 +235,10 @@ impl Scene {
     }
 
     fn follow_delay(&self) -> f64 {
-        self.card
+        self.board
             .as_ref()
-            .map(|card| card.delay())
+            .map(galton::View::delay)
+            .or_else(|| self.card.as_ref().map(|card| card.delay()))
             .or_else(|| self.dial.as_ref().map(|dial| dial.delay()))
             .unwrap_or(0.0)
     }
@@ -229,7 +273,12 @@ impl Scene {
             choices.push(format_choice(None, "DICE", &dice.selected_label(), false));
         }
         if let Some(board) = &self.board {
-            choices.push(format_choice(None, "BOARD", &board.selected_label(), false));
+            choices.push(format_choice(
+                board.key(),
+                board.title(),
+                &board.selected_label(),
+                board.held(),
+            ));
         }
         let visible = usize::from(size.1)
             .saturating_sub(4)
@@ -278,6 +327,26 @@ impl Scene {
             lines.push(palette.dim(&clip("Number Hold  * Held  Esc Cancel", width)));
         }
         place(size, width, lines)
+    }
+}
+
+/// One frame above another, the lower starting `offset` rows down.
+fn stacked(upper: Frame, offset: u16, lower: Frame) -> Frame {
+    let mut lines = Vec::new();
+    let mut place = |at: usize, left: u16, text: String| {
+        lines.resize(lines.len().max(at + 1), String::new());
+        lines[at] = format!("{}{text}", " ".repeat(left.into()));
+    };
+    for (row, text) in upper.lines.into_iter().enumerate() {
+        place(usize::from(upper.top) + row, upper.left, text);
+    }
+    for (row, text) in lower.lines.into_iter().enumerate() {
+        place(usize::from(offset + lower.top) + row, lower.left, text);
+    }
+    Frame {
+        left: 0,
+        top: 0,
+        lines,
     }
 }
 

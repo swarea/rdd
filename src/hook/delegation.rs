@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::journal::{Dimension, Event as Moment, Instrument, Record, State};
+use crate::sample::EffortPolicy;
 use crate::{
     agent::{invalid, valid_id},
     entropy,
@@ -21,7 +22,19 @@ use crate::{
 pub const MODEL_ALIASES: &[&str] = &["haiku", "sonnet", "opus", "fable"];
 pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
-pub struct Pool(BTreeMap<String, Vec<Option<String>>>);
+pub struct Pool {
+    models: BTreeMap<String, Vec<Option<String>>>,
+    policy: EffortPolicy,
+}
+
+/// One selection: a model, and an effort among that model's efforts in the
+/// order they are presented.
+struct Picked {
+    model: usize,
+    effort: usize,
+    efforts: Vec<Option<String>>,
+    fall: Vec<bool>,
+}
 
 impl Pool {
     pub fn new(candidates: Vec<String>) -> io::Result<Self> {
@@ -76,11 +89,14 @@ impl Pool {
                 return Err(invalid("choose native or explicit effort per model"));
             }
         }
-        Ok(Self(models))
+        Ok(Self {
+            models,
+            policy: EffortPolicy::Uniform,
+        })
     }
 
     pub fn authorizes(&self, model: &str, effort: &Option<String>) -> bool {
-        self.0
+        self.models
             .get(model)
             .is_some_and(|efforts| efforts.contains(effort))
     }
@@ -89,7 +105,7 @@ impl Pool {
         let Some(limit) = EFFORTS.iter().position(|level| *level == maximum) else {
             return Ok(self);
         };
-        self.0.retain(|_, levels| {
+        self.models.retain(|_, levels| {
             levels.retain(|effort| {
                 effort
                     .as_deref()
@@ -97,7 +113,7 @@ impl Pool {
             });
             !levels.is_empty()
         });
-        if self.0.is_empty() {
+        if self.models.is_empty() {
             return Err(invalid(
                 "no Claude Code request candidate fits the native effort limit",
             ));
@@ -105,39 +121,66 @@ impl Pool {
         Ok(self)
     }
 
-    /// Select a model index, then an effort index within that model.
-    fn select(&self, seed: u64) -> (usize, usize) {
+    pub fn with_policy(mut self, policy: EffortPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// Select a model uniformly, then an effort within that model. A Galton
+    /// board takes the efforts in Claude Code's order, from low to max.
+    fn select(&self, seed: u64) -> Picked {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        let model = rng.random_range(0..self.0.len());
-        let efforts = self.0.values().nth(model).unwrap();
-        (model, rng.random_range(0..efforts.len()))
+        let model = rng.random_range(0..self.models.len());
+        let mut efforts = self.models.values().nth(model).unwrap().clone();
+        if self.policy == EffortPolicy::Galton && efforts.len() > 1 {
+            efforts.sort_by_key(|effort| {
+                EFFORTS
+                    .iter()
+                    .position(|level| Some(*level) == effort.as_deref())
+            });
+            let fall: Vec<bool> = (1..efforts.len()).map(|_| rng.random::<bool>()).collect();
+            return Picked {
+                model,
+                effort: crate::galton::bin(&fall),
+                efforts,
+                fall,
+            };
+        }
+        Picked {
+            model,
+            effort: rng.random_range(0..efforts.len()),
+            efforts,
+            fall: Vec::new(),
+        }
     }
 
     /// Draw a model alias and an optional effort, with the reels that
     /// present the draw.
     pub fn draw(&self, seed: u64) -> (String, Option<String>, Vec<Dimension>) {
         let picked = self.select(seed);
-        let (model, efforts) = self.0.iter().nth(picked.0).unwrap();
+        let model = self.models.keys().nth(picked.model).unwrap();
         (
             model.clone(),
-            efforts[picked.1].clone(),
-            self.dimensions(picked),
+            picked.efforts[picked.effort].clone(),
+            self.dimensions(&picked),
         )
     }
 
     /// The reels that present a delegation draw.
-    fn dimensions(&self, (model, effort): (usize, usize)) -> Vec<Dimension> {
+    fn dimensions(&self, picked: &Picked) -> Vec<Dimension> {
+        let (model, effort) = (picked.model, picked.effort);
         let mut dimensions = Vec::new();
-        if self.0.len() > 1 {
+        if self.models.len() > 1 {
             dimensions.push(Dimension {
                 name: "model".into(),
-                labels: self.0.keys().cloned().collect(),
+                labels: self.models.keys().cloned().collect(),
                 selected: model,
                 weights: None,
                 total: None,
+                path: None,
             });
         }
-        let efforts = self.0.values().nth(model).unwrap();
+        let efforts = &picked.efforts;
         if efforts.len() > 1 {
             dimensions.push(Dimension {
                 name: "effort".into(),
@@ -148,6 +191,7 @@ impl Pool {
                 selected: effort,
                 weights: None,
                 total: None,
+                path: crate::journal::path(&picked.fall),
             });
         }
         dimensions
@@ -220,9 +264,8 @@ fn receive(input: impl Read, pool: &Pool) -> io::Result<Option<(Value, Record)>>
             event.tool_use_id.as_bytes(),
         ],
     );
-    let picked = pool.select(seed);
-    let (model, efforts) = pool.0.iter().nth(picked.0).unwrap();
-    let effort = efforts[picked.1].as_deref();
+    let (model, effort, dimensions) = pool.draw(seed);
+    let effort = effort.as_deref();
     event
         .tool_input
         .insert("model".into(), model.as_str().into());
@@ -242,7 +285,7 @@ fn receive(input: impl Read, pool: &Pool) -> io::Result<Option<(Value, Record)>>
             .clone()
             .unwrap_or_else(|| event.session_id.clone()),
     );
-    record.dimensions = pool.dimensions(picked);
+    record.dimensions = dimensions;
     record.selection.model = Some(model.clone());
     record.selection.effort = Some(effort.unwrap_or("native").to_owned());
     record.seed = Some(seed.to_string());

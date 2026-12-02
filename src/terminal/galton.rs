@@ -7,6 +7,10 @@ use unicode_width::UnicodeWidthStr;
 use super::view::{Frame, Palette, center, clip, glyphs, place};
 
 pub struct Fall {
+    /// The dimension this board decides and its hold key, for an effort.
+    pub title: Option<&'static str>,
+    pub key: Option<u8>,
+    pub held: bool,
     /// Each bounce, `true` to the right.
     pub path: Vec<bool>,
     /// One label per bin, or none for numbered bins.
@@ -24,6 +28,29 @@ const LANDING: f64 = 0.2;
 pub struct View {
     fall: Fall,
     delay: f64,
+}
+
+impl Fall {
+    /// A board deciding an ordered dimension from its recorded path.
+    pub fn ordered(
+        title: &'static str,
+        key: Option<u8>,
+        held: bool,
+        labels: Vec<String>,
+        path: Vec<bool>,
+    ) -> Self {
+        let board = crate::galton::Board {
+            rows: path.len() as u8,
+        };
+        Self {
+            title: Some(title),
+            key,
+            held,
+            counts: (0..board.bins()).map(|bin| board.counts(bin)).collect(),
+            labels,
+            path,
+        }
+    }
 }
 
 impl View {
@@ -45,6 +72,22 @@ impl View {
 
     pub fn stop(&self) -> f64 {
         self.delay + self.falling() + LANDING
+    }
+
+    pub fn delay(&self) -> f64 {
+        self.delay
+    }
+
+    pub fn key(&self) -> Option<u8> {
+        self.fall.key
+    }
+
+    pub fn title(&self) -> &'static str {
+        self.fall.title.unwrap_or("BOARD")
+    }
+
+    pub fn held(&self) -> bool {
+        self.fall.held
     }
 
     pub fn selected_label(&self) -> String {
@@ -80,7 +123,9 @@ impl View {
     fn outcome(&self, settled: bool) -> String {
         let separator = glyphs().separator;
         if !settled {
-            return format!("{} rows{separator}left or right at each peg", self.rows());
+            let rows = self.rows();
+            let plural = if rows == 1 { "" } else { "s" };
+            return format!("{rows} row{plural}{separator}left or right at each peg");
         }
         let (ways, total) = self.fall.counts[self.bin()];
         format!(
@@ -263,6 +308,9 @@ mod tests {
         let board = Board::new(rows).unwrap();
         View::new(
             Fall {
+                title: None,
+                key: None,
+                held: false,
                 path: board.drop(seed),
                 labels,
                 counts: (0..board.bins()).map(|bin| board.counts(bin)).collect(),

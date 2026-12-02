@@ -29,7 +29,8 @@ const HELP: &str = "RDD — Roulette-Driven Development
 Usage: rdd [spin] [OPTIONS]
        rdd run <codex|claude|opencode>[,...] [OPTIONS] [-- NATIVE_OPTIONS]
        rdd codex-live --model ID [--model ID ...] [--effort ID] [--every N]
-                      [--min-interval SECONDS] [--once] [--resume UUID] [-- NATIVE_OPTIONS]
+                      [--min-interval SECONDS] [--once] [--effort-policy POLICY]
+                      [--resume UUID] [-- NATIVE_OPTIONS]
        rdd catalog codex [--json] [-- NATIVE_OPTIONS]
        rdd wheel [--sectors FILE] [OPTIONS]
        rdd dice [NdM] [--seed N] [--json] [--no-animation]
@@ -47,6 +48,9 @@ Usage: rdd [spin] [OPTIONS]
   --attempts <N>   Allow 1 to 20 manual draws (default: 3)
   --layout <NAME>  Arrange reels automatically, stacked, or focused
   --strategy-wheel Present startup strategy separately on a wheel
+  --effort-policy <uniform|galton>
+                   Choose efforts evenly (default) or on a Galton board,
+                   which favors the middle of a model's ordered efforts
   --replay <FILE>  Reproduce an earlier JSON preview
   --no-animation   Use immediate presentation
   --json           Write one result to stdout (spin, wheel, or run --dry-run),
@@ -80,6 +84,7 @@ struct Options {
     attempts: Option<u8>,
     layout: Layout,
     strategy_wheel: bool,
+    effort_policy: sample::EffortPolicy,
 }
 
 struct RunOptions {
@@ -286,6 +291,13 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
                     .ok_or_else(|| invalid("layout must be auto, stacked, or focused"))?;
             }
             "--strategy-wheel" => options.strategy_wheel = true,
+            "--effort-policy" => {
+                options.effort_policy = sample::EffortPolicy::parse(&utf8(
+                    next(&mut args, "--effort-policy")?,
+                    "policy",
+                )?)
+                .ok_or_else(|| invalid("--effort-policy takes uniform or galton"))?;
+            }
             "--replay" => options.replay = Some(next(&mut args, "--replay")?.into()),
             "--sectors" if wheel => sectors = Some(PathBuf::from(next(&mut args, "--sectors")?)),
             "--no-animation" => options.no_animation = true,
@@ -507,6 +519,13 @@ fn parse_codex_live(mut args: impl Iterator<Item = OsString>) -> io::Result<Comm
                     .ok_or_else(|| invalid("--min-interval takes 0 to 86400 seconds"))?;
             }
             Some("--once") => options.policy.once = true,
+            Some("--effort-policy") => {
+                options.policy.effort_policy = sample::EffortPolicy::parse(&utf8(
+                    next(&mut args, "--effort-policy")?,
+                    "policy",
+                )?)
+                .ok_or_else(|| invalid("--effort-policy takes uniform or galton"))?;
+            }
             Some("--resume") if options.resume.is_none() => {
                 let resume = utf8(next(&mut args, "--resume")?, "session ID")?;
                 if !agent::session_id(&resume) {
@@ -757,6 +776,8 @@ struct StartupReplay {
     effort: Option<String>,
     strategy: String,
     #[serde(default)]
+    effort_policy: Option<sample::EffortPolicy>,
+    #[serde(default)]
     rerolls: Vec<Vec<Dimension>>,
 }
 
@@ -787,6 +808,18 @@ fn startup_draw<'a>(catalog: &'a Catalog, options: &Options) -> io::Result<Draw<
         .as_deref()
         .map(read_json::<StartupReplay>)
         .transpose()?;
+    if let Some(replay) = &replay
+        && replay.effort_policy.unwrap_or_default() != catalog.effort_policy
+    {
+        return Err(invalid(format!(
+            "the saved draw used --effort-policy {}",
+            if replay.effort_policy == Some(sample::EffortPolicy::Galton) {
+                "galton"
+            } else {
+                "uniform"
+            }
+        )));
+    }
     let seed = match &replay {
         Some(replay) if replay.fingerprint == catalog.fingerprint() => parse_seed(&replay.seed)?,
         Some(_) => {
@@ -1035,6 +1068,9 @@ fn fall(options: Options, board: galton::Board, labels: Vec<String>) -> io::Resu
         let interrupts = Interrupts::new()?;
         let exhibit = || terminal::Exhibit {
             board: Some(terminal::Fall {
+                title: None,
+                key: None,
+                held: false,
                 path: path.clone(),
                 labels: labels.clone(),
                 counts: counts.clone(),
@@ -1148,7 +1184,8 @@ fn roll(options: Options, dice: dice::Dice) -> io::Result<i32> {
 }
 
 fn spin(options: Options) -> io::Result<i32> {
-    let catalog = Catalog::demo();
+    let mut catalog = Catalog::demo();
+    catalog.effort_policy = options.effort_policy;
     let mut draw = startup_draw(&catalog, &options)?;
     let mut stdout = io::stdout().lock();
     let animated = !options.no_animation;
@@ -1210,6 +1247,7 @@ fn launch(options: Options, run: RunOptions) -> io::Result<i32> {
     if let Some(strategy) = run.strategy {
         catalog.strategies = vec![strategy];
     }
+    catalog.effort_policy = options.effort_policy;
     let mut draw = startup_draw(&catalog, &options)?;
     if show {
         match accepted(present_startup(

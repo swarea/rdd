@@ -8,6 +8,10 @@ links the pull requests that introduced it.
 
 ### Added
 
+- `--effort-policy galton` and the profile field `effort_policy` choose
+  an effort on a Galton board over the agent's ordered efforts: the
+  ball's path is the draw, and `rdd watch` replays it between the model
+  reel and the strategy card.
 - Claude Code profiles can draw a strategy for each sampled root request
   with `request_strategies`, including custom cards and a deck. The
   guidance travels with the submitted prompt, so subagents do not
