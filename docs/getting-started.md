@@ -127,7 +127,9 @@ fields the questions do not cover, such as custom strategies, are kept,
 a value that would not validate is refused, and the file is replaced in
 one step. `--show` describes the profile, the candidates, how draws are
 held, what the next request does, and the presentation in effect.
-`--set FIELD=JSON` and `--unset FIELD` edit without questions. Use the
+Enter keeps the value in brackets and `-` clears it; choosing a
+default removes the field. `--set FIELD=JSON` and `--unset FIELD` edit
+without questions. Use the
 same `--settings`, `--agent-dir`, or `--config-dir` as `rdd integrate`.
 
 ### Named profiles

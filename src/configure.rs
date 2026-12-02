@@ -179,7 +179,10 @@ pub fn run(options: Options) -> io::Result<i32> {
     if path.exists() {
         eprintln!("Now: {}", target.review(&current)?);
     }
-    eprintln!("Press Enter to keep the value in brackets. Ctrl-C leaves the profile as it is.\n");
+    eprintln!(
+        "Press Enter to keep the value in brackets, or type - to clear it. \
+         Ctrl-C leaves the profile as it is.\n"
+    );
     let Some(()) = interview(target, &mut ask, &mut next, &|| {
         opencode_models(catalog_directory.as_deref())
     })?
@@ -752,10 +755,11 @@ impl<R: BufRead> Ask<R> {
             return Err(io::ErrorKind::Interrupted.into());
         }
         let answer = answer.trim();
-        Ok(if answer.is_empty() {
-            default.to_owned()
-        } else {
-            answer.to_owned()
+        Ok(match answer {
+            "" => default.to_owned(),
+            // A lone dash clears a value that has one.
+            "-" => String::new(),
+            answer => answer.to_owned(),
         })
     }
 
@@ -978,6 +982,18 @@ mod tests {
             .unwrap();
         assert!(profile.get("model_deck").is_none());
         assert!(profile["models"][0].get("capsules").is_none());
+    }
+
+    #[test]
+    fn a_dash_clears_a_listed_value() {
+        let mut profile = json!({"models": [{"provider": "a", "model": "one"}]});
+        let mut ask = Ask {
+            input: io::Cursor::new("-\n1\n1\n1\n"),
+        };
+        interview(Target::Pi, &mut ask, &mut profile, &Vec::new)
+            .unwrap()
+            .unwrap();
+        assert!(profile.get("models").is_none(), "{profile}");
     }
 
     #[test]
