@@ -1471,6 +1471,7 @@ fn roll(options: Options, dice: dice::Dice) -> io::Result<i32> {
         let interrupts = Interrupts::new()?;
         let exhibit = || terminal::Exhibit {
             dice: Some(terminal::Roll {
+                context: None,
                 verbs: None,
                 title: "",
                 faces: dice.faces,

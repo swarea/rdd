@@ -362,7 +362,9 @@ export default {
           }
           active.set(sessionID, Symbol());
           if (card) {
-            record(sessionID, session, "configured",
+            // A renewal gate alone kept the draw; nothing new was configured.
+            const gateOnly = answer!.dimensions!.every((dimension) => (dimension as { name?: string }).name === "renewal");
+            record(sessionID, session, gateOnly ? "held" : "configured",
               { ...held.decision, dimensions: answer!.dimensions, seed: answer!.seed }, true);
           } else {
             // A native model choice since the draw stays until the next draw.

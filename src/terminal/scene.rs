@@ -759,6 +759,7 @@ mod tests {
     fn a_following_wheel_starts_turning_when_it_first_appears() {
         let scene = Scene::new(Exhibit {
             dice: Some(Roll {
+                context: None,
                 verbs: None,
                 title: "RECOVERY",
                 faces: 100,

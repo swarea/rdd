@@ -495,7 +495,10 @@ export default function rdd(pi: ExtensionAPI) {
       }
       report(ctx, describe(commitment));
       if (card) {
-        record(ctx, "configured", { ...commitment.decision, dimensions: kept!.dimensions, seed: kept!.seed }, true);
+        // A renewal gate alone kept the draw; nothing new was configured.
+        const gateOnly = kept!.dimensions!.every((dimension) => (dimension as { name?: string }).name === "renewal");
+        record(ctx, gateOnly ? "held" : "configured",
+          { ...commitment.decision, dimensions: kept!.dimensions, seed: kept!.seed }, true);
       } else {
         record(ctx, commitment.state === "overridden" ? "overridden" : "held", commitment.decision);
       }

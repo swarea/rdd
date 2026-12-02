@@ -18,6 +18,8 @@ pub struct Roll {
     /// What a roll at or below the threshold does, and what one above it
     /// does, when not activation.
     pub verbs: Option<[&'static str; 2]>,
+    /// The settings the outcome concerns, shown beneath it once settled.
+    pub context: Option<String>,
 }
 
 const TUMBLE: f64 = 0.9;
@@ -207,6 +209,10 @@ impl View {
         } else {
             palette.dim(&clip(&outcome, width))
         });
+        // What the outcome concerns, such as the settings a gate kept.
+        if let Some(context) = self.roll.context.as_deref().filter(|_| settled) {
+            lines.push(palette.held(&clip(context, width)));
+        }
         lines.push(palette.dim(&clip(hint, width)));
         lines.truncate(usize::from(size.1));
         place(size, width, lines)
@@ -223,6 +229,7 @@ mod tests {
         let palette = Palette::plain();
         let percentile = View::new(
             Roll {
+                context: None,
                 verbs: None,
                 title: "RECOVERY",
                 faces: 100,
@@ -235,6 +242,7 @@ mod tests {
         );
         let pair = View::new(
             Roll {
+                context: None,
                 verbs: None,
                 title: "STANDALONE",
                 faces: 6,
@@ -247,6 +255,7 @@ mod tests {
         );
         let many = View::new(
             Roll {
+                context: None,
                 verbs: None,
                 title: "STANDALONE",
                 faces: 1000,
