@@ -139,8 +139,10 @@ impl Scene {
             let mut composed = side_by_side(rows, left_width, reels, successor);
             if !self.observing {
                 let hint = match elapsed {
-                    None => "Enter / Space  Spin     Esc  Cancel",
-                    Some(time) if time < self.stop() => "Enter / Space  Skip     Esc  Cancel",
+                    None => palette.hint("Enter / Space  Spin     Esc  Cancel"),
+                    Some(time) if time < self.stop() => {
+                        palette.hint("Enter / Space  Skip     Esc  Cancel")
+                    }
                     Some(_) => "Draw complete",
                 };
                 composed

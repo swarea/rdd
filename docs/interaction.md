@@ -32,24 +32,36 @@ Narrow panes show the same instruments in sequence.
 
 ## Presentation
 
-Set `RDD_PRESENTATION` to the absolute path of a JSON file. The same
-preferences apply to interactive draws and `rdd watch`.
+RDD reads presentation preferences from `presentation.json` in the
+per-user configuration directory: `$XDG_CONFIG_HOME/rdd` or
+`~/.config/rdd` on Linux, `~/Library/Application Support/rdd` on macOS,
+and `%APPDATA%\rdd` on Windows. `RDD_PRESENTATION` names another file by
+absolute path. The same preferences apply to interactive draws and
+`rdd watch`. `rdd presentation` shows which file is in effect and the
+settings it produces, and reports an invalid file.
 
 ```json
 {
   "accent": "amber",
   "speed": "fast",
-  "settle_ms": 700
+  "settle_ms": 700,
+  "glyphs": "unicode",
+  "hints": false
 }
 ```
 
-`accent` accepts `cyan` (the default), `amber`, `magenta`, or
-`terminal`. `NO_COLOR` uses terminal-default colors and keeps the
-attributes that mark outcomes. `speed` accepts `slow`, `normal`,
-`fast`, or `off`. Manual operation still requires acceptance, and an
-explicit `--no-animation` takes priority over the file. `settle_ms`
-sets the display time after settling, from 0 to 5000 ms. Omit it for the
-standalone or observer default. These settings affect presentation only.
+`accent` accepts `cyan` (the default), `amber`, `magenta`, `terminal`, a
+256-color index such as `208`, or a 24-bit color such as `"#ff5f00"`.
+The named accents follow the terminal theme. `NO_COLOR` uses
+terminal-default colors and keeps the attributes that mark outcomes.
+`speed` accepts `slow`, `normal`, `fast`, or `off`. Manual operation
+still requires acceptance, and an explicit `--no-animation` takes
+priority over the file. `settle_ms` sets the display time after
+settling, from 0 to 5000 ms. Omit it for the standalone or observer
+default. `glyphs` set to `ascii` draws instruments with ASCII characters
+for terminals and fonts without box drawing. `hints` set to `false`
+hides key legends during automatic draws and in the observer; manual
+review keeps its keys. These settings affect presentation only.
 
 ## Weighted decisions
 

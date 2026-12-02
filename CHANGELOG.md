@@ -17,9 +17,12 @@ links the pull requests that introduced it.
   settlement when they are still available and the draw was not overridden.
 - Claude Code's `/rdd pause` pauses request sampling, delegation, and
   recovery together for the current conversation.
-- `RDD_PRESENTATION` takes a JSON file with an accent color, animation
-  speed, and result dwell. Wide compositions keep the settled reels
-  visible next to a wheel or strategy card.
+- Presentation preferences set the accent color (named, 256-color, or
+  24-bit), animation speed, result dwell, ASCII glyphs, and key legends.
+  RDD reads them from the per-user configuration directory or the file
+  `RDD_PRESENTATION` names, and `rdd presentation` shows the result.
+  Wide compositions keep the settled reels visible next to a wheel or
+  strategy card.
 - The outcome pilot can run fixed, session-sampled, and request-sampled
   arms through native Claude Code against a loopback fixture. Use
   `rdd run --strategy` to fix a built-in strategy while drawing settings.

@@ -2,7 +2,7 @@
 //! value. The faces shown while tumbling are a display effect derived from
 //! time, not draws.
 
-use super::view::{Frame, Palette, center, clip, place};
+use super::view::{Frame, Glyphs, Palette, center, clip, glyphs, place};
 
 pub struct Roll {
     pub title: &'static str,
@@ -61,7 +61,7 @@ impl View {
             .iter()
             .map(u16::to_string)
             .collect::<Vec<_>>()
-            .join(" · ")
+            .join(glyphs().separator)
     }
 
     /// The value a die shows at a moment of its tumble.
@@ -87,19 +87,22 @@ impl View {
 
     fn outcome(&self, settled: bool) -> String {
         let dice = format!("{}d{}", self.roll.values.len(), self.roll.faces);
+        let Glyphs {
+            separator, at_most, ..
+        } = glyphs();
         match self.roll.threshold {
             Some(threshold) if settled => {
                 let total = self.sum();
                 if total <= threshold {
-                    format!("{total} ≤ {threshold} · activates")
+                    format!("{total} {at_most} {threshold}{separator}activates")
                 } else {
-                    format!("{total} > {threshold} · does not activate")
+                    format!("{total} > {threshold}{separator}does not activate")
                 }
             }
-            Some(threshold) => format!("{dice} · activates at {threshold} or less"),
+            Some(threshold) => format!("{dice}{separator}activates at {threshold} or less"),
             None if settled && self.roll.values.len() > 1 => match self.roll.probability {
                 Some((ways, total)) => format!(
-                    "Sum {} · {ways}/{total} of rolls ({:.2}%)",
+                    "Sum {}{separator}{ways}/{total} of rolls ({:.2}%)",
                     self.sum(),
                     ways as f64 / total as f64 * 100.0
                 ),
@@ -122,8 +125,8 @@ impl View {
         let hint = match (observing, settled, elapsed.is_some()) {
             (_, true, _) if self.roll.next.is_some() => self.roll.next.unwrap(),
             (true, _, _) | (false, true, _) => "",
-            (false, false, true) => "Enter / Space  Skip     Esc  Cancel",
-            (false, false, false) => "Enter / Space  Roll     Esc  Cancel",
+            (false, false, true) => palette.hint("Enter / Space  Skip     Esc  Cancel"),
+            (false, false, false) => palette.hint("Enter / Space  Roll     Esc  Cancel"),
         };
         let count = self.roll.values.len();
         let row = count * (self.width + 2) + count.saturating_sub(1);
@@ -133,7 +136,7 @@ impl View {
             let faces = (0..count)
                 .map(|index| self.face(index, time))
                 .collect::<Vec<_>>()
-                .join(" · ");
+                .join(glyphs().separator);
             let mut lines = vec![if width < 6 {
                 palette.bold(&clip(&faces, width))
             } else {
@@ -158,10 +161,11 @@ impl View {
             let face = center(&self.face(index, time), self.width);
             let done = elapsed.is_some() && time >= self.settles(index);
             let landing = done && time < self.settles(index) + LANDING;
+            let glyph = glyphs();
             let (corners, edge, side) = if landing {
-                (["┏", "┓", "┗", "┛"], "━", "┃")
+                (glyph.heavy_corners, glyph.heavy_rule, glyph.heavy_side)
             } else {
-                (["┌", "┐", "└", "┘"], "─", "│")
+                (glyph.corners, glyph.rule, glyph.side)
             };
             top.push(format!(
                 "{}{}{}",

@@ -5,30 +5,102 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-use super::Palette;
+use super::view::{self, Color, Palette};
 use crate::agent::invalid;
 
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(super) struct Preferences {
+pub struct Preferences {
     accent: Accent,
     pub speed: Speed,
     pub settle_ms: Option<u16>,
+    glyphs: Glyphs,
+    hints: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            accent: Accent::default(),
+            speed: Speed::default(),
+            settle_ms: None,
+            glyphs: Glyphs::default(),
+            hints: true,
+        }
+    }
+}
+
+/// A named accent, a 256-color index, or `#rrggbb`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Accent {
     #[default]
     Cyan,
     Amber,
     Magenta,
     Terminal,
+    Custom(Color),
+}
+
+impl<'de> Deserialize<'de> for Accent {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Value {
+            Index(u8),
+            Text(String),
+        }
+        let text = match Value::deserialize(deserializer)? {
+            Value::Index(index) => return Ok(Self::Custom(Color::Indexed(index))),
+            Value::Text(text) => text,
+        };
+        Ok(match text.as_str() {
+            "cyan" => Self::Cyan,
+            "amber" => Self::Amber,
+            "magenta" => Self::Magenta,
+            "terminal" => Self::Terminal,
+            _ => {
+                let hex = text
+                    .strip_prefix('#')
+                    .filter(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .ok_or_else(|| {
+                        serde::de::Error::custom(
+                            "accent takes cyan, amber, magenta, terminal, a color index from 0 to 255, or #rrggbb",
+                        )
+                    })?;
+                let channel = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).unwrap_or(0);
+                Self::Custom(Color::Rgb(channel(0), channel(2), channel(4)))
+            }
+        })
+    }
+}
+
+impl Accent {
+    fn color(self) -> Option<Color> {
+        match self {
+            Self::Cyan => Some(Color::Theme(36)),
+            Self::Amber => Some(Color::Theme(33)),
+            Self::Magenta => Some(Color::Theme(35)),
+            Self::Terminal => None,
+            Self::Custom(color) => Some(color),
+        }
+    }
+
+    fn describe(self) -> String {
+        match self {
+            Self::Cyan => "cyan".into(),
+            Self::Amber => "amber".into(),
+            Self::Magenta => "magenta".into(),
+            Self::Terminal => "terminal".into(),
+            Self::Custom(Color::Indexed(index)) => format!("color {index}"),
+            Self::Custom(Color::Rgb(r, g, b)) => format!("#{r:02x}{g:02x}{b:02x}"),
+            Self::Custom(Color::Theme(code)) => format!("theme color {code}"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Speed {
+pub enum Speed {
     Slow,
     #[default]
     Normal,
@@ -44,41 +116,179 @@ impl Speed {
             Self::Fast => 1.65,
         }
     }
+
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Slow => "slow",
+            Self::Normal => "normal",
+            Self::Fast => "fast",
+            Self::Off => "off",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Glyphs {
+    #[default]
+    Unicode,
+    Ascii,
+}
+
+/// Where the preferences come from.
+pub enum Source {
+    /// The file `RDD_PRESENTATION` names.
+    Named(PathBuf),
+    /// The per-user file, which exists.
+    User(PathBuf),
+    /// No file: built-in defaults. Holds the per-user path, if one applies.
+    Defaults(Option<PathBuf>),
+}
+
+impl Source {
+    pub fn find() -> io::Result<Self> {
+        if let Some(path) = env::var_os("RDD_PRESENTATION").filter(|path| !path.is_empty()) {
+            let path = PathBuf::from(path);
+            if !path.is_absolute() {
+                return Err(invalid("RDD_PRESENTATION requires an absolute path"));
+            }
+            return Ok(Self::Named(path));
+        }
+        let path = user_file();
+        Ok(match path {
+            Some(path) if path.is_file() => Self::User(path),
+            path => Self::Defaults(path),
+        })
+    }
+}
+
+/// `presentation.json` in the per-user configuration directory.
+fn user_file() -> Option<PathBuf> {
+    let absolute = |name| {
+        env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let base = if cfg!(windows) {
+        absolute("APPDATA")?
+    } else if cfg!(target_os = "macos") {
+        env::home_dir()?.join("Library").join("Application Support")
+    } else {
+        absolute("XDG_CONFIG_HOME").or_else(|| Some(env::home_dir()?.join(".config")))?
+    };
+    Some(base.join("rdd").join("presentation.json"))
 }
 
 impl Preferences {
     pub fn load() -> io::Result<Self> {
-        let Some(path) = env::var_os("RDD_PRESENTATION").filter(|path| !path.is_empty()) else {
-            return Ok(Self::default());
+        Self::read(&Source::find()?)
+    }
+
+    pub fn read(source: &Source) -> io::Result<Self> {
+        let path = match source {
+            Source::Named(path) | Source::User(path) => path,
+            Source::Defaults(_) => return Ok(Self::default()),
         };
-        let path = PathBuf::from(path);
-        if !path.is_absolute() {
-            return Err(invalid("RDD_PRESENTATION requires an absolute path"));
-        }
-        let input = File::open(&path).map_err(|error| {
+        let input = File::open(path).map_err(|error| {
             io::Error::new(error.kind(), format!("{}: {error}", path.display()))
         })?;
-        let settings: Self = crate::integrate::decode(input, 4096, "presentation settings")?;
+        let settings: Self = crate::integrate::decode(input, 4096, "presentation settings")
+            .map_err(|error| invalid(format!("{}: {error}", path.display())))?;
         if settings.settle_ms.is_some_and(|delay| delay > 5000) {
             return Err(invalid("presentation settle_ms must be from 0 to 5000"));
         }
         Ok(settings)
     }
 
-    pub fn palette(self) -> Palette {
-        let accent = if env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
-            None
-        } else {
-            match self.accent {
-                Accent::Cyan => Some(36),
-                Accent::Amber => Some(33),
-                Accent::Magenta => Some(35),
-                Accent::Terminal => None,
-            }
-        };
+    /// Use these preferences on the current thread and return its palette.
+    pub fn prepare(self) -> Palette {
+        view::use_glyphs(match self.glyphs {
+            Glyphs::Unicode => &view::UNICODE,
+            Glyphs::Ascii => &view::ASCII,
+        });
         Palette {
-            accent,
+            accent: if no_color() {
+                None
+            } else {
+                self.accent.color()
+            },
             attributes: true,
+            hints: self.hints,
         }
+    }
+
+    /// The effective settings, one per line.
+    pub fn describe(&self) -> Vec<(&'static str, String)> {
+        let mut accent = self.accent.describe();
+        if no_color() && self.accent != Accent::Terminal {
+            accent.push_str(" (NO_COLOR uses terminal colors)");
+        }
+        vec![
+            ("accent", accent),
+            ("speed", self.speed.describe().into()),
+            (
+                "settle",
+                self.settle_ms
+                    .map_or_else(|| "instrument default".into(), |ms| format!("{ms} ms")),
+            ),
+            (
+                "glyphs",
+                match self.glyphs {
+                    Glyphs::Unicode => "unicode",
+                    Glyphs::Ascii => "ascii",
+                }
+                .into(),
+            ),
+            ("hints", if self.hints { "on" } else { "off" }.into()),
+        ]
+    }
+}
+
+fn no_color() -> bool {
+    env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Result<Preferences, serde_json::Error> {
+        serde_json::from_str(text)
+    }
+
+    #[test]
+    fn accents_accept_names_indices_and_hex() {
+        assert_eq!(
+            parse(r#"{"accent":"amber"}"#).unwrap().accent,
+            Accent::Amber
+        );
+        assert_eq!(
+            parse(r#"{"accent":208}"#).unwrap().accent.color(),
+            Some(Color::Indexed(208))
+        );
+        assert_eq!(
+            parse(r##"{"accent":"#FF5f00"}"##).unwrap().accent.color(),
+            Some(Color::Rgb(255, 95, 0))
+        );
+        for bad in [
+            r#"{"accent":256}"#,
+            r##"{"accent":"#ff5f0"}"##,
+            r#"{"accent":"red"}"#,
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn glyphs_and_hints_shape_the_palette_without_touching_anything_else() {
+        let preferences = parse(r#"{"glyphs":"ascii","hints":false}"#).unwrap();
+        let palette = preferences.prepare();
+        assert!(!palette.hints);
+        assert_eq!(view::glyphs().rule, "-");
+        assert_eq!(view::clip("abcdef", 4), "abc~");
+        Preferences::default().prepare();
+        assert_eq!(view::glyphs().rule, "─");
+        assert!(parse(r#"{"glyphs":"braille"}"#).is_err());
+        assert!(parse(r#"{"layout":"grid"}"#).is_err());
     }
 }
