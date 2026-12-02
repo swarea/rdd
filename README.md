@@ -1,8 +1,6 @@
 <div align="center">
 
-<!-- Repository mark. docs/assets/mark.png does not exist yet. Add it, then uncomment:
 <img src="docs/assets/mark.png" alt="" width="96" height="96">
--->
 
 # Roulette-Driven Development
 
