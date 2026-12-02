@@ -42,6 +42,7 @@ settings it produces, and reports an invalid file.
 
 ```json
 {
+  "theme": "mark",
   "accent": "amber",
   "speed": "fast",
   "settle_ms": 700,
@@ -50,8 +51,15 @@ settings it produces, and reports an invalid file.
 }
 ```
 
-`accent` accepts `cyan` (the default), `amber`, `magenta`, `terminal`, a
-256-color index such as `208`, or a 24-bit color such as `"#ff5f00"`.
+`theme` sets the colors of the instruments' roles: settled results,
+apertures in motion, held settings, and warnings for overridden or
+unmanaged settings. `classic` (the default) uses cyan results on the
+terminal's colors; `mark` uses the repository mark's red results and
+blue motion, chosen to read on light and dark backgrounds; `terminal`
+keeps the terminal's foreground with attributes; `mono` uses attributes
+only. `accent` overrides the theme's result color and accepts `cyan`,
+`amber`, `magenta`, `terminal`, a 256-color index such as `208`, or a
+24-bit color such as `"#ff5f00"`.
 The named accents follow the terminal theme. `NO_COLOR` uses
 terminal-default colors and keeps the attributes that mark outcomes.
 `speed` accepts `slow`, `normal`, `fast`, or `off`. Manual operation

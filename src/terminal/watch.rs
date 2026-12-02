@@ -670,10 +670,14 @@ fn compose(
                 current.record.state.label()
             );
             if below <= height {
-                column[below - 1] = format!(
-                    "{pad}{}",
-                    palette.dim(&clip(&caption, slot.saturating_sub(pad.len() + 1)))
-                );
+                let caption = clip(&caption, slot.saturating_sub(pad.len() + 1));
+                // The state colors what did not come from a fresh draw.
+                let caption = match current.record.state {
+                    State::Held => palette.held(&caption),
+                    State::Overridden | State::Unmanaged => palette.warning(&caption),
+                    _ => palette.dim(&caption),
+                };
+                column[below - 1] = format!("{pad}{caption}");
             }
             let last = index + 1 == visible_lanes.len();
             for (row, text) in column.into_iter().take(height).enumerate() {
