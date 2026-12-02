@@ -360,6 +360,45 @@ stochastic configuration helps or hurts development work.
   [OpenCode provider registry](https://github.com/anomalyco/opencode/blob/v2.4.1/packages/core/src/provider.ts)
   · [Pi model configuration](https://docs.pi.dev/latest/models)
 
+## Policies considered
+
+Two further policies were analyzed before deciding whether to add them.
+
+**A bounded random walk over efforts.** From effort $i$ of $n$ in a
+model's order, step to $i - 1$ or $i + 1$ with probability $1/2$ each,
+staying put where a step would leave the range. The transition matrix is
+symmetric, hence doubly stochastic, so the long-run distribution is
+uniform, the same as independent uniform draws, and the chance that an
+effort repeats the previous one is also $1/n$ in both. What changes is
+the dependence between requests: the walk never moves more than one
+level, while independent draws jump two or more levels with probability
+3/8 for $n = 4$; consecutive efforts have correlation 1/2, 7/10, and 4/5
+for $n$ = 3, 4, and 5, against 0, and at longer lags the correlation
+falls off as $\cos(\pi/n)^k$, the walk's second-largest eigenvalue. The walk therefore offers a different temporal
+structure, not a different mixture, and needs the previous effort, which
+a new model with other efforts does not have. It is not implemented;
+Galton efforts remain the policy that changes the mixture.
+
+**Random hold lengths.** Redrawing at each eligible request boundary
+with probability $q$ gives geometric hold lengths with mean $1/q$ and
+variance $(1 - q)/q^2$, against the fixed length and zero variance of
+`draw_every_requests` with the same mean. The redraw would remain
+eligible only at a request boundary; neither elapsed time nor a random
+event interrupts a request, tool, or approval. Each such decision is
+itself a draw, which the journal would need to record, as it records
+the recovery activation roll, for the observer to show it honestly.
+
+**Repeated decision points.** Each sampled request is a decision point
+at which RDD randomizes with probabilities it records: the candidates,
+weights or remaining capsules, and the seed. That is the property
+micro-randomized trials rely on to estimate the effect of an
+intervention at repeated decision points within a person
+([Klasnja et al., 2015](https://pmc.ncbi.nlm.nih.gov/articles/PMC4732571/)).
+The analogy is conceptual: RDD's decision points share one conversation
+and its accumulated context, so an analysis would have to treat later
+requests as dependent on earlier configurations, and no RDD study has
+used that design.
+
 ## Open questions
 
 - **Outcomes.** How do fixed, request-sampled, and session-sampled
