@@ -384,6 +384,7 @@ fn arrange(record: &Record) -> Exhibit {
                 strips: Vec::new(),
                 card: None,
                 dice: None,
+                board: None,
                 dial: Some(Dial {
                     title: title(&wheel.name),
                     key: None,
@@ -439,6 +440,7 @@ fn arrange(record: &Record) -> Exhibit {
                 dial: None,
                 card,
                 dice: None,
+                board: None,
             }
         }
     }

@@ -2,6 +2,7 @@ use super::Layout;
 use super::card::{self, Card};
 use super::dial::{Dial, View};
 use super::dice::{self, Roll};
+use super::galton::{self, Fall};
 use super::view::{Frame, Palette, Reel, clean_label, clip, place, visible};
 
 /// How long settled dice stay visible before the instrument they enable.
@@ -23,6 +24,8 @@ pub struct Exhibit {
     pub card: Option<Card>,
     /// Dice settle first; a wheel or card that depends on them follows.
     pub dice: Option<Roll>,
+    /// A Galton board, presented on its own.
+    pub board: Option<Fall>,
 }
 
 pub struct Scene {
@@ -30,6 +33,7 @@ pub struct Scene {
     dial: Option<View>,
     card: Option<card::View>,
     dice: Option<dice::View>,
+    board: Option<galton::View>,
     observing: bool,
 }
 
@@ -55,6 +59,7 @@ impl Scene {
             dial,
             card,
             dice,
+            board: exhibit.board.map(|fall| galton::View::new(fall, 0.0)),
             observing: false,
         }
     }
@@ -68,6 +73,9 @@ impl Scene {
     }
 
     pub fn stop(&self) -> f64 {
+        if let Some(board) = &self.board {
+            return board.stop();
+        }
         if let Some(card) = &self.card {
             return card.stop();
         }
@@ -97,6 +105,7 @@ impl Scene {
             + usize::from(self.dial.is_some())
             + usize::from(self.card.is_some())
             + usize::from(self.dice.is_some())
+            + usize::from(self.board.is_some())
     }
 
     pub fn frame(
@@ -150,6 +159,9 @@ impl Scene {
                     .push(palette.dim(&super::view::center(hint, usize::from(size.0 - 1))));
             }
             return composed;
+        }
+        if let Some(board) = &self.board {
+            return board.frame(size, elapsed, palette, self.observing);
         }
         if let Some(dice) = &self.dice
             && self.reels.is_empty()
@@ -215,6 +227,9 @@ impl Scene {
         }
         if let Some(dice) = &self.dice {
             choices.push(format_choice(None, "DICE", &dice.selected_label(), false));
+        }
+        if let Some(board) = &self.board {
+            choices.push(format_choice(None, "BOARD", &board.selected_label(), false));
         }
         let visible = usize::from(size.1)
             .saturating_sub(4)

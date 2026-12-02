@@ -107,6 +107,28 @@ roll that does not activate is recorded too, as `no action`, and an
 activating roll that meets the session's cooldown or limit as `limited`.
 A repeated delivery of the same failure is not recorded again.
 
+## Galton board
+
+```sh
+rdd galton                              # six rows of pegs, seven bins
+rdd galton 10 --seed 7
+rdd galton --labels low,medium,high --json
+```
+
+A ball falls through 1 to 12 rows of pegs, and each peg sends it left or
+right with equal chance. It lands in bin k, the number of rightward
+bounces, with probability C(n, k)/2^n. Every path is equally likely, but
+the middle bins collect more of them: with six rows, bin 3 takes 20 of
+the 64 paths and each end takes one. A histogram of these exact chances
+stands under the pegs, so the landing reads against its chance.
+
+`--labels` names the bins in order and sets the board to one row fewer
+than the labels. Over an ordered set, the board favors the middle and
+rarely reaches either end; three labels come out 1/4, 1/2, and 1/4.
+The result is a draw to read, like the dice. It does not configure an
+agent. A seed replays the same fall, and `--json` reports the path, the
+bin, and its exact fraction.
+
 ## Strategy cards and decks
 
 Pi and OpenCode profiles can replace the six built-in strategies with your

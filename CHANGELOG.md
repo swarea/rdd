@@ -8,6 +8,9 @@ links the pull requests that introduced it.
 
 ### Added
 
+- `rdd galton` drops a ball through a Galton board. Bins follow the
+  binomial distribution, which the board shows beneath its pegs, and
+  `--labels` names the bins of an ordered choice.
 - Experimental `rdd codex-live` draws from an explicit model pool at
   independent native TUI request boundaries. `rdd catalog codex` lists
   the models and efforts the App Server advertises. `--every` and

@@ -62,6 +62,7 @@ pub fn recovery(draw: &wheel::Draw<'_>) -> Exhibit {
         strips: Vec::new(),
         card: None,
         dice: None,
+        board: None,
         dial: Some(Dial {
             title: if draw.guidance().is_some() {
                 "RECOVERY"

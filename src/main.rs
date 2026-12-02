@@ -1,6 +1,7 @@
 mod agent;
 mod dice;
 mod entropy;
+mod galton;
 mod hook;
 mod integrate;
 mod interaction;
@@ -32,6 +33,7 @@ Usage: rdd [spin] [OPTIONS]
        rdd catalog codex [--json] [-- NATIVE_OPTIONS]
        rdd wheel [--sectors FILE] [OPTIONS]
        rdd dice [NdM] [--seed N] [--json] [--no-animation]
+       rdd galton [ROWS] [--labels A,B,...] [--seed N] [--json] [--no-animation]
        rdd agents [--json]
        rdd presentation
        rdd watch [--focus] [--host NAME] [--no-animation|--json]
@@ -102,6 +104,7 @@ enum Command {
     CodexCatalog(bool, Vec<OsString>),
     Wheel(Options, Option<PathBuf>),
     Dice(Options, dice::Dice),
+    Galton(Options, galton::Board, Vec<String>),
     Agents(bool),
     Presentation,
     Hook(hook::Options),
@@ -228,6 +231,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
         Some("dice") => {
             args.next();
             return parse_dice(args);
+        }
+        Some("galton") => {
+            args.next();
+            return parse_galton(args);
         }
         Some("spin") => {
             args.next();
@@ -396,6 +403,65 @@ fn parse_dice(args: impl Iterator<Item = OsString>) -> io::Result<Command> {
     }
     let dice = notation.unwrap_or(dice::Dice { count: 1, faces: 6 });
     Ok(Command::Dice(options, dice))
+}
+
+fn parse_galton(args: impl Iterator<Item = OsString>) -> io::Result<Command> {
+    let mut options = Options::default();
+    let mut rows = None;
+    let mut labels = Vec::new();
+    let mut args = args.peekable();
+    while let Some(arg) = args.next() {
+        let arg = utf8(arg, "board option")?;
+        match arg.as_str() {
+            "--json" => options.json = true,
+            "--no-animation" => options.no_animation = true,
+            "--seed" => {
+                options.seed = Some(parse_seed(&utf8(next(&mut args, "--seed")?, "seed")?)?)
+            }
+            "--labels" if labels.is_empty() => {
+                labels = utf8(next(&mut args, "--labels")?, "labels")?
+                    .split(',')
+                    .map(|label| label.trim().to_owned())
+                    .collect();
+                if labels.len() < 2
+                    || labels.iter().any(|label| {
+                        label.is_empty()
+                            || label.chars().count() > 32
+                            || label.chars().any(char::is_control)
+                    })
+                {
+                    return Err(invalid(
+                        "--labels takes 2 or more comma-separated labels of up to 32 characters",
+                    ));
+                }
+            }
+            "-h" | "--help" => return Ok(Command::Help),
+            text if !text.starts_with('-') && rows.is_none() => {
+                rows = Some(text.parse().map_err(|_| {
+                    invalid(format!(
+                        "{text:?} is not a row count. Use 1 to {}",
+                        galton::MAX_ROWS
+                    ))
+                })?)
+            }
+            _ => return Err(invalid(format!("unknown galton argument {arg:?}"))),
+        }
+    }
+    // Labels name the bins, and a board of n rows has n + 1 of them.
+    let rows = match (rows, labels.len()) {
+        (Some(rows), 0) => rows,
+        (None, 0) => 6,
+        (rows, count) => {
+            let implied = u8::try_from(count - 1).unwrap_or(u8::MAX);
+            if rows.is_some_and(|rows| rows != implied) {
+                return Err(invalid(format!(
+                    "{count} labels name the bins of a {implied}-row board"
+                )));
+            }
+            implied
+        }
+    };
+    Ok(Command::Galton(options, galton::Board::new(rows)?, labels))
 }
 
 fn parse_codex_live(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
@@ -954,6 +1020,70 @@ fn recovery(options: Options, sectors: Option<PathBuf>) -> io::Result<i32> {
     Ok(0)
 }
 
+fn fall(options: Options, board: galton::Board, labels: Vec<String>) -> io::Result<i32> {
+    let seed = seed(&options)?;
+    let path = board.drop(seed);
+    let bin = galton::bin(&path);
+    let counts: Vec<_> = (0..board.bins()).map(|bin| board.counts(bin)).collect();
+    let (ways, total) = counts[bin];
+    let probability = ways as f64 / total as f64;
+    let (reduced_ways, reduced_total) = dice::reduce((ways, total));
+    let label = labels.get(bin).cloned();
+    let mut output = io::stdout().lock();
+    let animated = !options.no_animation;
+    if presentation(&options, animated, output.is_terminal())? {
+        let interrupts = Interrupts::new()?;
+        let exhibit = || terminal::Exhibit {
+            board: Some(terminal::Fall {
+                path: path.clone(),
+                labels: labels.clone(),
+                counts: counts.clone(),
+            }),
+            ..Default::default()
+        };
+        let outcome = terminal::show(
+            (),
+            settings("BOARD", &options, animated),
+            &interrupts,
+            |_, _| exhibit(),
+            |_, _| None,
+        )?;
+        if let Err(status) = accepted(outcome) {
+            return Ok(status);
+        }
+    }
+    let result = if options.json {
+        serde_json::to_writer(
+            &mut output,
+            &json!({
+                "instrument": "galton", "rows": board.rows,
+                "path": path.iter().map(|&right| if right { "right" } else { "left" }).collect::<Vec<_>>(),
+                "bin": bin, "label": label, "probability": probability,
+                "fraction": format!("{reduced_ways}/{reduced_total}"),
+                "seed": seed.to_string(), "applied": false,
+            }),
+        )
+        .map_err(io::Error::from)
+        .and_then(|()| writeln!(output))
+    } else {
+        let path = path
+            .iter()
+            .map(|&right| if right { "R" } else { "L" })
+            .collect::<String>();
+        let name = label.map_or_else(
+            || format!("Bin {bin}"),
+            |label| format!("{label} (bin {bin})"),
+        );
+        writeln!(
+            output,
+            "RDD / Galton board, {} rows\n{path}\n{name}: {ways} of {total} paths ({:.2}%)",
+            board.rows,
+            probability * 100.0
+        )
+    };
+    result.and_then(|()| output.flush()).map(|()| 0)
+}
+
 fn roll(options: Options, dice: dice::Dice) -> io::Result<i32> {
     let seed = seed(&options)?;
     let values = dice.roll(seed);
@@ -1209,6 +1339,7 @@ fn main() {
         Command::CodexCatalog(machine, native) => codex_catalog(machine, &native),
         Command::Wheel(options, sectors) => recovery(options, sectors),
         Command::Dice(options, dice) => roll(options, dice),
+        Command::Galton(options, board, labels) => fall(options, board, labels),
         Command::Agents(machine) => agents(machine),
         Command::Presentation => terminal::presentation(),
         Command::Hook(options) => Ok(hook::run(options)),
