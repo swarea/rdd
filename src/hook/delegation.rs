@@ -327,6 +327,11 @@ impl Event {
     }
 }
 
+/// Whether a hook event launches a new subagent RDD would draw for.
+pub fn spawns_subagent(event: &[u8]) -> bool {
+    serde_json::from_slice::<Event>(event).is_ok_and(|event| event.eligible())
+}
+
 pub fn run(pool: io::Result<Pool>) -> i32 {
     run_with(pool, io::stdin().lock())
 }

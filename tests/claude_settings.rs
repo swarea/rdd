@@ -674,6 +674,19 @@ fn hooks_use_the_profile_their_conversation_chose() {
         String::from_utf8_lossy(&output.stderr).contains("rdd.gone.json"),
         "{output:?}"
     );
+    // The journal records the subagent as unmanaged.
+    let state = tempfile::tempdir().unwrap();
+    let mut journaled = rdd();
+    journaled
+        .env_remove("RDD_JOURNAL")
+        .env("RDD_STATE_DIR", state.path())
+        .env("RDD_CLAUDE_PROFILE", "a=gone");
+    hook_process(journaled, &["claude-delegate"], &profile, &spawn("a"));
+    let journal = fs::read_to_string(state.path().join("decisions.jsonl")).unwrap();
+    assert!(
+        journal.contains(r#""event":"delegation""#) && journal.contains(r#""state":"unmanaged""#),
+        "{journal}"
+    );
     // Names never reach another path.
     let mut escape = rdd();
     escape.env("RDD_CLAUDE_PROFILE", "a=../x");
