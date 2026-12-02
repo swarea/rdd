@@ -19,7 +19,7 @@ use crate::interrupt::Interrupts;
 use crate::journal::{self, Event, Instrument, Record, State};
 use crate::sample::{Agent, Catalog, Harness, Model, builtin_strategies};
 
-use super::{Forwarded, codex::Page, invalid};
+use super::{Forwarded, LivePolicy as Policy, codex::Page, invalid};
 
 const VERSION: &str = "codex-cli 0.172.0";
 const SETUP: Duration = Duration::from_secs(8);
@@ -29,6 +29,7 @@ const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 pub fn run(
     models: Vec<String>,
     effort: Option<String>,
+    policy: Policy,
     resume: Option<String>,
     native: Vec<OsString>,
 ) -> io::Result<i32> {
@@ -101,7 +102,7 @@ pub fn run(
                 journal::append(&record);
             }
         })?;
-    let mut state = Relay::new(models, effort, records);
+    let mut state = Relay::new(models, effort, policy, records);
     let relayed = relay(
         &mut upstream,
         &mut downstream,
@@ -338,38 +339,81 @@ impl Drop for Terminal {
     }
 }
 
+type Settings = (String, Option<String>);
+
 struct Thread {
     provider: String,
     idle: bool,
     pending: bool,
-    native: Option<(String, Option<String>)>,
-    selected: Option<(String, Option<String>)>,
+    native: Option<Settings>,
+    selected: Option<Settings>,
+    /// The accepted draw that later requests of this thread may keep.
+    held: Option<Held>,
+    /// The thread has been told that its requests are native again.
+    released: bool,
+    /// Native settings before a one-request draw, restored afterwards.
+    baseline: Option<Settings>,
+}
+
+/// One provider's model list, as far as the relay uses it.
+struct Inventory {
+    expires: Instant,
+    /// The authorized models, when every one of them is advertised.
+    catalog: Option<Catalog>,
+    /// Every picker-visible model and effort pair.
+    visible: HashSet<Settings>,
+}
+
+struct Held {
+    settings: Settings,
+    time: Instant,
+    /// Accepted requests that ran on this draw, the drawing request included.
+    requests: u32,
+}
+
+/// A rewritten `turn/start` awaiting Codex's answer.
+struct Pending {
+    session: String,
+    record: Option<Record>,
+    /// A fresh draw to commit, or `None` when the request kept the held one.
+    fresh: Option<Settings>,
 }
 
 struct Query {
     id: String,
     provider: String,
     models: Vec<Model>,
+    visible: HashSet<Settings>,
     cursors: HashSet<String>,
 }
 
 struct Relay {
     allowed: HashSet<String>,
     effort: Option<String>,
+    policy: Policy,
+    /// The single request allowed by `Policy::once` was accepted.
+    spent: bool,
     records: SyncSender<Record>,
     threads: HashMap<String, Thread>,
     openings: HashSet<String>,
-    pending: HashMap<String, (String, Option<Record>)>,
-    inventories: HashMap<String, (Instant, Option<Catalog>)>,
+    pending: HashMap<String, Pending>,
+    inventories: HashMap<String, Inventory>,
     queries: Vec<Query>,
     next_query: u64,
 }
 
 impl Relay {
-    fn new(allowed: Vec<String>, effort: Option<String>, records: SyncSender<Record>) -> Self {
+    fn new(
+        allowed: Vec<String>,
+        effort: Option<String>,
+        policy: Policy,
+        records: SyncSender<Record>,
+    ) -> Self {
         Self {
             allowed: allowed.into_iter().collect(),
             effort,
+            policy,
+            spent: false,
             records,
             threads: HashMap::new(),
             openings: HashSet::new(),
@@ -410,7 +454,14 @@ impl Relay {
             return None;
         }
         thread.pending = true;
-        self.pending.insert(id.clone(), (session.clone(), None));
+        self.pending.insert(
+            id.clone(),
+            Pending {
+                session: session.clone(),
+                record: None,
+                fresh: None,
+            },
+        );
 
         let collaboration = params.get("collaborationMode");
         if !collaboration.is_none_or(|value| {
@@ -432,19 +483,65 @@ impl Relay {
             .as_ref()
             .is_some_and(|previous| previous != &current)
             && thread.selected.as_ref() != Some(&current);
-        thread.native = Some(current);
+        thread.native = Some(current.clone());
         let mut record = Record::new("codex", Event::Request, State::Unmanaged, Instrument::Reels);
         record.session = Some(session);
+        let inventory = self
+            .inventories
+            .get(&thread.provider)
+            .filter(|inventory| inventory.expires >= Instant::now());
+        if self.spent {
+            // Codex keeps a turn's settings for the thread, so the draw would
+            // otherwise outlive its one request. Restore the earlier settings
+            // unless they were changed natively or are no longer offered.
+            let untouched = thread.selected.take().as_ref() == Some(&current);
+            let restore = thread.baseline.take().filter(|baseline| {
+                untouched && inventory.is_some_and(|inventory| inventory.visible.contains(baseline))
+            });
+            thread.held = None;
+            if std::mem::replace(&mut thread.released, true) {
+                return None;
+            }
+            // Tell the observer, so it stops presenting the draw as current.
+            record.state = State::Native;
+            let Some((model, effort)) = restore else {
+                let _ = self.records.try_send(record);
+                return None;
+            };
+            apply(params, &model, effort.as_deref());
+            record.selection.model = Some(model);
+            record.selection.effort = effort;
+            self.pending.get_mut(&id)?.record = Some(record);
+            return Some(message);
+        }
         if native_override {
+            // A native choice also ends the held draw.
+            thread.held = None;
             record.state = State::Overridden;
             let _ = self.records.try_send(record);
             return None;
         }
-        let catalog = self
-            .inventories
-            .get(&thread.provider)
-            .filter(|(expires, _)| *expires >= Instant::now())
-            .and_then(|(_, value)| value.as_ref());
+        let catalog = inventory.and_then(|inventory| inventory.catalog.as_ref());
+        // A held draw stays while the policy holds it and the current
+        // catalog still authorizes it.
+        if let (Some(held), Some(catalog)) = (&thread.held, catalog)
+            && crate::integrate::holds(
+                self.policy.every,
+                self.policy.interval,
+                Some(held.requests),
+                Some(held.time.elapsed().as_secs_f64()),
+            )
+            && authorizes(catalog, &held.settings)
+        {
+            let (model, effort) = held.settings.clone();
+            apply(params, &model, effort.as_deref());
+            record.state = State::Held;
+            record.selection.model = Some(model.clone());
+            record.selection.effort = effort.clone();
+            thread.selected = Some((model, effort));
+            self.pending.get_mut(&id)?.record = Some(record);
+            return Some(message);
+        }
         let Some(draw) =
             catalog.and_then(|catalog| catalog.sample(crate::entropy::random_seed().ok()?))
         else {
@@ -453,23 +550,21 @@ impl Relay {
         };
         let model = draw.model_id()?;
         let effort = draw.effort_id();
-        thread.selected = Some((model.to_owned(), effort.map(str::to_owned)));
-        params.insert("model".into(), json!(model));
-        params.insert("effort".into(), json!(effort));
-        if let Some(settings) = params
-            .get_mut("collaborationMode")
-            .and_then(|mode| mode.get_mut("settings"))
-        {
-            settings["model"] = json!(model);
-            settings["reasoning_effort"] = json!(effort);
+        let settings = (model.to_owned(), effort.map(str::to_owned));
+        if self.policy.once {
+            thread.baseline = Some(current);
         }
+        thread.selected = Some(settings.clone());
+        apply(params, model, effort);
         record.state = State::Requested;
         record = record.with_draw(&draw);
         record.selection.strategy = None;
         record
             .dimensions
             .retain(|dimension| dimension.name != "strategy");
-        self.pending.get_mut(&id)?.1 = Some(record);
+        let pending = self.pending.get_mut(&id)?;
+        pending.record = Some(record);
+        pending.fresh = Some(settings);
         Some(message)
     }
 
@@ -497,6 +592,7 @@ impl Relay {
                     thread.provider = provider.to_owned();
                     thread.native = None;
                     thread.selected = None;
+                    thread.held = None;
                     self.refresh(outbound);
                 }
             }
@@ -538,11 +634,33 @@ impl Relay {
     }
 
     fn complete(&mut self, id: &str, rejected: bool) {
-        if let Some((session, record)) = self.pending.remove(id) {
+        if let Some(Pending {
+            session,
+            record,
+            fresh,
+        }) = self.pending.remove(id)
+        {
             if let Some(thread) = self.threads.get_mut(&session) {
                 thread.pending = false;
                 if rejected {
                     thread.selected = None;
+                } else if record.is_some() {
+                    // Only an accepted request commits or extends a draw.
+                    match fresh {
+                        Some(settings) => {
+                            thread.held = Some(Held {
+                                settings,
+                                time: Instant::now(),
+                                requests: 1,
+                            });
+                        }
+                        None => {
+                            if let Some(held) = &mut thread.held {
+                                held.requests = held.requests.saturating_add(1);
+                            }
+                        }
+                    }
+                    self.spent |= self.policy.once;
                 }
             }
             if let Some(mut record) = record {
@@ -574,6 +692,9 @@ impl Relay {
                 pending: false,
                 native: None,
                 selected: None,
+                held: None,
+                released: false,
+                baseline: None,
             });
         }
     }
@@ -591,7 +712,7 @@ impl Relay {
             .collect();
         let now = Instant::now();
         self.inventories
-            .retain(|provider, (expires, _)| providers.contains(provider) && *expires >= now);
+            .retain(|provider, inventory| providers.contains(provider) && inventory.expires >= now);
         for provider in providers {
             if self.queries.len() == 16 {
                 break;
@@ -604,6 +725,7 @@ impl Relay {
                         id: String::new(),
                         provider,
                         models: Vec::new(),
+                        visible: HashSet::new(),
                         cursors: HashSet::new(),
                     },
                     None,
@@ -625,11 +747,25 @@ impl Relay {
     fn page(&mut self, mut query: Query, value: Value, outbound: &mut Vec<Value>) {
         let catalog = if let Ok(page) = serde_json::from_value::<Page>(value) {
             for entry in page.data.into_iter().filter(|entry| !entry.hidden) {
-                if let Ok(mut model) = entry.into_model()
-                    && model
-                        .choice
-                        .as_ref()
-                        .is_some_and(|choice| self.allowed.contains(&choice.id))
+                let Ok(mut model) = entry.into_model() else {
+                    continue;
+                };
+                if let Some(choice) = &model.choice
+                    && query.visible.len() < 4096
+                {
+                    if model.efforts.is_empty() {
+                        query.visible.insert((choice.id.clone(), None));
+                    }
+                    for effort in &model.efforts {
+                        query
+                            .visible
+                            .insert((choice.id.clone(), Some(effort.id.clone())));
+                    }
+                }
+                if model
+                    .choice
+                    .as_ref()
+                    .is_some_and(|choice| self.allowed.contains(&choice.id))
                     && !query.models.iter().any(|old| {
                         old.choice.as_ref().map(|choice| &choice.id)
                             == model.choice.as_ref().map(|choice| &choice.id)
@@ -650,7 +786,7 @@ impl Relay {
                 }
                 None
             } else {
-                self.catalog(query.models)
+                self.catalog(std::mem::take(&mut query.models))
             }
         } else {
             None
@@ -658,7 +794,11 @@ impl Relay {
         let seconds = if catalog.is_some() { 300 } else { 5 };
         self.inventories.insert(
             query.provider,
-            (Instant::now() + Duration::from_secs(seconds), catalog),
+            Inventory {
+                expires: Instant::now() + Duration::from_secs(seconds),
+                catalog,
+                visible: query.visible,
+            },
         );
     }
 
@@ -694,6 +834,37 @@ impl Relay {
     }
 }
 
+/// Write the selected settings into a `turn/start`, including the copy in
+/// its default collaboration-mode payload.
+fn apply(params: &mut serde_json::Map<String, Value>, model: &str, effort: Option<&str>) {
+    params.insert("model".into(), json!(model));
+    params.insert("effort".into(), json!(effort));
+    if let Some(settings) = params
+        .get_mut("collaborationMode")
+        .and_then(|mode| mode.get_mut("settings"))
+    {
+        settings["model"] = json!(model);
+        settings["reasoning_effort"] = json!(effort);
+    }
+}
+
+fn authorizes(catalog: &Catalog, (model, effort): &Settings) -> bool {
+    catalog
+        .agents
+        .iter()
+        .flat_map(|agent| &agent.models)
+        .any(|candidate| {
+            candidate
+                .choice
+                .as_ref()
+                .is_some_and(|choice| &choice.id == model)
+                && match effort {
+                    Some(effort) => candidate.efforts.iter().any(|choice| &choice.id == effort),
+                    None => candidate.efforts.is_empty(),
+                }
+        })
+}
+
 fn rpc_id(value: &Value) -> Option<String> {
     if let Some(number) = value.as_i64() {
         Some(format!("i{number}"))
@@ -723,7 +894,12 @@ mod tests {
     #[test]
     fn relay_scopes_inventory_and_changes_only_an_independent_user_turn() {
         let (records, receive) = mpsc::sync_channel(8);
-        let mut bridge = Relay::new(vec!["allowed".into()], Some("low".into()), records);
+        let mut bridge = Relay::new(
+            vec!["allowed".into()],
+            Some("low".into()),
+            Policy::default(),
+            records,
+        );
         let mut outbound = Vec::new();
         let resume =
             json!({"id":"picker-2-1","method":"thread/resume","params":{"threadId":"thread-a"}});
@@ -781,5 +957,181 @@ mod tests {
         let missing_catalog = turn(8);
         assert!(bridge.client(&missing_catalog.to_string()).is_none());
         assert_eq!(receive.try_recv().unwrap().state, State::Unmanaged);
+    }
+
+    /// A bridge with one idle thread whose provider offers two allowed models.
+    fn ready(policy: Policy) -> (Relay, mpsc::Receiver<Record>) {
+        let (records, receive) = mpsc::sync_channel(32);
+        let mut bridge = Relay::new(vec!["a".into(), "b".into()], None, policy, records);
+        let mut outbound = Vec::new();
+        bridge.client(&json!({"id":1,"method":"thread/start","params":{}}).to_string());
+        bridge.server(
+            &json!({"id":1,"result":{"thread":{
+                "id":"thread-a","modelProvider":"vendor","status":{"type":"idle"}
+            }}})
+            .to_string(),
+            &mut outbound,
+        );
+        let query = outbound.pop().unwrap();
+        let entry = |id: &str| {
+            json!({"model":id,"displayName":id,"hidden":false,
+            "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}],
+            "defaultReasoningEffort":"low"})
+        };
+        bridge.server(
+            &json!({"id":query["id"],"result":{"data":[entry("a"),entry("b")],"nextCursor":null}})
+                .to_string(),
+            &mut outbound,
+        );
+        (bridge, receive)
+    }
+
+    /// Submit one user turn and let Codex accept or reject it. Returns the
+    /// settings that reached the server.
+    fn submit(bridge: &mut Relay, id: u64, native: (&str, &str), accept: bool) -> (String, String) {
+        let mut message = turn(id);
+        message["params"]["model"] = json!(native.0);
+        message["params"]["effort"] = json!(native.1);
+        let sent = bridge.client(&message.to_string()).unwrap_or(message);
+        let reply = if accept {
+            json!({"id":id,"result":{"turn":{"id":format!("turn-{id}")}}})
+        } else {
+            json!({"id":id,"error":{"code":-32600,"message":"rejected"}})
+        };
+        bridge.server(&reply.to_string(), &mut Vec::new());
+        (
+            sent["params"]["model"].as_str().unwrap().to_owned(),
+            sent["params"]["effort"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    #[test]
+    fn a_draw_is_held_for_the_configured_number_of_requests() {
+        let policy = Policy {
+            every: Some(3),
+            ..Policy::default()
+        };
+        let (mut bridge, receive) = ready(policy);
+        let first = submit(&mut bridge, 10, ("native", "high"), true);
+        assert_eq!(receive.try_recv().unwrap().state, State::Requested);
+        for id in [11, 12] {
+            assert_eq!(submit(&mut bridge, id, ("native", "high"), true), first);
+            let record = receive.try_recv().unwrap();
+            assert_eq!(record.state, State::Held);
+            assert_eq!(record.selection.model.as_deref(), Some(first.0.as_str()));
+            assert!(record.dimensions.is_empty());
+        }
+        submit(&mut bridge, 13, ("native", "high"), true);
+        assert_eq!(receive.try_recv().unwrap().state, State::Requested);
+    }
+
+    #[test]
+    fn only_an_accepted_request_commits_a_draw() {
+        let policy = Policy {
+            every: Some(0),
+            ..Policy::default()
+        };
+        let (mut bridge, receive) = ready(policy);
+        submit(&mut bridge, 10, ("native", "high"), false);
+        assert_eq!(receive.try_recv().unwrap().state, State::Unmanaged);
+        submit(&mut bridge, 11, ("native", "high"), true);
+        assert_eq!(receive.try_recv().unwrap().state, State::Requested);
+        submit(&mut bridge, 12, ("native", "high"), true);
+        assert_eq!(receive.try_recv().unwrap().state, State::Held);
+    }
+
+    #[test]
+    fn a_native_change_ends_the_held_draw() {
+        let policy = Policy {
+            every: Some(0),
+            ..Policy::default()
+        };
+        let (mut bridge, receive) = ready(policy);
+        submit(&mut bridge, 10, ("native", "high"), true);
+        receive.try_recv().unwrap();
+        assert_eq!(
+            submit(&mut bridge, 11, ("picked", "low"), true),
+            ("picked".into(), "low".into())
+        );
+        assert_eq!(receive.try_recv().unwrap().state, State::Overridden);
+        submit(&mut bridge, 12, ("picked", "low"), true);
+        assert_eq!(receive.try_recv().unwrap().state, State::Requested);
+    }
+
+    #[test]
+    fn a_held_draw_lapses_when_the_catalog_no_longer_offers_it() {
+        let policy = Policy {
+            every: Some(0),
+            ..Policy::default()
+        };
+        let (mut bridge, receive) = ready(policy);
+        let (model, _) = submit(&mut bridge, 10, ("native", "high"), true);
+        receive.try_recv().unwrap();
+        // The provider stops offering the held model.
+        let thread = bridge.threads.get_mut("thread-a").unwrap();
+        thread.held.as_mut().unwrap().settings.0 = format!("{model}-retired");
+        let (redrawn, _) = submit(&mut bridge, 11, ("native", "high"), true);
+        assert!(redrawn == "a" || redrawn == "b");
+        assert_eq!(receive.try_recv().unwrap().state, State::Requested);
+    }
+
+    #[test]
+    fn one_request_activation_restores_the_earlier_settings() {
+        let policy = Policy {
+            once: true,
+            ..Policy::default()
+        };
+        let (mut bridge, receive) = ready(policy);
+        submit(&mut bridge, 10, ("a", "high"), false);
+        assert_eq!(receive.try_recv().unwrap().state, State::Unmanaged);
+        let drawn = submit(&mut bridge, 11, ("a", "high"), true);
+        assert_eq!(receive.try_recv().unwrap().state, State::Requested);
+        // The TUI adopts the drawn settings, which RDD then restores once.
+        let native = (drawn.0.as_str(), drawn.1.as_str());
+        assert_eq!(
+            submit(&mut bridge, 12, native, true),
+            ("a".into(), "high".into())
+        );
+        let record = receive.try_recv().unwrap();
+        assert_eq!(record.state, State::Native);
+        assert_eq!(record.selection.model.as_deref(), Some("a"));
+        assert_eq!(
+            submit(&mut bridge, 13, ("a", "high"), true),
+            ("a".into(), "high".into())
+        );
+        assert!(receive.try_recv().is_err());
+    }
+
+    #[test]
+    fn one_request_activation_keeps_a_later_native_choice() {
+        let policy = Policy {
+            once: true,
+            ..Policy::default()
+        };
+        let (mut bridge, receive) = ready(policy);
+        let (drawn, _) = submit(&mut bridge, 10, ("a", "high"), true);
+        receive.try_recv().unwrap();
+        let picked = if drawn == "a" { "b" } else { "a" };
+        assert_eq!(
+            submit(&mut bridge, 11, (picked, "low"), true),
+            (picked.into(), "low".into())
+        );
+        let record = receive.try_recv().unwrap();
+        assert_eq!(record.state, State::Native);
+        assert!(record.selection.model.is_none());
+    }
+
+    #[test]
+    fn one_request_activation_does_not_restore_an_unlisted_model() {
+        let policy = Policy {
+            once: true,
+            ..Policy::default()
+        };
+        let (mut bridge, receive) = ready(policy);
+        let drawn = submit(&mut bridge, 10, ("retired", "high"), true);
+        receive.try_recv().unwrap();
+        let native = (drawn.0.as_str(), drawn.1.as_str());
+        assert_eq!(submit(&mut bridge, 11, native, true), drawn);
+        assert_eq!(receive.try_recv().unwrap().state, State::Native);
     }
 }

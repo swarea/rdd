@@ -45,6 +45,8 @@ rdd catalog codex
 rdd catalog codex --json -- --config 'model_provider="my_provider"'
 rdd codex-live --model MODEL_A --model MODEL_B
 rdd codex-live --model MODEL_A --effort medium --resume SESSION_UUID
+rdd codex-live --model MODEL_A --model MODEL_B --every 3 --min-interval 600
+rdd codex-live --model MODEL_A --model MODEL_B --once
 ```
 
 `catalog` lists native picker-visible model IDs and reasoning efforts
@@ -68,6 +70,22 @@ request. Plan mode, steering, tool continuations, and interruptions use
 Codex's own handling. Codex keeps its authentication, tool permissions
 and approval prompts. App Server traffic stays in memory, and the
 journal records only RDD decision metadata.
+
+By default every new user turn draws. `--every N` keeps a draw for N
+accepted requests of the thread, and `--every 0` keeps it for the whole
+conversation. `--min-interval SECONDS` keeps it for at least that long.
+As in Claude Code profiles, a draw is kept while either rule holds it,
+and only while the provider still advertises it. A draw becomes the
+thread's commitment only when Codex accepts the turn, and a native model
+or effort change ends it.
+
+Codex keeps a turn's model and effort as the thread's settings, and the
+TUI shows them as current. After a draw, the TUI therefore shows the
+drawn settings, and they remain the conversation's settings after the
+bridge closes. `--once` samples only the first request the bridge
+manages. On the next request it restores the settings in effect before
+the draw, unless they were changed natively in between or the provider
+no longer advertises them. Later requests are left to Codex.
 
 Each thread uses the catalog for its reported provider. Wait for the
 native TUI to finish opening the thread. While a catalog is unavailable
