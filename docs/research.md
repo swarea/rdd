@@ -474,9 +474,37 @@ recorded a gate at every request after the first, kept the model on
 every keep, and applied the journaled model on every request; one
 renewal in each run landed on the model already in use.
 
+## Compositions
+
+The mechanisms compose by their dependencies, and the composition can
+change what each one does in practice. A walk continues only when a draw
+keeps the previous draw's model, so the model mechanism decides how often
+the walk steps rather than restarts. With two models weighted 2:1, an
+independent draw repeats the previous model with probability 5/9; a 2:1
+model deck repeats it with probability 11/27, because dealing without
+replacement separates equal models. The deck therefore restarts the walk
+from a uniform draw more often, and its effort sequence is closer to
+independent draws. A held model with `effort_draws: every_request`
+always continues its walk. A renewal gate that keeps a draw keeps its
+model, so it lengthens walks; one that redraws can land on the same model
+and continue them. None of these changes the marginals the walk and the
+pools keep separately: each effort stays uniform given the model, and
+each pool cycle keeps its composition.
+
 ## Policies considered
 
-A further policy was analyzed before deciding whether to add it.
+Further policies were analyzed before deciding whether to add them.
+
+**Reinforced urns.** A Pólya urn starts with one ball per model and adds
+a ball of the drawn model after each draw. Its shares converge to a
+random point of the simplex, uniformly distributed with one ball each, so
+a session settles on a mixture chosen early: the expected largest share
+is 3/4, 11/18, and 25/48 for two, three, and four models, against 1/k
+for independent draws, and the first few draws decide most of it. That
+concentrates a session on whichever model happened to come up first,
+which reads as a preference RDD does not have; the opposite rule, adding
+balls to the models not drawn, balances a session the way a model deck
+already does. Neither is implemented.
 
 **Repeated decision points.** Each sampled request is a decision point
 at which RDD randomizes with probabilities it records: the candidates,
