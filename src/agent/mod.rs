@@ -10,6 +10,18 @@ use std::process::Command;
 use crate::interrupt::Interrupts;
 use crate::sample::{Agent, Catalog, Choice, Draw, Harness, Model};
 
+/// When `codex-live` draws again, and whether it stops after one sampled
+/// request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LivePolicy {
+    /// Draw at every Nth independent request of a thread; 0 draws once.
+    pub every: Option<u32>,
+    /// Keep a draw for at least this many seconds.
+    pub interval: u32,
+    /// Sample only the first request the bridge manages.
+    pub once: bool,
+}
+
 pub struct Request {
     pub agents: Vec<Harness>,
     pub models: Vec<String>,

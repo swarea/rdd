@@ -27,7 +27,8 @@ const HELP: &str = "RDD — Roulette-Driven Development
 
 Usage: rdd [spin] [OPTIONS]
        rdd run <codex|claude|opencode>[,...] [OPTIONS] [-- NATIVE_OPTIONS]
-       rdd codex-live --model ID [--model ID ...] [--effort ID] [--resume UUID] [-- NATIVE_OPTIONS]
+       rdd codex-live --model ID [--model ID ...] [--effort ID] [--every N]
+                      [--min-interval SECONDS] [--once] [--resume UUID] [-- NATIVE_OPTIONS]
        rdd catalog codex [--json] [-- NATIVE_OPTIONS]
        rdd wheel [--sectors FILE] [OPTIONS]
        rdd dice [NdM] [--seed N] [--json] [--no-animation]
@@ -88,6 +89,7 @@ struct RunOptions {
 struct LiveOptions {
     models: Vec<String>,
     effort: Option<String>,
+    policy: agent::LivePolicy,
     resume: Option<String>,
     native: Vec<OsString>,
 }
@@ -390,6 +392,7 @@ fn parse_codex_live(mut args: impl Iterator<Item = OsString>) -> io::Result<Comm
     let mut options = LiveOptions {
         models: Vec::new(),
         effort: None,
+        policy: agent::LivePolicy::default(),
         resume: None,
         native: Vec::new(),
     };
@@ -409,6 +412,25 @@ fn parse_codex_live(mut args: impl Iterator<Item = OsString>) -> io::Result<Comm
                 }
                 options.effort = Some(effort);
             }
+            Some("--every") if options.policy.every.is_none() => {
+                let every = utf8(next(&mut args, "--every")?, "request count")?;
+                options.policy.every = Some(
+                    every
+                        .parse()
+                        .ok()
+                        .filter(|every| *every <= 10_000)
+                        .ok_or_else(|| invalid("--every takes 0 to 10000 requests"))?,
+                );
+            }
+            Some("--min-interval") => {
+                let seconds = utf8(next(&mut args, "--min-interval")?, "interval")?;
+                options.policy.interval = seconds
+                    .parse()
+                    .ok()
+                    .filter(|seconds| *seconds <= 86_400)
+                    .ok_or_else(|| invalid("--min-interval takes 0 to 86400 seconds"))?;
+            }
+            Some("--once") => options.policy.once = true,
             Some("--resume") if options.resume.is_none() => {
                 let resume = utf8(next(&mut args, "--resume")?, "session ID")?;
                 if !agent::session_id(&resume) {
@@ -436,14 +458,15 @@ fn codex_live(options: LiveOptions) -> io::Result<i32> {
     let LiveOptions {
         models,
         effort,
+        policy,
         resume,
         native,
     } = options;
     #[cfg(unix)]
-    return agent::codex_live::run(models, effort, resume, native);
+    return agent::codex_live::run(models, effort, policy, resume, native);
     #[cfg(not(unix))]
     {
-        drop((models, effort, resume, native));
+        drop((models, effort, policy, resume, native));
         Err(invalid(
             "codex-live requires Unix domain sockets on Linux or macOS",
         ))

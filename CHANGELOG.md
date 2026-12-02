@@ -10,7 +10,9 @@ links the pull requests that introduced it.
 
 - Experimental `rdd codex-live` draws from an explicit model pool at
   independent native TUI request boundaries. `rdd catalog codex` lists
-  the models and efforts the App Server advertises.
+  the models and efforts the App Server advertises. `--every` and
+  `--min-interval` keep an accepted draw across requests, and `--once`
+  samples one request and then restores the earlier settings.
 - Pi's `/rdd once --restore` restores earlier native settings at
   settlement when they are still available and the draw was not overridden.
 - Claude Code's `/rdd pause` pauses request sampling, delegation, and
