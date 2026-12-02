@@ -49,6 +49,13 @@ pub fn run(
     let client_path = directory.path().join("client.sock");
     let listener = UnixListener::bind(&client_path)?;
     listener.set_nonblocking(true)?;
+    // The private directory admits only this user, and so does its control
+    // socket. A registration in the state directory lets the control
+    // command find it.
+    let control_path = directory.path().join("control.sock");
+    let control = UnixListener::bind(&control_path)?;
+    control.set_nonblocking(true)?;
+    let _registration = Registration::new(&control_path);
     let interrupts = Interrupts::new()?;
 
     let mut start = Command::new(&program);
@@ -62,11 +69,23 @@ pub fn run(
     if let Some(cwd) = &forwarded.directory {
         start.current_dir(cwd);
     }
+    #[cfg(target_os = "linux")]
+    // SAFETY: prctl is async-signal-safe and touches only the child.
+    unsafe {
+        // If RDD is killed outright, the App Server it owns ends too.
+        start.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     let mut server = Process(start.process_group(0).spawn()?, true);
     let upstream = wait_socket(&mut server.0, &interrupts, Some(STARTUP), || {
         UnixStream::connect(&server_path)
     })?;
-    upstream.set_read_timeout(Some(SETUP))?;
+    // A cold App Server can be slow to answer its first handshake as well.
+    upstream.set_read_timeout(Some(STARTUP))?;
     upstream.set_write_timeout(Some(SETUP))?;
     let (mut upstream, _) = client_with_config("ws://localhost/", upstream, Some(ws_config()))
         .map_err(|_| io::Error::other("could not open the native App Server connection"))?;
@@ -111,6 +130,7 @@ pub fn run(
         &mut upstream,
         &mut downstream,
         &mut state,
+        &control,
         &mut tui.0,
         &interrupts,
     );
@@ -202,10 +222,14 @@ fn relay(
     server: &mut WebSocket<UnixStream>,
     tui: &mut WebSocket<UnixStream>,
     state: &mut Relay,
+    control: &UnixListener,
     child: &mut Child,
     interrupts: &Interrupts,
 ) -> io::Result<()> {
     while interrupts.status().is_none() && child.try_wait()?.is_none() {
+        if let Ok((stream, _)) = control.accept() {
+            answer(stream, state);
+        }
         let from_tui = read(tui)?;
         let idle = matches!(from_tui, Read::Idle);
         match from_tui {
@@ -236,6 +260,11 @@ fn relay(
                 let mut fds = [
                     poll_fd(tui.get_ref(), libc::POLLIN),
                     poll_fd(server.get_ref(), libc::POLLIN),
+                    libc::pollfd {
+                        fd: control.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
                 ];
                 poll(&mut fds, 40)?;
             }
@@ -243,6 +272,207 @@ fn relay(
         }
     }
     Ok(())
+}
+
+/// Answer one control request between relayed messages.
+fn answer(stream: UnixStream, state: &mut Relay) {
+    use std::io::BufRead;
+    let limit = Some(Duration::from_millis(250));
+    if stream.set_nonblocking(false).is_err()
+        || stream.set_read_timeout(limit).is_err()
+        || stream.set_write_timeout(limit).is_err()
+    {
+        return;
+    }
+    let mut line = String::new();
+    if io::BufReader::new(std::io::Read::take(&stream, 4096))
+        .read_line(&mut line)
+        .is_err()
+    {
+        return;
+    }
+    let reply = match serde_json::from_str::<Value>(&line) {
+        Ok(request) => state.control(&request),
+        Err(_) => json!({"error": "send one JSON request"}),
+    };
+    let _ = writeln!(&stream, "{reply}");
+}
+
+/// A live bridge's entry in the state directory, removed when it closes.
+struct Registration(Option<std::path::PathBuf>);
+
+impl Registration {
+    fn new(control: &Path) -> Self {
+        let file = journal::directory().and_then(|directory| {
+            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+            let live = directory.join("live");
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&live)
+                .ok()?;
+            let path = live.join(format!("{}.json", std::process::id()));
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&path)
+                .ok()?;
+            let entry = json!({"pid": std::process::id(), "control": control});
+            writeln!(file, "{entry}").ok()?;
+            Some(path)
+        });
+        Self(file)
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        if let Some(path) = &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// `rdd codex-live control`: show or change sampling in a running bridge.
+pub fn control(thread: Option<String>, action: &str, machine: bool) -> io::Result<i32> {
+    use std::io::BufRead;
+    let live = journal::directory()
+        .ok_or_else(|| invalid("no RDD state directory; set RDD_STATE_DIR"))?
+        .join("live");
+    let ask = |socket: &Path, request: &Value| -> io::Result<Value> {
+        let stream = UnixStream::connect(socket)?;
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        writeln!(&stream, "{request}")?;
+        let mut line = String::new();
+        io::BufReader::new(std::io::Read::take(&stream, 1 << 20)).read_line(&mut line)?;
+        serde_json::from_str(&line).map_err(|_| io::Error::other("unreadable bridge reply"))
+    };
+    let mut bridges = Vec::new();
+    for entry in std::fs::read_dir(&live).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(registration) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let (Some(pid), Some(socket)) = (
+            registration["pid"].as_i64(),
+            registration["control"].as_str(),
+        ) else {
+            continue;
+        };
+        // A bridge that ended without cleaning up leaves a stale entry.
+        if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        match ask(Path::new(socket), &json!({"action": "status"})) {
+            Ok(status) => bridges.push((socket.to_owned(), status)),
+            // Nothing listens: the bridge is gone, though its process ID is
+            // still taken.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+            Err(_) => {}
+        }
+    }
+    if bridges.is_empty() {
+        return Err(invalid("no codex-live bridge is running"));
+    }
+    let holds = |status: &Value, id: &str| {
+        status["threads"]
+            .as_array()
+            .is_some_and(|threads| threads.iter().any(|thread| thread["id"] == id))
+    };
+    let replies = if action == "status" && thread.is_none() {
+        bridges.into_iter().map(|(_, status)| status).collect()
+    } else {
+        let target = match &thread {
+            Some(id) => bridges.iter().find(|(_, status)| holds(status, id)),
+            None if bridges.len() == 1 => bridges.first(),
+            None => None,
+        };
+        let Some((socket, _)) = target else {
+            let ids: Vec<String> = bridges
+                .iter()
+                .flat_map(|(_, status)| status["threads"].as_array().cloned().unwrap_or_default())
+                .filter_map(|thread| thread["id"].as_str().map(str::to_owned))
+                .collect();
+            return Err(invalid(match thread {
+                Some(_) => format!(
+                    "no running bridge has that conversation; open: {}",
+                    ids.join(", ")
+                ),
+                None => format!(
+                    "several bridges are running; name one with --thread: {}",
+                    ids.join(", ")
+                ),
+            }));
+        };
+        vec![ask(
+            Path::new(socket),
+            &json!({"action": action, "thread": thread}),
+        )?]
+    };
+    let mut output = io::stdout().lock();
+    for reply in &replies {
+        if let Some(error) = reply["error"].as_str() {
+            let open = reply["threads"]
+                .as_array()
+                .map(|ids| {
+                    ids.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            return Err(invalid(if open.is_empty() {
+                error.to_owned()
+            } else {
+                format!("{error}; open: {open}")
+            }));
+        }
+        if machine {
+            writeln!(output, "{reply}")?;
+            continue;
+        }
+        for thread in reply["threads"].as_array().into_iter().flatten() {
+            let held = thread["held"].as_object().map_or_else(String::new, |held| {
+                format!(
+                    ", holding {}{} for {} request(s)",
+                    held["model"].as_str().unwrap_or_default(),
+                    held["effort"]
+                        .as_str()
+                        .map(|effort| format!(" {effort}"))
+                        .unwrap_or_default(),
+                    held["requests"]
+                )
+            });
+            writeln!(
+                output,
+                "{}  {}  {}: next request {}{}{}",
+                thread["id"].as_str().unwrap_or_default(),
+                thread["provider"].as_str().unwrap_or_default(),
+                thread["activation"].as_str().unwrap_or_default(),
+                thread["next"].as_str().unwrap_or_default(),
+                held,
+                if thread["running"] == true {
+                    " (a request is running)"
+                } else {
+                    ""
+                },
+            )?;
+        }
+    }
+    Ok(0)
 }
 
 enum Read {
@@ -368,6 +598,58 @@ struct Thread {
     released: bool,
     /// Native settings before a one-request draw, restored afterwards.
     baseline: Option<Settings>,
+    /// What `rdd codex-live control` set for this conversation.
+    activation: Activation,
+    /// A request armed with `once` was accepted.
+    once_used: bool,
+    /// A temporary thread, such as the TUI's title request.
+    ephemeral: bool,
+    /// A restoration was sent and App Server has not reported it applied.
+    restoring: bool,
+}
+
+/// A conversation's activation, changed from outside the TUI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Activation {
+    /// The launch options decide.
+    Default,
+    On,
+    Off,
+    /// Sample the next request, then return to native settings.
+    Once,
+}
+
+impl Activation {
+    fn parse(action: &str) -> Option<Self> {
+        match action {
+            "default" => Some(Self::Default),
+            "on" => Some(Self::On),
+            "off" => Some(Self::Off),
+            "once" => Some(Self::Once),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::On => "on",
+            Self::Off => "off",
+            Self::Once => "once",
+        }
+    }
+}
+
+/// Whether a conversation's next independent request samples, and if so,
+/// whether it is a one-request draw that is restored afterwards.
+fn plan(launch_once: bool, spent: bool, thread: &Thread) -> Option<bool> {
+    match thread.activation {
+        Activation::Off => None,
+        Activation::On => Some(false),
+        Activation::Once => (!thread.once_used).then_some(true),
+        Activation::Default if launch_once => (!spent).then_some(true),
+        Activation::Default => Some(false),
+    }
 }
 
 /// One provider's model list, as far as the relay uses it.
@@ -392,6 +674,8 @@ struct Pending {
     record: Option<Record>,
     /// A fresh draw to commit, or `None` when the request kept the held one.
     fresh: Option<Settings>,
+    /// The request was sampled, fresh or held, rather than restored.
+    sampled: bool,
 }
 
 struct Query {
@@ -417,6 +701,8 @@ struct Relay {
     next_query: u64,
     /// The root thread opened most recently, to resume after the bridge closes.
     last: Option<String>,
+    /// Settings restorations sent to App Server: request ID to thread.
+    restorations: HashMap<String, String>,
 }
 
 impl Relay {
@@ -439,6 +725,7 @@ impl Relay {
             queries: Vec::new(),
             next_query: 0,
             last: None,
+            restorations: HashMap::new(),
         }
     }
 
@@ -451,6 +738,20 @@ impl Relay {
                 self.openings.insert(id);
             }
             return None;
+        }
+        if method == "thread/settings/update"
+            && let Some(thread) = message["params"]["threadId"]
+                .as_str()
+                .and_then(|id| self.threads.get_mut(id))
+            && (message["params"]
+                .get("model")
+                .is_some_and(|value| !value.is_null())
+                || message["params"]
+                    .get("effort")
+                    .is_some_and(|value| !value.is_null()))
+        {
+            // A native choice made during the request wins over restoration.
+            thread.baseline = None;
         }
         if matches!(
             method,
@@ -478,6 +779,7 @@ impl Relay {
                 session: session.clone(),
                 record: None,
                 fresh: None,
+                sampled: false,
             },
         );
 
@@ -508,7 +810,8 @@ impl Relay {
             .inventories
             .get(&thread.provider)
             .filter(|inventory| inventory.expires >= Instant::now());
-        if self.spent {
+        let planned = plan(self.policy.once, self.spent, thread);
+        if planned.is_none() {
             // Codex keeps a turn's settings for the thread, so the draw would
             // otherwise outlive its one request. Restore the earlier settings
             // unless they were changed natively or are no longer offered.
@@ -517,6 +820,7 @@ impl Relay {
                 untouched && inventory.is_some_and(|inventory| inventory.visible.contains(baseline))
             });
             thread.held = None;
+            thread.restoring = false;
             if std::mem::replace(&mut thread.released, true) {
                 return None;
             }
@@ -527,6 +831,8 @@ impl Relay {
                 return None;
             };
             apply(params, &model, effort.as_deref());
+            // The TUI adopts the restored pair too; that is not a native change.
+            thread.selected = Some((model.clone(), effort.clone()));
             record.selection.model = Some(model);
             record.selection.effort = effort;
             self.pending.get_mut(&id)?.record = Some(record);
@@ -557,7 +863,9 @@ impl Relay {
             record.selection.model = Some(model.clone());
             record.selection.effort = effort.clone();
             thread.selected = Some((model, effort));
-            self.pending.get_mut(&id)?.record = Some(record);
+            let pending = self.pending.get_mut(&id)?;
+            pending.record = Some(record);
+            pending.sampled = true;
             return Some(message);
         }
         let Some(draw) =
@@ -569,7 +877,7 @@ impl Relay {
         let model = draw.model_id()?;
         let effort = draw.effort_id();
         let settings = (model.to_owned(), effort.map(str::to_owned));
-        if self.policy.once {
+        if planned == Some(true) {
             thread.baseline = Some(current);
         }
         thread.selected = Some(settings.clone());
@@ -583,6 +891,7 @@ impl Relay {
         let pending = self.pending.get_mut(&id)?;
         pending.record = Some(record);
         pending.fresh = Some(settings);
+        pending.sampled = true;
         Some(message)
     }
 
@@ -603,6 +912,17 @@ impl Relay {
                 }
             }
             Some("thread/settings/updated") => {
+                let settings = &params["threadSettings"];
+                if let Some(id) = thread
+                    && let Some(state) = self.threads.get_mut(id)
+                    && state.restoring
+                    && state.baseline.as_ref().is_some_and(|(model, effort)| {
+                        settings["model"].as_str() == Some(model.as_str())
+                            && settings["effort"].as_str() == effort.as_deref()
+                    })
+                {
+                    Self::confirm(state, id, &self.records);
+                }
                 if let Some(thread) = thread.and_then(|id| self.threads.get_mut(id))
                     && let Some(provider) = params["threadSettings"]["modelProvider"].as_str()
                     && provider != thread.provider
@@ -619,6 +939,11 @@ impl Relay {
                     thread.idle =
                         message["method"] == "turn/completed" || params["status"]["type"] == "idle";
                 }
+                if message["method"] == "turn/completed"
+                    && let Some(id) = thread
+                {
+                    self.restore(id, outbound);
+                }
                 self.refresh(outbound);
             }
             Some("account/updated") => {
@@ -629,6 +954,13 @@ impl Relay {
             None => {
                 // The native TUI uses integers and namespaced picker IDs.
                 // The relay consumes only replies in its own namespace.
+                if let Some(id) = message["id"]
+                    .as_str()
+                    .filter(|id| id.starts_with("rdd-live-restore-"))
+                {
+                    self.restored(id, message.get("error").is_none());
+                    return true;
+                }
                 if let Some(id) = message["id"]
                     .as_str()
                     .filter(|id| id.starts_with("rdd-live-inventory-"))
@@ -656,6 +988,7 @@ impl Relay {
             session,
             record,
             fresh,
+            sampled,
         }) = self.pending.remove(id)
         {
             if let Some(thread) = self.threads.get_mut(&session) {
@@ -678,7 +1011,13 @@ impl Relay {
                             }
                         }
                     }
-                    self.spent |= self.policy.once;
+                    if sampled {
+                        match thread.activation {
+                            Activation::Once => thread.once_used = true,
+                            Activation::Default => self.spent |= self.policy.once,
+                            _ => {}
+                        }
+                    }
                 }
             }
             if let Some(mut record) = record {
@@ -717,6 +1056,10 @@ impl Relay {
                 held: None,
                 released: false,
                 baseline: None,
+                activation: Activation::Default,
+                once_used: false,
+                ephemeral: value["ephemeral"] == true,
+                restoring: false,
             });
         }
     }
@@ -854,6 +1197,150 @@ impl Relay {
             strategies: builtin_strategies(),
             // Codex lists a model's efforts from least to most.
             effort_policy: self.policy.effort_policy,
+        })
+    }
+}
+
+impl Relay {
+    /// After a one-request draw completes, finished or interrupted, set the
+    /// thread back to its earlier settings without another model request.
+    fn restore(&mut self, id: &str, outbound: &mut Vec<Value>) {
+        let (launch_once, spent) = (self.policy.once, self.spent);
+        let Some(thread) = self.threads.get_mut(id) else {
+            return;
+        };
+        // App Server cannot unset an effort, so a pair without one waits for
+        // the next request.
+        if plan(launch_once, spent, thread).is_some()
+            || thread.released
+            || thread.restoring
+            || thread
+                .baseline
+                .as_ref()
+                .is_none_or(|baseline| baseline.1.is_none())
+            || thread.selected.is_none()
+            || self.restorations.len() >= 16
+        {
+            return;
+        }
+        if thread.selected == thread.baseline {
+            // The draw landed on the earlier settings; nothing to change.
+            Self::confirm(thread, id, &self.records);
+            return;
+        }
+        let baseline = thread.baseline.clone().unwrap_or_default();
+        let request = format!("rdd-live-restore-{}", self.next_query);
+        self.next_query += 1;
+        outbound.push(
+            json!({"id": request, "method": "thread/settings/update", "params": {
+                "threadId": id, "model": baseline.0, "effort": baseline.1,
+            }}),
+        );
+        thread.restoring = true;
+        self.restorations.insert(request, id.to_owned());
+    }
+
+    fn restored(&mut self, request: &str, accepted: bool) {
+        let Some(id) = self.restorations.remove(request) else {
+            return;
+        };
+        // An accepted update is confirmed only when App Server reports the
+        // restored settings. Until then, the next request restores them.
+        if !accepted && let Some(thread) = self.threads.get_mut(&id) {
+            thread.restoring = false;
+        }
+    }
+
+    /// The conversation is back on its earlier settings.
+    fn confirm(thread: &mut Thread, id: &str, records: &SyncSender<Record>) {
+        let Some(baseline) = thread.baseline.take() else {
+            return;
+        };
+        thread.restoring = false;
+        thread.released = true;
+        // The TUI adopts the restored pair; that is not a native change.
+        thread.selected = Some(baseline.clone());
+        let mut record = Record::new("codex", Event::Request, State::Native, Instrument::Reels);
+        record.session = Some(id.to_owned());
+        record.selection.model = Some(baseline.0);
+        record.selection.effort = baseline.1;
+        let _ = records.try_send(record);
+    }
+
+    /// Answer `rdd codex-live control`. A change applies from the next new
+    /// user request of the conversation; a running request is left alone.
+    fn control(&mut self, request: &Value) -> Value {
+        let conversations = |relay: &Self| {
+            let mut ids: Vec<String> = relay
+                .threads
+                .iter()
+                .filter(|(_, thread)| !thread.ephemeral)
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.sort();
+            ids
+        };
+        let action = request["action"].as_str().unwrap_or("status");
+        let ids = conversations(self);
+        let chosen: Vec<String> = match request["thread"].as_str() {
+            Some(id) if ids.iter().any(|known| known == id) => vec![id.to_owned()],
+            Some(_) => {
+                return json!({"error": "this bridge has no such conversation", "threads": ids});
+            }
+            None if action == "status" => ids.clone(),
+            None if ids.len() == 1 => ids.clone(),
+            None => {
+                return json!({
+                    "error": "name the conversation with --thread",
+                    "threads": ids,
+                });
+            }
+        };
+        if action != "status" {
+            let Some(activation) = Activation::parse(action) else {
+                return json!({"error": "use status, on, off, once, or default"});
+            };
+            for id in &chosen {
+                if let Some(thread) = self.threads.get_mut(id) {
+                    thread.activation = activation;
+                    thread.once_used = false;
+                    thread.released = false;
+                }
+            }
+        }
+        let threads: Vec<Value> = chosen
+            .iter()
+            .filter_map(|id| {
+                let thread = self.threads.get(id)?;
+                let sampling = match plan(self.policy.once, self.spent, thread) {
+                    None => "native",
+                    Some(true) => "one request",
+                    Some(false) => "every request",
+                };
+                Some(json!({
+                    "id": id,
+                    "provider": thread.provider,
+                    "activation": thread.activation.label(),
+                    "next": sampling,
+                    "running": !thread.idle,
+                    "held": thread.held.as_ref().map(|held| json!({
+                        "model": held.settings.0,
+                        "effort": held.settings.1,
+                        "requests": held.requests,
+                    })),
+                }))
+            })
+            .collect();
+        json!({
+            "pid": std::process::id(),
+            "launch": {
+                "once": self.policy.once,
+                "spent": self.spent,
+                "every": self.policy.every,
+                "min_interval": self.policy.interval,
+                "effort_policy": self.policy.effort_policy,
+            },
+            "threads": threads,
         })
     }
 }
@@ -1103,6 +1590,173 @@ mod tests {
                 &["--config".into(), "model_provider=\"it's\"".into()]
             ),
             "rdd codex-live --model a --model 'b c' --effort high --every 2 --min-interval 60 -- --config 'model_provider=\"it'\\''s\"'"
+        );
+    }
+
+    #[test]
+    fn control_pauses_arms_and_restores_a_conversation_at_its_next_request() {
+        let (mut bridge, receive) = ready(Policy::default());
+        let status = bridge.control(&json!({"action":"status"}));
+        assert_eq!(status["threads"][0]["next"], "every request");
+
+        // Paused: the request keeps its native settings, said once.
+        let paused = bridge.control(&json!({"action":"off"}));
+        assert_eq!(paused["threads"][0]["activation"], "off");
+        assert_eq!(
+            submit(&mut bridge, 10, ("a", "high"), true),
+            ("a".into(), "high".into())
+        );
+        assert_eq!(receive.try_recv().unwrap().state, State::Native);
+        submit(&mut bridge, 11, ("a", "high"), true);
+        assert!(receive.try_recv().is_err());
+
+        // Armed for one request, then restored as with --once.
+        bridge.control(&json!({"action":"once"}));
+        let drawn = submit(&mut bridge, 12, ("a", "high"), true);
+        assert_eq!(receive.try_recv().unwrap().state, State::Requested);
+        let native = (drawn.0.as_str(), drawn.1.as_str());
+        assert_eq!(
+            submit(&mut bridge, 13, native, true),
+            ("a".into(), "high".into())
+        );
+        assert_eq!(receive.try_recv().unwrap().state, State::Native);
+
+        // Back to the launch options: every request samples again.
+        bridge.control(&json!({"action":"default"}));
+        submit(&mut bridge, 14, ("a", "high"), true);
+        assert_eq!(receive.try_recv().unwrap().state, State::Requested);
+        assert!(bridge.control(&json!({"action":"spin"}))["error"].is_string());
+    }
+
+    #[test]
+    fn control_names_a_conversation_when_several_are_open() {
+        let (mut bridge, _receive) = ready(Policy::default());
+        let mut outbound = Vec::new();
+        for (id, ephemeral) in [
+            ("01a2341e-53e5-7cf3-b16d-e5aec9ea4ad7", false),
+            ("01a2341e-5f80-7fe1-8711-72649101a771", true),
+        ] {
+            bridge.server(
+                &json!({"method":"thread/started","params":{"thread":{
+                    "id":id,"modelProvider":"vendor","ephemeral":ephemeral,"status":{"type":"idle"}
+                }}})
+                .to_string(),
+                &mut outbound,
+            );
+        }
+        // The title thread is not a conversation.
+        assert_eq!(
+            bridge.control(&json!({}))["threads"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        let ambiguous = bridge.control(&json!({"action":"off"}));
+        assert!(ambiguous["error"].is_string());
+        let chosen = bridge
+            .control(&json!({"action":"off","thread":"01a2341e-53e5-7cf3-b16d-e5aec9ea4ad7"}));
+        assert_eq!(chosen["threads"][0]["activation"], "off");
+        assert_eq!(bridge.threads["thread-a"].activation, Activation::Default);
+        assert!(bridge.control(&json!({"action":"on","thread":"missing"}))["error"].is_string());
+    }
+
+    #[test]
+    fn a_one_request_draw_is_restored_when_its_turn_completes() {
+        // A draw that lands on the earlier pair needs no restoration.
+        let (mut bridge, mut receive, mut drawn);
+        loop {
+            (bridge, receive) = ready(Policy {
+                once: true,
+                ..Policy::default()
+            });
+            drawn = submit(&mut bridge, 10, ("a", "high"), true);
+            assert_eq!(receive.try_recv().unwrap().state, State::Requested);
+            if drawn != ("a".to_owned(), "high".to_owned()) {
+                break;
+            }
+        }
+        let mut outbound = Vec::new();
+        let completed = json!({"method":"turn/completed","params":{"threadId":"thread-a"}});
+        bridge.server(&completed.to_string(), &mut outbound);
+        let update = outbound
+            .iter()
+            .find(|message| message["method"] == "thread/settings/update")
+            .unwrap()
+            .clone();
+        assert_eq!(update["params"]["model"], "a");
+        assert_eq!(update["params"]["effort"], "high");
+        // Nothing is recorded until App Server reports the restored settings.
+        let reply = json!({"id": update["id"], "result": {}});
+        assert!(bridge.server(&reply.to_string(), &mut Vec::new()));
+        assert!(receive.try_recv().is_err());
+        let updated = json!({"method":"thread/settings/updated","params":{"threadId":"thread-a",
+            "threadSettings":{"model":"a","effort":"high","modelProvider":"vendor"}}});
+        bridge.server(&updated.to_string(), &mut Vec::new());
+        let record = receive.try_recv().unwrap();
+        assert_eq!(record.state, State::Native);
+        assert_eq!(record.selection.model.as_deref(), Some("a"));
+        // The TUI then sends the restored pair itself.
+        assert_eq!(
+            submit(&mut bridge, 11, ("a", "high"), true),
+            ("a".into(), "high".into())
+        );
+        assert!(receive.try_recv().is_err());
+
+        // Accepted but never applied: the next request restores instead.
+        let (mut bridge, mut receive) = ready(Policy {
+            once: true,
+            ..Policy::default()
+        });
+        let drawn = loop {
+            let drawn = submit(&mut bridge, 20, ("a", "high"), true);
+            receive.try_recv().unwrap();
+            if drawn != ("a".to_owned(), "high".to_owned()) {
+                break drawn;
+            }
+            // The draw matched the earlier pair; nothing to restore. Try again.
+            let (fresh, again) = ready(Policy {
+                once: true,
+                ..Policy::default()
+            });
+            (bridge, receive) = (fresh, again);
+        };
+        let mut outbound = Vec::new();
+        bridge.server(&completed.to_string(), &mut outbound);
+        let update = outbound
+            .iter()
+            .find(|m| m["method"] == "thread/settings/update")
+            .unwrap();
+        bridge.server(
+            &json!({"id": update["id"], "result": {}}).to_string(),
+            &mut Vec::new(),
+        );
+        let native = (drawn.0.as_str(), drawn.1.as_str());
+        assert_eq!(
+            submit(&mut bridge, 21, native, true),
+            ("a".into(), "high".into())
+        );
+        assert_eq!(receive.try_recv().unwrap().state, State::Native);
+        let _ = drawn;
+
+        // A native change during the request cancels the restoration.
+        let (mut bridge, receive) = ready(Policy {
+            once: true,
+            ..Policy::default()
+        });
+        submit(&mut bridge, 10, ("a", "high"), true);
+        receive.try_recv().unwrap();
+        bridge.client(
+            &json!({"id":12,"method":"thread/settings/update",
+                "params":{"threadId":"thread-a","model":"b"}})
+            .to_string(),
+        );
+        let mut outbound = Vec::new();
+        bridge.server(&completed.to_string(), &mut outbound);
+        assert!(
+            outbound
+                .iter()
+                .all(|message| message["method"] != "thread/settings/update")
         );
     }
 

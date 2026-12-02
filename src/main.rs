@@ -31,6 +31,7 @@ Usage: rdd [spin] [OPTIONS]
        rdd codex-live --model ID [--model ID ...] [--effort ID] [--every N]
                       [--min-interval SECONDS] [--once] [--effort-policy POLICY]
                       [--resume UUID] [-- NATIVE_OPTIONS]
+       rdd codex-live control [--thread UUID] [--json] [status|on|off|once|default]
        rdd catalog codex [--json] [-- NATIVE_OPTIONS]
        rdd wheel [--sectors FILE] [OPTIONS]
        rdd dice [NdM] [--seed N] [--json] [--no-animation]
@@ -106,6 +107,7 @@ enum Command {
     Spin(Options),
     Run(Options, RunOptions),
     CodexLive(LiveOptions),
+    LiveControl(Option<String>, String, bool),
     CodexCatalog(bool, Vec<OsString>),
     Wheel(Options, Option<PathBuf>),
     Dice(Options, dice::Dice),
@@ -148,6 +150,9 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
         }
         Some("codex-live") => {
             args.next();
+            if args.next_if(|arg| arg == "control").is_some() {
+                return parse_live_control(args);
+            }
             return parse_codex_live(args);
         }
         Some("presentation") => {
@@ -474,6 +479,50 @@ fn parse_galton(args: impl Iterator<Item = OsString>) -> io::Result<Command> {
         }
     };
     Ok(Command::Galton(options, galton::Board::new(rows)?, labels))
+}
+
+fn parse_live_control(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
+    let mut thread = None;
+    let mut action = None;
+    let mut machine = false;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--thread") if thread.is_none() => {
+                let id = utf8(next(&mut args, "--thread")?, "thread ID")?;
+                if !agent::session_id(&id) {
+                    return Err(invalid("use a native Codex conversation UUID"));
+                }
+                thread = Some(id);
+            }
+            Some("--json") => machine = true,
+            Some("-h" | "--help") => return Ok(Command::Help),
+            Some(word @ ("status" | "on" | "off" | "once" | "default")) if action.is_none() => {
+                action = Some(word.to_owned());
+            }
+            _ => {
+                return Err(invalid(
+                    "use rdd codex-live control [--thread UUID] [--json] [status|on|off|once|default]",
+                ));
+            }
+        }
+    }
+    Ok(Command::LiveControl(
+        thread,
+        action.unwrap_or_else(|| "status".into()),
+        machine,
+    ))
+}
+
+fn live_control(thread: Option<String>, action: &str, machine: bool) -> io::Result<i32> {
+    #[cfg(unix)]
+    return agent::codex_live::control(thread, action, machine);
+    #[cfg(not(unix))]
+    {
+        drop((thread, action, machine));
+        Err(invalid(
+            "codex-live requires Unix domain sockets on Linux or macOS",
+        ))
+    }
 }
 
 fn parse_codex_live(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
@@ -1374,6 +1423,7 @@ fn main() {
         Command::Spin(options) => spin(options),
         Command::Run(options, run) => launch(options, run),
         Command::CodexLive(options) => codex_live(options),
+        Command::LiveControl(thread, action, machine) => live_control(thread, &action, machine),
         Command::CodexCatalog(machine, native) => codex_catalog(machine, &native),
         Command::Wheel(options, sectors) => recovery(options, sectors),
         Command::Dice(options, dice) => roll(options, dice),
