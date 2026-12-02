@@ -152,6 +152,7 @@ impl Entry {
             }),
             provider: None,
             efforts,
+            capsules: 1,
             default_effort: self
                 .default_reasoning_effort
                 .filter(|effort| safe_effort(effort)),

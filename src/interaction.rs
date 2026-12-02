@@ -70,6 +70,7 @@ pub fn startup(draw: &Draw<'_>, mask: u8, strategy_wheel: bool) -> Exhibit {
 pub fn recovery(draw: &wheel::Draw<'_>) -> Exhibit {
     let sectors = draw.wheel.sectors();
     Exhibit {
+        lead: None,
         strips: Vec::new(),
         card: None,
         dice: None,

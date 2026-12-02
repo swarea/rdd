@@ -127,7 +127,8 @@ RDD picks an agent uniformly, then a model within it, then an effort
 that model supports, evenly or on a Galton board that favors the middle
 of the agent's own effort order. The strategy is drawn independently,
 dealt from a deck without repeats, or drawn from a finite pool of
-capsules. An agent with more models is not more likely to be picked.
+capsules. Models can be weighted or dealt from a finite pool the same
+way. An agent with more models is not more likely to be picked.
 A draw can hold the model for several requests or the whole session
 while the effort and the strategy are drawn again at every request. A draw stays binding until the next boundary: tool calls,
 retries, and queued input inside a request keep it, and a model you pick

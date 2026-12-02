@@ -236,6 +236,49 @@ rdd capsules A:3,B:2,C --draws 4 --seed 2
 and reports the exact chance of the order drawn: A, A, B, C from
 A:3,B:2,C has chance (3/6)(2/5)(2/4)(1/3) = 1/30.
 
+### Model pools
+
+```json
+{
+  "models": [
+    { "provider": "anthropic", "model": "claude-sonnet-5-5", "capsules": 3 },
+    { "provider": "openai", "model": "gpt-6.1-terra", "capsules": 2 },
+    { "provider": "google", "model": "gemini-4-pro" }
+  ],
+  "model_deck": true
+}
+```
+
+Models take `capsules` (1 to 12, default 1) as strategies do. Without
+`model_deck`, the counts weight each new model draw independently, so
+every draw keeps 3/6, 2/6, and 1/6. With `model_deck`, models are dealt
+from a finite pool: each new draw takes one capsule, a cycle of six new
+draws uses exactly three, two, and one, and the empty pool refills. The
+two have the same chance for the first draw and differ over a sequence;
+[Research](research.md#model-pools) compares them. Claude Code profiles
+omit `provider`.
+
+The model is still chosen within the eligible catalog: listed models must
+be available, efforts are then drawn among the chosen model's, and the
+strategy keeps its own policy. A capsule is taken only when the drawn
+model is in effect: when Pi or OpenCode confirms the switch, or when
+Claude Code sends the first model request of the turn with it. A held
+model, a newly drawn effort or strategy, a draw that could not be
+applied, a request cancelled first, and a native model choice made
+before the request all leave the pool as it was; a native choice made
+after the drawn model was applied does not return its capsule. The pool
+belongs to the session, or to the conversation in Claude Code. Turning
+sampling off and on, choosing another profile, or a new session starts
+a full pool. Editing the counts keeps the capsules already taken that
+still apply. Claude Code's subagent hooks keep no state between
+launches, so subagents draw by weight even with `model_deck`, and
+`codex-live` takes its models from `--model` without capsules.
+
+`rdd watch` shows a pooled model first, as its pool, then the efforts and
+strategies drawn for it beside the model, which no longer moves. A
+weighted independent draw turns on a wheel with sectors in proportion,
+and a weighted strategy drawn without a deck does the same.
+
 ## Replay
 
 Save a preview with `--json` and use `--replay FILE` on the same command.

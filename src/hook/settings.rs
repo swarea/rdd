@@ -43,6 +43,12 @@ enum Requests {
 struct Preference {
     model: String,
     efforts: Option<Vec<String>>,
+    #[serde(default = "one")]
+    capsules: u32,
+}
+
+fn one() -> u32 {
+    1
 }
 
 #[derive(Default, Deserialize)]
@@ -58,6 +64,8 @@ pub struct Profile {
     request_strategies: bool,
     strategies: Option<Vec<Strategy>>,
     strategy_deck: bool,
+    /// Deal request models from a finite pool of their capsules.
+    model_deck: bool,
     /// `galton` favors the middle of each model's efforts, low to max.
     effort_policy: crate::sample::EffortPolicy,
     /// Whether a held model and effort also keep their strategy.
@@ -98,6 +106,15 @@ impl Profile {
         let profile = self;
         if profile.recovery_chance > 100 {
             return Err(invalid("recovery_chance must be from 0 to 100"));
+        }
+        crate::integrate::check_capsules(
+            profile
+                .models
+                .iter()
+                .map(|model| (&model.model, model.capsules)),
+        )?;
+        if profile.model_deck && profile.models.len() < 2 {
+            return Err(invalid("model_deck needs at least two models"));
         }
         if profile.delegation == Delegation::Recursive {
             profile.pool()?;
@@ -150,7 +167,17 @@ impl Profile {
                 ),
             }
         }
-        Pool::new(candidates).map(|pool| pool.with_policy(self.effort_policy))
+        Pool::new(candidates).map(|pool| {
+            pool.with_policy(self.effort_policy)
+                .with_capsules(self.capsules())
+        })
+    }
+
+    fn capsules(&self) -> std::collections::BTreeMap<String, u32> {
+        self.models
+            .iter()
+            .map(|model| (model.model.clone(), model.capsules))
+            .collect()
     }
 
     fn request_pool(&self) -> io::Result<Pool> {
@@ -168,7 +195,10 @@ impl Profile {
                 ),
             }
         }
-        Pool::root(candidates.into_iter()).map(|pool| pool.with_policy(self.effort_policy))
+        Pool::root(candidates.into_iter()).map(|pool| {
+            pool.with_policy(self.effort_policy)
+                .with_capsules(self.capsules())
+        })
     }
 
     fn summary(&self) -> String {
@@ -224,7 +254,17 @@ impl Profile {
         } else {
             ""
         };
-        format!("{requests}{strategies}{holds}{efforts}{delegation}, and {recovery}")
+        let models = crate::integrate::model_capsules(
+            self.models.iter().map(|model| model.capsules),
+            self.model_deck,
+        );
+        // Subagent hooks keep no state between launches, so they draw by weight.
+        let models = match models.strip_prefix(". ") {
+            Some(text) if self.model_deck => format!("{text}. Subagents draw by weight. "),
+            Some(text) => format!("{text}. "),
+            None => String::new(),
+        };
+        format!("{requests}{models}{strategies}{holds}{efforts}{delegation}, and {recovery}")
     }
 }
 
@@ -500,6 +540,9 @@ struct Request {
     /// Strategy cards already dealt in this conversation's deck.
     #[serde(default)]
     dealt: Vec<String>,
+    /// Model capsules already taken from this conversation's pool.
+    #[serde(default)]
+    models_used: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -586,10 +629,15 @@ pub fn draw_request(profile: &Path, session_policy: bool, named: bool) -> io::Re
         return output.flush().map(|()| 0);
     }
     let seed = crate::entropy::random_seed()?;
-    let (model, effort, mut dimensions) = pool.draw(seed);
+    let (model, effort, mut dimensions, used) =
+        pool.deal(seed, profile.model_deck.then_some(&request.models_used[..]));
     let mut answer = json!({
         "model": model, "effort": effort, "seed": seed.to_string(),
     });
+    if let Some(used) = used {
+        // The module keeps these once a model request uses the drawn model.
+        answer["models_used"] = json!(used);
+    }
     if wants_strategy {
         deal_strategy(&profile, seed, request.dealt, &mut answer, &mut dimensions)?;
     }
@@ -635,11 +683,13 @@ fn deal_strategy(
         dimensions.push(dimension);
         answer["dealt"] = json!(after);
     } else {
+        let start = dimensions.len();
         dimensions.extend(
             crate::journal::dimensions(&draw)
                 .into_iter()
                 .filter(|dimension| dimension.name == "strategy"),
         );
+        crate::integrate::weigh_strategies(&catalog, &mut dimensions[start..]);
     }
     Ok(())
 }

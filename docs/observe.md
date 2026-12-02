@@ -19,7 +19,10 @@ one session draws again before its lane settles, only its newest draw
 plays next. A dealt strategy card appears after the reels of the same
 decision. An effort chosen on a Galton board falls once the model reel
 settles, along the path the journal recorded, and a pooled strategy is
-shown as its pool with the capsules left before the draw. When a request
+shown as its pool with the capsules left before the draw. A pooled
+model is shown first, as its pool, and a weighted model or strategy on
+a wheel in proportion; the model then stays still beside the effort and
+strategy drawn for it. When a request
 keeps its model and draws only the effort or the strategy, the lane shows
 just the new instrument, headed by the settings it joins. A recorded path
 or pool that does not agree with the recorded selection is shown as an

@@ -175,6 +175,7 @@ root sampling and delegation require an explicit pool.
 | `draw_every_requests` | yes | yes | yes | Draw at every Nth request, or once per session with `0` |
 | `strategies` | yes | yes | yes | Your own strategy cards, drawn independently |
 | `strategy_deck` | yes | yes | yes | Deal the strategy cards without repeats |
+| `model_deck` | yes | yes | yes | Deal models from a finite pool of their `capsules` ([details](interaction.md#model-pools)) |
 | `request_strategies` | — | — | yes | Draw a strategy for each sampled root request |
 | `strategy_draws` | yes | yes | yes | `every_request` deals a new card per request while the model is held |
 | `effort_draws` | yes | yes | yes | `every_request` draws a new effort per request while the model is held |

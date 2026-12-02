@@ -15,7 +15,7 @@ use super::preferences::{Preferences, Speed};
 use super::scene::Scene;
 use super::view::{Frame, Glyphs, Palette, clip, glyphs, visible};
 use super::{
-    Card, Dial, Exhibit, FRAME_INTERVAL, Fall, IDLE_POLL, Layout, Pool, Roll, Screen, Strip,
+    Card, Dial, Exhibit, FRAME_INTERVAL, Fall, IDLE_POLL, Layout, Lead, Pool, Roll, Screen, Strip,
 };
 use crate::interrupt::Interrupts;
 use crate::journal::{Follower, Instrument, Record, State};
@@ -394,6 +394,7 @@ fn arrange(record: &Record) -> Exhibit {
         Instrument::Wheel => {
             let wheel = &record.dimensions[0];
             Exhibit {
+                lead: None,
                 strips: Vec::new(),
                 card: None,
                 dice: None,
@@ -419,6 +420,58 @@ fn arrange(record: &Record) -> Exhibit {
                 .dimensions
                 .iter()
                 .partition(|item| item.name == "deck");
+            // A weighted or pooled model draw leads: the effort depends on it.
+            // A pool replays only a draw its recorded capsules allow; a pool
+            // that does not add up is shown as the plain draw it was.
+            let lead_of = |item: &crate::journal::Dimension| -> Option<Lead> {
+                let weights = item.weights.clone()?;
+                if item.name != "model"
+                    || weights.len() != item.labels.len()
+                    || weights.get(item.selected).is_none_or(|&weight| weight == 0)
+                {
+                    return None;
+                }
+                match &item.capsules {
+                    Some(full) => Some(Pool {
+                        labels: item.labels.clone(),
+                        capsules: full.clone(),
+                        left: weights,
+                        draws: vec![item.selected],
+                        context: None,
+                    })
+                    .filter(Pool::consistent)
+                    .map(Lead::Pool),
+                    None => Some(Lead::Dial(Dial {
+                        title: title(&item.name),
+                        key: None,
+                        held: false,
+                        labels: item.labels.clone(),
+                        weights,
+                        selected: item.selected,
+                    })),
+                }
+            };
+            let (leads, reels): (Vec<_>, Vec<_>) =
+                reels.into_iter().partition(|item| lead_of(item).is_some());
+            let lead = leads.first().and_then(|item| lead_of(item));
+            // Strategies drawn independently by weight turn on a wheel.
+            let weighted_strategy = |item: &crate::journal::Dimension| {
+                item.name == "strategy"
+                    && item.weights.as_ref().is_some_and(|weights| {
+                        weights.len() == item.labels.len()
+                            && weights.get(item.selected).is_some_and(|&weight| weight > 0)
+                    })
+            };
+            let (wheels, reels): (Vec<_>, Vec<_>) =
+                reels.into_iter().partition(|item| weighted_strategy(item));
+            let strategy_dial = wheels.first().map(|item| Dial {
+                title: title(&item.name),
+                key: None,
+                held: false,
+                labels: item.labels.clone(),
+                weights: item.weights.clone().unwrap_or_default(),
+                selected: item.selected,
+            });
             let (boards, reels): (Vec<_>, Vec<_>) =
                 reels.into_iter().partition(|item| item.fall().is_some());
             // A capsule pool replays only a draw its recorded capsules allow.
@@ -448,7 +501,7 @@ fn arrange(record: &Record) -> Exhibit {
                 .iter()
                 .map(|item| dimension(&item.name))
                 .collect::<Vec<_>>();
-            let strips: Vec<Strip> = reels
+            let mut strips: Vec<Strip> = reels
                 .iter()
                 .enumerate()
                 .map(|(index, item)| Strip {
@@ -464,8 +517,31 @@ fn arrange(record: &Record) -> Exhibit {
                     held: false,
                 })
                 .collect();
-            let mut context = reels
-                .iter()
+            // Once the lead settles, its model stays in view, still, beside
+            // the settings drawn after it; it is never drawn again.
+            let decided = leads.first().filter(|_| lead.is_some());
+            if let Some(item) = decided
+                && !(strips.is_empty() && boards.is_empty())
+            {
+                for strip in &mut strips {
+                    strip.key += 1;
+                    strip.follows = strip.follows.map(|prior| prior + 1);
+                }
+                strips.insert(
+                    0,
+                    Strip {
+                        key: 0,
+                        title: title(&item.name),
+                        labels: item.labels.clone(),
+                        selected: item.selected,
+                        follows: None,
+                        held: true,
+                    },
+                );
+            }
+            let mut context = decided
+                .into_iter()
+                .chain(&reels)
                 .chain(&boards)
                 .map(|item| item.labels[item.selected].as_str())
                 .collect::<Vec<_>>()
@@ -503,8 +579,9 @@ fn arrange(record: &Record) -> Exhibit {
                 context: card_context.clone(),
             });
             Exhibit {
+                lead,
                 strips,
-                dial: None,
+                dial: strategy_dial,
                 pool: pools
                     .first()
                     .and_then(|item| capsule(item))
@@ -799,6 +876,60 @@ mod tests {
             let shown = exhibit(&record);
             assert!(shown.board.is_none(), "{path}");
             assert_eq!(shown.strips.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_model_pool_leads_and_stays_in_view_without_drawing_again() {
+        let mut record = Record::new("pi", Event::Request, State::Configured, Instrument::Reels);
+        let model = |weights: Option<Vec<u32>>, capsules: Option<Vec<u32>>| Reel {
+            name: "model".into(),
+            labels: ["A", "B", "C"].map(String::from).into(),
+            selected: 1,
+            weights,
+            total: Some(6),
+            path: None,
+            capsules,
+        };
+        record
+            .dimensions
+            .push(model(Some(vec![3, 1, 1]), Some(vec![3, 2, 1])));
+        record.dimensions.push(Reel {
+            name: "effort".into(),
+            labels: ["low", "high"].map(String::from).into(),
+            selected: 0,
+            weights: None,
+            total: None,
+            path: None,
+            capsules: None,
+        });
+        let shown = exhibit(&record);
+        assert!(matches!(&shown.lead, Some(Lead::Pool(pool)) if pool.left == [3, 1, 1]));
+        // The model stays still beside the effort that depends on it.
+        assert!(shown.strips[0].held && shown.strips[0].title == "MODEL");
+        assert!(!shown.strips[1].held && shown.strips[1].follows.is_none());
+        let scene = Scene::observed(shown);
+        let at = |time: f64| {
+            scene
+                .frame((100, 30), Some(time), "", Layout::Auto, Palette::plain())
+                .lines
+                .join("\n")
+        };
+        assert!(at(0.2).contains("5 of 6 capsules") || at(0.2).contains("in the pool"));
+        assert!(at(scene.stop()).contains("EFFORT"));
+        // Weights alone are an independent draw, on a wheel.
+        record.dimensions[0] = model(Some(vec![3, 2, 1]), None);
+        assert!(matches!(exhibit(&record).lead, Some(Lead::Dial(_))));
+        // A pool whose counts do not allow the draw is shown as the plain draw.
+        for (left, full) in [
+            (vec![3, 0, 1], vec![3, 2, 1]),
+            (vec![4, 1, 1], vec![3, 2, 1]),
+        ] {
+            record.dimensions[0] = model(Some(left), Some(full));
+            let shown = exhibit(&record);
+            assert!(shown.lead.is_none());
+            assert_eq!(shown.strips.len(), 2);
+            assert!(!shown.strips[0].held);
         }
     }
 

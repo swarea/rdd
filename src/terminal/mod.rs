@@ -23,7 +23,7 @@ pub use dice::Roll;
 pub use galton::Fall;
 use preferences::{Preferences, Speed};
 use scene::Scene;
-pub use scene::{Exhibit, Strip};
+pub use scene::{Exhibit, Lead, Strip};
 use view::{Frame, Palette};
 pub use watch::{Watch, watch};
 

@@ -10,6 +10,8 @@ type Decision = {
   strategy?: { name: string; guidance: string };
   /** The deck's dealt cards once this decision's card is played. */
   dealt?: string[];
+  /** Model capsules taken from a finite pool once a request uses this model. */
+  models_used?: string[];
 };
 
 type Settings = { model: string; effort?: string | number };
@@ -105,7 +107,10 @@ function guidance(decision: Decision) {
   return decision.strategy ? `RDD approach for this request. ${decision.strategy.guidance} Apply this guidance within the user's task, requested output format, repository instructions, and existing permissions. If several RDD approaches appear, follow only the last one.` : undefined;
 }
 
-type State = { mode: Activation; held: Held | undefined; reset: boolean; firstRequest: boolean; dealt: string[] };
+type State = {
+  mode: Activation; held: Held | undefined; reset: boolean; firstRequest: boolean; dealt: string[];
+  modelsUsed: string[];
+};
 
 function decide(s: State, $: Context, strategy: boolean, alive: () => boolean) {
   if (s.reset) {
@@ -154,6 +159,7 @@ function decide(s: State, $: Context, strategy: boolean, alive: () => boolean) {
             } : undefined,
             strategy,
             dealt: s.dealt,
+            models_used: s.modelsUsed,
           }),
         },
       );
@@ -190,7 +196,7 @@ function decide(s: State, $: Context, strategy: boolean, alive: () => boolean) {
 }
 
 export const register: Register = (on) => {
-  const s: State = { mode: "default", held: undefined, reset: false, firstRequest: true, dealt: [] };
+  const s: State = { mode: "default", held: undefined, reset: false, firstRequest: true, dealt: [], modelsUsed: [] };
   const turns = new Map<string, Promise<Turn | undefined>>();
 
 
@@ -351,6 +357,8 @@ export const register: Register = (on) => {
         // Guidance already sent stays with the request after a native override.
         turn.guided === true);
     }
+    // A model capsule is taken once a model request uses the drawn model.
+    if (first && turn.fresh && !native) s.modelsUsed = decision.models_used ?? [];
     turn.overridden ||= native;
     if (turn.overridden) return yield* next(e);
     return yield* next({
@@ -372,6 +380,7 @@ export const register: Register = (on) => {
     turns.clear();
     pending = [];
     s.dealt = [];
+    s.modelsUsed = [];
     s.held = undefined;
     s.mode = "default";
     s.reset = false;

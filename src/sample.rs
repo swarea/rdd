@@ -144,6 +144,10 @@ pub struct Model {
     pub provider: Option<String>,
     pub efforts: Vec<Choice>,
     pub default_effort: Option<String>,
+    /// The model's capsules in its agent's pool: its weight in an
+    /// independent draw, or its share of a finite pool.
+    #[serde(skip_serializing_if = "is_one")]
+    pub capsules: u32,
 }
 
 impl Model {
@@ -153,8 +157,73 @@ impl Model {
             provider: None,
             efforts: Vec::new(),
             default_effort: None,
+            capsules: 1,
         }
     }
+
+    /// How a pool names this model: `provider/id`, or the bare ID.
+    pub fn key(&self) -> String {
+        match (&self.provider, &self.choice) {
+            (Some(provider), Some(choice)) => format!("{provider}/{}", choice.id),
+            (None, Some(choice)) => choice.id.clone(),
+            (_, None) => "inherited".to_owned(),
+        }
+    }
+}
+
+/// The capsules of each outcome still in a finite pool after `used` were
+/// drawn. A name no longer in the pool takes nothing, so a changed pool
+/// keeps the draws that still apply, and a pool with nothing left is
+/// refilled whole.
+pub fn capsules_left(names: &[&str], full: &[u32], used: &[String]) -> Vec<u32> {
+    let left: Vec<u32> = names
+        .iter()
+        .zip(full)
+        .map(|(name, &count)| {
+            let taken = used.iter().filter(|other| other == name).count();
+            count.saturating_sub(u32::try_from(taken).unwrap_or(u32::MAX))
+        })
+        .collect();
+    if left.iter().all(|&count| count == 0) {
+        full.to_vec()
+    } else {
+        left
+    }
+}
+
+/// One capsule among those `left`: outcome i with probability left[i] / sum.
+pub fn draw_capsule(rng: &mut ChaCha8Rng, left: &[u32]) -> usize {
+    capsule_at(rng.random_range(0..left.iter().sum::<u32>()), left)
+}
+
+/// The outcome holding ticket `ticket` when the capsules left are laid out
+/// in order: each outcome owns exactly as many tickets as it has capsules.
+fn capsule_at(mut ticket: u32, left: &[u32]) -> usize {
+    for (index, &count) in left.iter().enumerate() {
+        if ticket < count {
+            return index;
+        }
+        ticket -= count;
+    }
+    unreachable!("the ticket falls within the capsules left")
+}
+
+/// The capsules used once outcome `drawn` is taken from `left`: one name per
+/// capsule out of the pool, in pool order, and none once the pool is empty
+/// and refills. Its length never exceeds the pool's size.
+pub fn capsules_used(names: &[&str], full: &[u32], left: &[u32], drawn: usize) -> Vec<String> {
+    let mut after = left.to_vec();
+    after[drawn] -= 1;
+    if after.iter().all(|&count| count == 0) {
+        return Vec::new();
+    }
+    names
+        .iter()
+        .zip(full.iter().zip(&after))
+        .flat_map(|(name, (&count, &rest))| {
+            std::iter::repeat_n((*name).to_owned(), (count - rest) as usize)
+        })
+        .collect()
 }
 
 const STRATEGIES: [(&str, &str); 6] = [
@@ -250,6 +319,7 @@ impl Catalog {
             provider: None,
             efforts: efforts.iter().map(|name| Choice::named(name)).collect(),
             default_effort: None,
+            capsules: 1,
         })
         .collect();
         Self {
@@ -272,10 +342,24 @@ impl Catalog {
     /// the cards not yet `dealt`. An exhausted deck is reshuffled whole.
     /// With nothing dealt, the draw equals `sample` for the same seed.
     pub fn deal(&self, seed: u64, dealt: &[String]) -> Option<Draw<'_>> {
+        self.deal_models(seed, dealt, &[])
+    }
+
+    /// Sample like `deal`, taking the model from its agent's finite pool
+    /// after the models already `used`. Without capsules or used models,
+    /// the draw equals `deal` for the same seed. The agent is chosen first
+    /// and evenly, whatever its models' capsules.
+    pub fn deal_models(&self, seed: u64, dealt: &[String], used: &[String]) -> Option<Draw<'_>> {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
         let agent = pick(&mut rng, self.agents.len())?;
         let models = &self.agents[agent].models;
-        let model = pick(&mut rng, models.len())?;
+        let model = if used.is_empty() && models.iter().all(|model| model.capsules == 1) {
+            pick(&mut rng, models.len())?
+        } else if models.is_empty() {
+            return None;
+        } else {
+            draw_capsule(&mut rng, &self.models_left(agent, used))
+        };
         let (effort, fall) = self
             .effort_policy
             .choose(&mut rng, models[model].efforts.len());
@@ -299,6 +383,16 @@ impl Catalog {
         self.effort_policy.choose(&mut rng, model.efforts.len())
     }
 
+    /// The capsules of each of an agent's models left after `used`; without
+    /// used models, the models' weights.
+    pub fn models_left(&self, agent: usize, used: &[String]) -> Vec<u32> {
+        let models = &self.agents[agent].models;
+        let keys: Vec<String> = models.iter().map(Model::key).collect();
+        let names: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let full: Vec<u32> = models.iter().map(|model| model.capsules).collect();
+        capsules_left(&names, &full, used)
+    }
+
     /// Whether some strategy holds more than one capsule.
     pub fn pooled(&self) -> bool {
         self.strategies
@@ -310,22 +404,13 @@ impl Catalog {
     /// An empty pool is refilled whole. Without a deck nothing is dealt, so
     /// these are the strategies' weights.
     pub fn capsules_left(&self, dealt: &[String]) -> Vec<u32> {
-        let left: Vec<u32> = self
+        let names: Vec<&str> = self
             .strategies
             .iter()
-            .map(|strategy| {
-                let used = dealt.iter().filter(|name| **name == strategy.name).count();
-                strategy.capsules.saturating_sub(used as u32)
-            })
+            .map(|card| card.name.as_str())
             .collect();
-        if left.iter().all(|&count| count == 0) {
-            self.strategies
-                .iter()
-                .map(|strategy| strategy.capsules)
-                .collect()
-        } else {
-            left
-        }
+        let full: Vec<u32> = self.strategies.iter().map(|card| card.capsules).collect();
+        capsules_left(&names, &full, dealt)
     }
 
     /// Draw a strategy: one capsule among those left.
@@ -336,15 +421,7 @@ impl Catalog {
             let remaining = self.remaining(dealt);
             return remaining[rng.random_range(0..remaining.len())];
         }
-        let left = self.capsules_left(dealt);
-        let mut ticket = rng.random_range(0..left.iter().sum::<u32>());
-        for (index, &count) in left.iter().enumerate() {
-            if ticket < count {
-                return index;
-            }
-            ticket -= count;
-        }
-        unreachable!("the ticket falls within the capsules left")
+        draw_capsule(rng, &self.capsules_left(dealt))
     }
 
     /// Indices of the strategy cards still in the deck.
@@ -430,6 +507,11 @@ impl<'a> Draw<'a> {
 
     pub fn harness(&self) -> Option<Harness> {
         self.agent().harness
+    }
+
+    /// The drawn model's position among its agent's models.
+    pub fn model_index(&self) -> usize {
+        self.model
     }
 
     fn model(&self) -> &'a Model {
@@ -635,6 +717,7 @@ mod tests {
                 .map(|index| Choice::named(&format!("e{index}")))
                 .collect(),
             default_effort: None,
+            capsules: 1,
         }];
         catalog.effort_policy = EffortPolicy::Galton;
         catalog
@@ -750,6 +833,94 @@ mod tests {
             })
             .into();
         catalog
+    }
+
+    #[test]
+    fn each_capsule_owns_exactly_one_ticket() {
+        // Exhaustive over every ticket: outcome i owns left[i] tickets, so a
+        // uniform ticket gives it probability left[i] / sum exactly.
+        for left in [vec![3, 2, 1], vec![0, 2, 0, 1], vec![1], vec![5, 0, 7]] {
+            let total: u32 = left.iter().sum();
+            let mut owned = vec![0; left.len()];
+            for ticket in 0..total {
+                owned[capsule_at(ticket, &left)] += 1;
+            }
+            assert_eq!(owned, left);
+        }
+    }
+
+    fn pooled_models(capsules: &[u32]) -> Catalog {
+        let mut catalog = Catalog::demo();
+        catalog.agents[0].models.truncate(capsules.len());
+        for (model, &count) in catalog.agents[0].models.iter_mut().zip(capsules) {
+            model.capsules = count;
+        }
+        catalog
+    }
+
+    #[test]
+    fn a_finite_model_pool_deals_its_exact_composition_each_cycle() {
+        let catalog = pooled_models(&[3, 2, 1]);
+        let names: Vec<String> = catalog.agents[0].models.iter().map(Model::key).collect();
+        let keys: Vec<&str> = names.iter().map(String::as_str).collect();
+        let full = [3, 2, 1];
+        for start in 0..200u64 {
+            let mut used = Vec::new();
+            let mut counts = [0u32; 3];
+            for step in 0..6 {
+                let left = catalog.models_left(0, &used);
+                let draw = catalog.deal_models(start * 31 + step, &[], &used).unwrap();
+                assert!(
+                    left[draw.model] > 0,
+                    "a model with no capsule left was drawn"
+                );
+                counts[draw.model] += 1;
+                used = capsules_used(&keys, &full, &left, draw.model);
+                assert!(used.len() <= 6);
+            }
+            // Six draws empty the pool exactly once, and it refills.
+            assert_eq!(counts, full);
+            assert!(used.is_empty());
+        }
+    }
+
+    #[test]
+    fn independent_model_weights_keep_their_ratio_and_plain_catalogs_their_seeds() {
+        let weighted = pooled_models(&[3, 2, 1]);
+        let mut counts = [0u32; 3];
+        for seed in 0..6000 {
+            counts[weighted.deal(seed, &[]).unwrap().model] += 1;
+        }
+        for (count, weight) in counts.iter().zip([3.0, 2.0, 1.0]) {
+            let expected = 6000.0 * weight / 6.0;
+            assert!(
+                (f64::from(*count) - expected).abs()
+                    < 5.0 * (expected * (1.0 - weight / 6.0)).sqrt()
+            );
+        }
+        // One capsule each and nothing used: the earlier uniform draw, seed for seed.
+        let plain = Catalog::demo();
+        for seed in 0..200 {
+            let before = plain.sample(seed).unwrap();
+            let after = plain.deal_models(seed, &[], &[]).unwrap();
+            assert_eq!(
+                (before.agent, before.model, before.effort, before.strategy),
+                (after.agent, after.model, after.effort, after.strategy)
+            );
+        }
+    }
+
+    #[test]
+    fn a_changed_pool_keeps_only_the_draws_that_still_apply() {
+        let names = ["A", "B", "C"];
+        let used = ["A", "A", "Gone"].map(String::from);
+        // A model that left the pool takes nothing; counts never go negative.
+        assert_eq!(capsules_left(&names, &[3, 2, 1], &used), [1, 2, 1]);
+        assert_eq!(capsules_left(&names, &[1, 2, 1], &used), [0, 2, 1]);
+        // The used list is rebuilt from the pool, bounded by its size.
+        assert_eq!(capsules_used(&names, &[1, 2, 1], &[0, 2, 1], 1), ["A", "B"]);
+        // Taking the last capsule refills.
+        assert!(capsules_used(&names, &[1, 1, 1], &[0, 0, 1], 2).is_empty());
     }
 
     #[test]

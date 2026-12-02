@@ -37,6 +37,8 @@ type Decision = {
   fingerprint?: string;
   dimensions?: unknown[];
   dealt?: string[];
+  /** Model capsules taken from a finite pool once this draw is in effect. */
+  models_used?: string[];
 };
 
 /** The sampler kept the model and effort and supplies the strategy. */
@@ -161,6 +163,8 @@ export default function rdd(pi: ExtensionAPI) {
   let restore: Settings | undefined;
   // Strategy cards dealt in this session when the profile uses a deck.
   let dealt: string[] = [];
+  // Model capsules taken in this session when the profile deals models.
+  let modelsUsed: string[] = [];
   // Pi delivers selection events for RDD's own setters asynchronously.
   let applying = 0;
 
@@ -170,6 +174,7 @@ export default function rdd(pi: ExtensionAPI) {
     commitment = undefined;
     restore = undefined;
     dealt = [];
+    modelsUsed = [];
   };
   pi.on("session_start", (_event, ctx) => {
     reset();
@@ -388,6 +393,7 @@ export default function rdd(pi: ExtensionAPI) {
           ? { provider: held.provider, model: held.model, effort: held.effort, strategy: held.strategy }
           : null,
         dealt,
+        models_used: modelsUsed,
       }, profile, ctx.signal);
       const kept = answer !== null && "held" in answer ? answer : undefined;
       const decision = kept ? null : answer as Decision | null;
@@ -405,8 +411,10 @@ export default function rdd(pi: ExtensionAPI) {
         commitment = { decision, time: performance.now(), requests: 1, state: "committed", selected: false, mismatch: false };
         if (restoring) restore = previous;
         if (ctx.signal?.aborted) return;
-        // A card counts as dealt only once its draw is in effect.
+        // A card counts as dealt, and a model capsule as taken, only once
+        // Pi confirms the drawn settings.
         dealt = decision.dealt ?? [];
+        modelsUsed = decision.models_used ?? [];
       } else if (commitment) {
         // The sampler confirmed that the held draw is still authorized.
         commitment.requests += 1;

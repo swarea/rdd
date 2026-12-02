@@ -171,6 +171,7 @@ impl Launch {
                                     .then(|| id.split_once('/').unwrap().0.to_owned()),
                                 choice: Some(Choice::named(id)),
                                 default_effort: None,
+                                capsules: 1,
                                 efforts: self
                                     .request
                                     .effort
