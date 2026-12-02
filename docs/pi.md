@@ -85,6 +85,14 @@ dealt from the deck when there is one, while the model and effort stay
 held; `rdd watch` then shows only the new card, headed by the held
 settings. A held draw whose card has left the profile gets a new one.
 
+`"effort_draws": "every_request"` keeps the held model but draws its
+effort again at every request, among the efforts that model offers then
+and by the profile's `effort_policy`. With `"draw_every_requests": 0`,
+that holds one model for the session while its effort, and with
+`strategy_draws` its strategy, change per request. A native model or
+effort choice since the draw stays in place, and `rdd watch` shows only
+the new effort, headed by the held model.
+
 Set a positive `min_interval_seconds` to retain a draw across requests.
 After the interval elapses, the next independent request may draw again.
 A held draw ends early when the profile or the active model scope no longer

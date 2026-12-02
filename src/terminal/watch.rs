@@ -437,7 +437,7 @@ fn arrange(record: &Record) -> Exhibit {
                 .iter()
                 .map(|item| dimension(&item.name))
                 .collect::<Vec<_>>();
-            let strips = reels
+            let strips: Vec<Strip> = reels
                 .iter()
                 .enumerate()
                 .map(|(index, item)| Strip {
@@ -473,6 +473,13 @@ fn arrange(record: &Record) -> Exhibit {
                 }
             }
             let card_context = (!context.is_empty()).then_some(context);
+            // An effort drawn for a held model names the model it joins.
+            let board = board.map(|mut fall| {
+                if strips.is_empty() {
+                    fall.context.clone_from(&record.selection.model);
+                }
+                fall
+            });
             let card = decks.first().map(|deck| Card {
                 labels: deck.labels.clone(),
                 selected: deck.selected,

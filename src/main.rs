@@ -30,6 +30,7 @@ Usage: rdd [spin] [OPTIONS]
        rdd run <codex|claude|opencode>[,...] [OPTIONS] [-- NATIVE_OPTIONS]
        rdd codex-live --model ID [--model ID ...] [--effort ID] [--every N]
                       [--min-interval SECONDS] [--once] [--effort-policy POLICY]
+                      [--effort-draws with_model|every_request]
                       [--resume UUID] [-- NATIVE_OPTIONS]
        rdd codex-live control [--thread UUID] [--json] [status|on|off|once|default]
        rdd catalog codex [--json] [-- NATIVE_OPTIONS]
@@ -636,6 +637,16 @@ fn parse_codex_live(mut args: impl Iterator<Item = OsString>) -> io::Result<Comm
                     .ok_or_else(|| invalid("--min-interval takes 0 to 86400 seconds"))?;
             }
             Some("--once") => options.policy.once = true,
+            Some("--effort-draws") => {
+                options.policy.effort_each =
+                    match utf8(next(&mut args, "--effort-draws")?, "lifetime")?.as_str() {
+                        "every_request" => true,
+                        "with_model" => false,
+                        _ => {
+                            return Err(invalid("--effort-draws takes with_model or every_request"));
+                        }
+                    };
+            }
             Some("--effort-policy") => {
                 options.policy.effort_policy = sample::EffortPolicy::parse(&utf8(
                     next(&mut args, "--effort-policy")?,
@@ -1297,6 +1308,7 @@ fn fall(options: Options, board: galton::Board, labels: Vec<String>) -> io::Resu
                 labels: labels.clone(),
                 counts: counts.clone(),
                 condition: None,
+                context: None,
             }),
             ..Default::default()
         };

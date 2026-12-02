@@ -23,8 +23,11 @@ type Decision = {
 /** The sampler kept the model and effort and supplies the strategy. */
 type Kept = {
   held: true;
-  strategy: string;
-  guidance: string;
+  /** A new variant for the held model, drawn for this request. */
+  effort?: string | null;
+  /** The held card with its current guidance, or a new card. */
+  strategy?: string;
+  guidance?: string;
   seed?: string;
   dimensions?: unknown[];
   dealt?: string[];
@@ -286,7 +289,23 @@ export default {
           // current guidance, or a new card for this request.
           const card = answer?.dimensions !== undefined && !native;
           if (answer) {
-            held.decision = { ...held.decision, strategy: answer.strategy, guidance: answer.guidance };
+            // A native choice since the draw keeps its variant.
+            const effort = native ? undefined : answer.effort;
+            if (effort !== undefined && effort !== held.decision.effort) {
+              const next = { ...held.decision, effort };
+              await ctx.session.switchModel({
+                sessionID,
+                model: { providerID: next.provider, id: next.model, ...(effort ? { variant: effort } : {}) },
+              });
+              session = await ctx.session.get({ sessionID });
+              if (!same(session.model, next)) throw new Error("OpenCode reports different settings");
+            }
+            held.decision = {
+              ...held.decision,
+              ...(effort !== undefined ? { effort } : {}),
+              ...(answer.strategy !== undefined && answer.guidance !== undefined
+                ? { strategy: answer.strategy, guidance: answer.guidance } : {}),
+            };
             if (card && answer.dealt) dealt.set(sessionID, answer.dealt);
           }
           active.set(sessionID, Symbol());

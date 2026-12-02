@@ -546,3 +546,47 @@ fn galton_requests_order_efforts_from_low_to_max_under_the_native_cap() {
     assert_eq!(reel["labels"], json!(["low", "medium"]));
     assert_eq!(reel["path"].as_str().unwrap().len(), 1);
 }
+
+#[test]
+fn a_held_claude_model_draws_its_effort_under_the_native_cap() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    fs::write(
+        &profile,
+        r#"{"requests":"sample","draw_every_requests":0,"effort_draws":"every_request",
+            "models":[{"model":"sonnet","efforts":["low","high","max"]},{"model":"haiku"}]}"#,
+    )
+    .unwrap();
+    let draw = |input: Value| {
+        let mut child = rdd()
+            .arg("__claude-draw")
+            .arg(&profile)
+            .arg("--session-policy")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = serde_json::to_writer(child.stdin.take().unwrap(), &input);
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let held = json!({"force":false,"requests_since":1,"max_effort":"high",
+        "retained":{"model":"sonnet","effort":"high"}});
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..40 {
+        let value = draw(held.clone());
+        assert_eq!(value["held"], true);
+        assert!(value.get("model").is_none());
+        // The native cap leaves low and high.
+        let effort = value["effort"].as_str().unwrap().to_owned();
+        assert!(effort == "low" || effort == "high", "{effort}");
+        assert_eq!(value["dimensions"][0]["name"], "effort");
+        seen.insert(effort);
+    }
+    assert_eq!(seen.len(), 2);
+    // A model the pool no longer offers ends the hold.
+    let gone = draw(json!({"force":false,"requests_since":1,
+        "retained":{"model":"opus","effort":"high"}}));
+    assert!(gone.get("held").is_none() && gone["model"].is_string());
+}
