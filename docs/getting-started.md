@@ -114,12 +114,13 @@ rdd configure opencode --show # which profile, what it draws, what happens next
 rdd configure pi --set 'effort_draws="every_request"'
 ```
 
-`rdd configure` asks for the candidate models and their efforts, how
-efforts are chosen, how long a draw holds, whether effort and strategy
+`rdd configure` asks for the candidate models and their efforts, their
+capsules and whether they form a finite pool, how efforts are chosen, how long a draw holds, whether effort and strategy
 are drawn again while the model is held, and the strategy mechanism,
 then shows the changes and the resulting behavior before it writes
-anything. OpenCode lists the models it offers here without a model
-request; Pi lists models only inside a session, so you type them as
+anything. OpenCode lists the models it offers in the configuration
+directory given, without a model request, and a long list can be
+searched; Pi lists models only inside a session, so you type them as
 `provider/model`; Claude Code resolves aliases and exact IDs, and your
 access to them, only when it runs. The file stays an ordinary `rdd.json`:
 fields the questions do not cover, such as custom strategies, are kept,
