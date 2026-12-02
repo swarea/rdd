@@ -383,3 +383,118 @@ fn galton_efforts_use_host_order_for_pi_and_the_profile_order_for_opencode() {
     let value = decision(&draw("opencode", &profile, catalog));
     assert_eq!(effort(&value)["labels"], json!(["high", "off", "medium"]));
 }
+
+#[test]
+fn held_draws_keep_or_replace_their_strategy_by_policy() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    let cards = r#""strategies":[{"name":"Tests","guidance":"Write the test first."},
+        {"name":"Sketch","guidance":"Sketch the change."}]"#;
+    let held = |strategy: Value| {
+        let mut catalog = snapshot(false, Value::Null);
+        catalog["requests_since"] = json!(1);
+        catalog["retained"] =
+            json!({"provider":"fixture","model":"m1","effort":"low","strategy":strategy});
+        catalog
+    };
+    for host in ["pi", "opencode"] {
+        std::fs::write(&profile, format!(r#"{{"draw_every_requests":0,{cards}}}"#)).unwrap();
+        // An extension that does not report its card keeps everything.
+        assert_eq!(
+            decision(&draw(host, &profile, held(Value::Null))),
+            Value::Null
+        );
+        // The held card comes back with its current guidance, and no new card.
+        let kept = decision(&draw(host, &profile, held(json!("Tests"))));
+        assert_eq!(
+            (&kept["held"], &kept["strategy"], &kept["guidance"]),
+            (
+                &json!(true),
+                &json!("Tests"),
+                &json!("Write the test first.")
+            )
+        );
+        assert!(kept.get("dimensions").is_none() && kept.get("model").is_none());
+        // A retired card is replaced while the model stays.
+        let replaced = decision(&draw(host, &profile, held(json!("Retired"))));
+        assert_eq!(replaced["held"], true);
+        assert_eq!(replaced["dimensions"][0]["name"], "strategy");
+
+        // Every request deals from the deck while the model is held.
+        std::fs::write(
+            &profile,
+            format!(
+                r#"{{"draw_every_requests":0,"strategy_draws":"every_request","strategy_deck":true,{cards}}}"#
+            ),
+        )
+        .unwrap();
+        let mut catalog = held(json!("Tests"));
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let dealt = decision(&draw(host, &profile, catalog.clone()));
+            assert_eq!(dealt["held"], true, "{host}");
+            assert_eq!(dealt["dimensions"][0]["name"], "deck");
+            seen.push(dealt["strategy"].as_str().unwrap().to_owned());
+            catalog["dealt"] = dealt["dealt"].clone();
+        }
+        seen.sort();
+        assert_eq!(seen, ["Sketch", "Tests"], "{host}");
+    }
+}
+
+#[test]
+fn a_capsule_pool_deals_its_whole_multiset_each_cycle() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    std::fs::write(
+        &profile,
+        r#"{"strategy_deck":true,"strategies":[
+            {"name":"A","guidance":"Card A.","capsules":3},
+            {"name":"B","guidance":"Card B.","capsules":2},
+            {"name":"C","guidance":"Card C."}]}"#,
+    )
+    .unwrap();
+    let mut catalog = snapshot(false, Value::Null);
+    for _cycle in 0..3 {
+        let mut drawn = Vec::new();
+        for step in 0..6 {
+            let value = decision(&draw("pi", &profile, catalog.clone()));
+            let pool = value["dimensions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["name"] == "pool")
+                .unwrap()
+                .clone();
+            // The recorded weights are the capsules left before this draw.
+            let left: u64 = pool["weights"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|w| w.as_u64().unwrap())
+                .sum();
+            assert_eq!(left, 6 - step);
+            assert_eq!(pool["total"], 6);
+            assert_eq!(
+                pool["labels"][pool["selected"].as_u64().unwrap() as usize],
+                value["strategy"]
+            );
+            drawn.push(value["strategy"].as_str().unwrap().to_owned());
+            catalog["dealt"] = value["dealt"].clone();
+        }
+        drawn.sort();
+        assert_eq!(drawn, ["A", "A", "A", "B", "B", "C"]);
+        assert_eq!(catalog["dealt"], json!([]));
+    }
+    std::fs::write(
+        &profile,
+        r#"{"strategies":[{"name":"A","guidance":"x","capsules":13}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        draw("pi", &profile, snapshot(false, Value::Null))
+            .status
+            .code(),
+        Some(2)
+    );
+}

@@ -117,6 +117,8 @@ pub struct Glyphs {
     pub history_keys: &'static str,
     pub peg: char,
     pub ball: char,
+    /// A capsule taken from its pool.
+    pub hollow: char,
     /// Bar fills from one eighth to a full cell.
     pub bars: [&'static str; 8],
 }
@@ -143,6 +145,7 @@ pub const UNICODE: Glyphs = Glyphs {
     history_keys: "↑↓",
     peg: '·',
     ball: '●',
+    hollow: '○',
     bars: ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"],
 };
 
@@ -169,6 +172,7 @@ pub const ASCII: Glyphs = Glyphs {
     history_keys: "Up/Down",
     peg: '.',
     ball: 'o',
+    hollow: '.',
     bars: [".", ".", ".", ":", ":", ":", "#", "#"],
 };
 

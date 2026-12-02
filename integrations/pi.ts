@@ -22,6 +22,16 @@ type Decision = {
   dealt?: string[];
 };
 
+/** The sampler kept the model and effort and supplies the strategy. */
+type Kept = {
+  held: true;
+  strategy: string;
+  guidance: string;
+  seed?: string;
+  dimensions?: unknown[];
+  dealt?: string[];
+};
+
 // committed: applied by this draw. retained: a held draw confirmed or restored
 // at a later request. overridden: a native selection replaced the model or level
 // after the draw, and RDD leaves it in place until the next draw.
@@ -44,7 +54,7 @@ function catalogEntry(model: Model<Api>) {
   return { provider: model.provider, model: model.id, efforts: getSupportedThinkingLevels(model) };
 }
 
-function sample(snapshot: object, signal?: AbortSignal): Promise<Decision | null> {
+function sample(snapshot: object, signal?: AbortSignal): Promise<Decision | Kept | null> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       installation.program,
@@ -86,7 +96,11 @@ function record(ctx: ExtensionContext, state: string, decision?: Decision, fresh
       instrument: "reels",
       dimensions: fresh ? decision?.dimensions ?? [] : [],
       selection: decision
-        ? { provider: decision.provider, model: decision.model, effort: decision.effort, strategy: decision.strategy }
+        ? {
+          provider: decision.provider, model: decision.model, effort: decision.effort,
+          // Restored native settings carry no RDD guidance.
+          ...(state === "native" ? {} : { strategy: decision.strategy }),
+        }
         : {},
       ...(fresh && decision?.seed ? { seed: decision.seed } : {}),
       ...(fresh && decision?.fingerprint ? { fingerprint: decision.fingerprint } : {}),
@@ -258,7 +272,10 @@ export default function rdd(pi: ExtensionAPI) {
       commitment = undefined;
       try {
         if (canRestore) await apply(ctx, previous, ctx.modelRegistry.getAvailable());
-        record(ctx, canRestore ? "native" : "overridden");
+        // A restoration names the settings it returned to; an override keeps
+        // the draw it replaced, as OpenCode records them.
+        if (canRestore) record(ctx, "native", { ...decision, ...previous });
+        else record(ctx, "overridden", decision);
       } catch (error) {
         record(ctx, "unmanaged");
         report(ctx, `RDD could not restore Pi settings. ${error instanceof Error ? error.message : "Unexpected error"}`, true);
@@ -295,14 +312,18 @@ export default function rdd(pi: ExtensionAPI) {
       );
       const held = commitment?.decision;
       const activeModel = available.find((model) => model.provider === current.provider && model.id === current.id);
-      const decision = await sample({
+      const answer = await sample({
         current: activeModel ? catalogEntry(activeModel) : null,
         models: available.map(catalogEntry),
         elapsed_seconds: commitment ? (performance.now() - commitment.time) / 1000 : null,
         requests_since: commitment ? commitment.requests : null,
-        retained: held ? { provider: held.provider, model: held.model, effort: held.effort } : null,
+        retained: held
+          ? { provider: held.provider, model: held.model, effort: held.effort, strategy: held.strategy }
+          : null,
         dealt,
       }, ctx.signal);
+      const kept = answer !== null && "held" in answer ? answer : undefined;
+      const decision = kept ? null : answer as Decision | null;
       if (requestHistory !== history || ctx.signal?.aborted) return;
       if (!holds(ctx, previous)) {
         commitment = undefined;
@@ -339,9 +360,20 @@ export default function rdd(pi: ExtensionAPI) {
       } else {
         throw new Error("sampler held a draw that this session does not have");
       }
+      // The model and effort stay; the strategy is the held card with its
+      // current guidance, or a new card for this request.
+      const card = kept?.dimensions !== undefined && commitment.state !== "overridden";
+      if (kept) {
+        commitment.decision = { ...commitment.decision, strategy: kept.strategy, guidance: kept.guidance };
+        if (card && kept.dealt) dealt = kept.dealt;
+      }
       report(ctx, describe(commitment));
-      record(ctx, decision ? "configured" : commitment.state === "overridden" ? "overridden" : "held",
-        commitment.decision, decision !== null);
+      if (card) {
+        record(ctx, "configured", { ...commitment.decision, dimensions: kept!.dimensions, seed: kept!.seed }, true);
+      } else {
+        record(ctx, decision ? "configured" : commitment.state === "overridden" ? "overridden" : "held",
+          commitment.decision, decision !== null);
+      }
       event.systemPromptOptions.promptGuidelines.push(
         `RDD approach for this request. ${commitment.decision.guidance} Apply this guidance within the user's task, requested output format, repository instructions, and existing permissions.`,
       );

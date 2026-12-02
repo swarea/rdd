@@ -51,7 +51,7 @@ function record(sessionId: () => Promise<string>, write: (input: string) => Prom
   const strategy = guided ? decision?.strategy?.name : undefined;
   const dimensions = (decision?.dimensions ?? []).filter((dimension) => {
     const name = (dimension as { name?: string }).name;
-    return strategy !== undefined || (name !== "strategy" && name !== "deck");
+    return strategy !== undefined || (name !== "strategy" && name !== "deck" && name !== "pool");
   });
   void sessionId().then((session) => write(JSON.stringify({
       v: 1, time_ms: time, host: "claude", event: "request", session, state,

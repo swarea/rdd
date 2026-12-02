@@ -17,7 +17,10 @@ compaction requests stay with OpenCode. The TUI shows the drawn model and
 variant in its prompt footer.
 
 Use `/rdd-off` to pause or `/rdd-once` to draw for the next independent
-request only. These commands take effect at the next request boundary
+request only. `/rdd-restore` draws for the next request and, once the
+session is idle again, switches back to the model and variant it had
+before, unless you chose another during the request or OpenCode no
+longer offers them. These commands take effect at the next request boundary
 and are local to the native session ID while the plugin is loaded.
 Disabling leaves the session's stored model and variant in place. Use
 `rdd watch` to see each draw and its state.
@@ -56,6 +59,12 @@ them without repeats. See [strategy cards and decks](interaction.md#strategy-car
 Set `draw_every_requests` to draw at every Nth independent request
 instead of every one, or to `0` to draw once per session. With both this
 and `min_interval_seconds`, a draw is held while either rule holds it.
+
+A held draw re-sends its strategy with the card's current guidance. With
+`"strategy_draws": "every_request"`, each request takes a new strategy,
+dealt from the deck when there is one, while the model and effort stay
+held; `rdd watch` then shows only the new card, headed by the held
+settings. A held draw whose card has left the profile gets a new one.
 
 Set a positive `min_interval_seconds` to hold a draw across requests in the
 same OpenCode process. A model or variant you choose during that interval

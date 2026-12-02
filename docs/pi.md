@@ -79,6 +79,12 @@ Set `draw_every_requests` to draw at every Nth independent request
 instead of every one, or to `0` to draw once per session. With both this
 and `min_interval_seconds`, a draw is held while either rule holds it.
 
+A held draw re-sends its strategy with the card's current guidance. With
+`"strategy_draws": "every_request"`, each request takes a new strategy,
+dealt from the deck when there is one, while the model and effort stay
+held; `rdd watch` then shows only the new card, headed by the held
+settings. A held draw whose card has left the profile gets a new one.
+
 Set a positive `min_interval_seconds` to retain a draw across requests.
 After the interval elapses, the next independent request may draw again.
 A held draw ends early when the profile or the active model scope no longer

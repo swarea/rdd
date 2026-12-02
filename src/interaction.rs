@@ -74,6 +74,7 @@ pub fn recovery(draw: &wheel::Draw<'_>) -> Exhibit {
         card: None,
         dice: None,
         board: None,
+        pool: None,
         dial: Some(Dial {
             title: if draw.guidance().is_some() {
                 "RECOVERY"

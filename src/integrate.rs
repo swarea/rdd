@@ -293,6 +293,19 @@ struct Profile {
     redraw_after_seconds: u32,
     /// `galton` favors the middle of each model's ordered efforts.
     effort_policy: crate::sample::EffortPolicy,
+    /// Whether a held model and effort also keep their strategy.
+    strategy_draws: StrategyDraws,
+}
+
+/// How long a request strategy lasts.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StrategyDraws {
+    /// As long as the model and effort it was drawn with.
+    #[default]
+    WithModel,
+    /// A new strategy for every request, even while the model is held.
+    EveryRequest,
 }
 
 impl Profile {
@@ -342,6 +355,9 @@ impl Profile {
         if self.strategy_deck {
             summary.push_str(". Strategies are dealt from a deck");
         }
+        if self.strategy_draws == StrategyDraws::EveryRequest {
+            summary.push_str(". A held draw takes a new strategy for every request");
+        }
         if self.effort_policy == crate::sample::EffortPolicy::Galton {
             summary.push_str(". Efforts fall on a Galton board");
         }
@@ -377,6 +393,9 @@ pub(crate) fn check_strategies(strategies: &[Strategy]) -> io::Result<()> {
             return Err(invalid(
                 "each strategy needs a name of up to 24 characters and guidance of up to 400",
             ));
+        }
+        if !(1..=12).contains(&strategy.capsules) {
+            return Err(invalid(format!("{} needs 1 to 12 capsules", strategy.name)));
         }
         if strategies[..index]
             .iter()
@@ -420,6 +439,9 @@ struct Retained {
     provider: String,
     model: String,
     effort: Option<String>,
+    /// The held strategy card, from extensions that report it.
+    #[serde(default)]
+    strategy: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -569,14 +591,63 @@ pub fn draw(host: Host, path: &Path) -> io::Result<i32> {
     let catalog = snapshot.catalog(host, &profile)?;
     // A held draw stays while either rule still holds it, and only while
     // the current catalog authorizes it.
-    if holds(
-        profile.draw_every_requests,
-        profile.min_interval_seconds,
-        snapshot_requests,
-        elapsed,
-    ) && retained.is_some_and(|held| authorizes(&catalog, &held))
-    {
-        writeln!(output, "null")?;
+    let held = retained.filter(|held| {
+        holds(
+            profile.draw_every_requests,
+            profile.min_interval_seconds,
+            snapshot_requests,
+            elapsed,
+        ) && authorizes(&catalog, held)
+    });
+    if let Some(held) = held {
+        // The model and effort stay. The strategy keeps the held card, with
+        // its current guidance, unless the profile deals one per request or
+        // the card has left the profile.
+        let kept = held
+            .strategy
+            .as_ref()
+            .filter(|_| profile.strategy_draws == StrategyDraws::WithModel)
+            .map(|name| catalog.strategies.iter().find(|card| &card.name == name));
+        let answer = match kept {
+            // An extension that does not report its card keeps everything.
+            None if held.strategy.is_none()
+                && profile.strategy_draws == StrategyDraws::WithModel =>
+            {
+                serde_json::Value::Null
+            }
+            Some(Some(card)) => serde_json::json!({
+                "held": true, "strategy": card.name, "guidance": card.guidance,
+            }),
+            _ => {
+                let dealt = if profile.strategy_deck {
+                    dealt
+                } else {
+                    Vec::new()
+                };
+                let seed = crate::entropy::random_seed()?;
+                let draw = catalog
+                    .deal(seed, &dealt)
+                    .ok_or_else(|| invalid(format!("no eligible {} strategy", host.label())))?;
+                let (name, guidance) = draw.strategy();
+                let mut answer = serde_json::json!({
+                    "held": true, "strategy": name, "guidance": guidance, "seed": seed.to_string(),
+                });
+                if profile.strategy_deck {
+                    let (dimension, after) = deck(&catalog, &dealt, name);
+                    answer["dimensions"] = serde_json::to_value([dimension])?;
+                    answer["dealt"] = serde_json::to_value(after)?;
+                } else {
+                    let card: Vec<_> = crate::journal::dimensions(&draw)
+                        .into_iter()
+                        .filter(|dimension| dimension.name == "strategy")
+                        .collect();
+                    answer["dimensions"] = serde_json::to_value(card)?;
+                }
+                answer
+            }
+        };
+        serde_json::to_writer(&mut output, &answer)?;
+        writeln!(output)?;
     } else {
         let dealt = if profile.strategy_deck {
             dealt
@@ -615,6 +686,9 @@ pub(crate) fn deck(
     dealt: &[String],
     drawn: &str,
 ) -> (crate::journal::Dimension, Vec<String>) {
+    if catalog.pooled() {
+        return pool(catalog, dealt, drawn);
+    }
     let remaining = catalog.remaining(dealt);
     let labels = remaining
         .iter()
@@ -644,6 +718,51 @@ pub(crate) fn deck(
             weights: None,
             total: Some(total),
             path: None,
+            capsules: None,
+        },
+        after,
+    )
+}
+
+/// A capsule pool's state for one draw: every strategy with the capsules it
+/// had left before the draw, and the dealt capsules after it.
+fn pool(
+    catalog: &Catalog,
+    dealt: &[String],
+    drawn: &str,
+) -> (crate::journal::Dimension, Vec<String>) {
+    let left = catalog.capsules_left(dealt);
+    let total: u32 = catalog.strategies.iter().map(|card| card.capsules).sum();
+    // A refilled pool starts its count again.
+    let mut after: Vec<String> = if left.iter().sum::<u32>() == total {
+        Vec::new()
+    } else {
+        dealt.to_vec()
+    };
+    after.push(drawn.to_owned());
+    if after.len() >= total as usize {
+        after.clear();
+    }
+    let labels: Vec<String> = catalog
+        .strategies
+        .iter()
+        .map(|card| card.name.clone())
+        .collect();
+    (
+        crate::journal::Dimension {
+            name: "pool".into(),
+            selected: labels.iter().position(|name| name == drawn).unwrap_or(0),
+            labels,
+            weights: Some(left),
+            total: Some(total as usize),
+            path: None,
+            capsules: Some(
+                catalog
+                    .strategies
+                    .iter()
+                    .map(|card| card.capsules)
+                    .collect(),
+            ),
         },
         after,
     )

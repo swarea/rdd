@@ -131,6 +131,10 @@ pub struct Dimension {
     /// in order, and the number of `R` is the selected bin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// For a capsule pool: each outcome's capsules in a full pool. `weights`
+    /// then holds the capsules left before the draw.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capsules: Option<Vec<u32>>,
 }
 
 impl Dimension {
@@ -314,6 +318,7 @@ pub fn dimensions(draw: &Draw<'_>) -> Vec<Dimension> {
             weights: None,
             total: None,
             path: path(&selection.fall),
+            capsules: None,
         })
         .collect()
 }
@@ -542,6 +547,7 @@ mod tests {
             weights: Some(vec![1, 2]),
             total: None,
             path: None,
+            capsules: None,
         });
         assert!(record.validate().is_ok());
         record.dimensions[0].selected = 2;

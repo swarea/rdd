@@ -14,7 +14,9 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use super::preferences::{Preferences, Speed};
 use super::scene::Scene;
 use super::view::{Frame, Glyphs, Palette, clip, glyphs, visible};
-use super::{Card, Dial, Exhibit, FRAME_INTERVAL, Fall, IDLE_POLL, Layout, Roll, Screen, Strip};
+use super::{
+    Card, Dial, Exhibit, FRAME_INTERVAL, Fall, IDLE_POLL, Layout, Pool, Roll, Screen, Strip,
+};
 use crate::interrupt::Interrupts;
 use crate::journal::{Follower, Instrument, Record, State};
 use crate::sample::Dimension;
@@ -385,6 +387,7 @@ fn arrange(record: &Record) -> Exhibit {
                 card: None,
                 dice: None,
                 board: None,
+                pool: None,
                 dial: Some(Dial {
                     title: title(&wheel.name),
                     key: None,
@@ -407,6 +410,20 @@ fn arrange(record: &Record) -> Exhibit {
                 .partition(|item| item.name == "deck");
             let (boards, reels): (Vec<_>, Vec<_>) =
                 reels.into_iter().partition(|item| item.fall().is_some());
+            // A capsule pool replays only a draw its recorded capsules allow.
+            let capsule = |item: &crate::journal::Dimension| {
+                let left = item.weights.clone()?;
+                Some(Pool {
+                    labels: item.labels.clone(),
+                    capsules: item.capsules.clone().unwrap_or_else(|| left.clone()),
+                    left,
+                    draws: vec![item.selected],
+                    context: None,
+                })
+                .filter(|pool| item.name == "pool" && pool.consistent())
+            };
+            let (pools, reels): (Vec<_>, Vec<_>) =
+                reels.into_iter().partition(|item| capsule(item).is_some());
             let board = boards.first().map(|item| {
                 Fall::ordered(
                     title(&item.name),
@@ -436,21 +453,42 @@ fn arrange(record: &Record) -> Exhibit {
                     held: false,
                 })
                 .collect();
-            let context = reels
+            let mut context = reels
                 .iter()
                 .chain(&boards)
                 .map(|item| item.labels[item.selected].as_str())
                 .collect::<Vec<_>>()
                 .join(glyphs().separator);
+            // A card dealt while the model and effort stay names the settings
+            // it joins, which are not drawn again.
+            if reels.is_empty() && boards.is_empty() {
+                let held = [&record.selection.model, &record.selection.effort]
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(glyphs().separator);
+                if !held.is_empty() {
+                    context = held;
+                }
+            }
+            let card_context = (!context.is_empty()).then_some(context);
             let card = decks.first().map(|deck| Card {
                 labels: deck.labels.clone(),
                 selected: deck.selected,
                 total: deck.total.unwrap_or(deck.labels.len()),
-                context: (!context.is_empty()).then_some(context),
+                context: card_context.clone(),
             });
             Exhibit {
                 strips,
                 dial: None,
+                pool: pools
+                    .first()
+                    .and_then(|item| capsule(item))
+                    .map(|mut pool| {
+                        pool.context.clone_from(&card_context);
+                        pool
+                    }),
                 card,
                 dice: None,
                 board,
@@ -710,6 +748,7 @@ mod tests {
             weights: None,
             total: None,
             path: Some("RLR".into()),
+            capsules: None,
         });
         let shown = exhibit(&record);
         let board = shown.board.as_ref().unwrap();
@@ -752,6 +791,7 @@ mod tests {
             weights: None,
             total: None,
             path: None,
+            capsules: None,
         });
         stage.observe(&first);
         assert!(!stage.moving());
@@ -782,6 +822,7 @@ mod tests {
                 weights: None,
                 total: None,
                 path: None,
+                capsules: None,
             },
             Reel {
                 name: "effort".into(),
@@ -790,6 +831,7 @@ mod tests {
                 weights: None,
                 total: None,
                 path: None,
+                capsules: None,
             },
         ];
         let mut wheel = Record::new("claude", Event::Recovery, State::Advised, Instrument::Wheel);
@@ -800,6 +842,7 @@ mod tests {
             weights: Some(vec![3, 1, 1]),
             total: None,
             path: None,
+            capsules: None,
         }];
         let exhibit = exhibit(&reels);
         assert_eq!(exhibit.strips[1].follows, Some(0));

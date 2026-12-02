@@ -178,6 +178,7 @@ impl Pool {
                 weights: None,
                 total: None,
                 path: None,
+                capsules: None,
             });
         }
         let efforts = &picked.efforts;
@@ -192,6 +193,7 @@ impl Pool {
                 weights: None,
                 total: None,
                 path: crate::journal::path(&picked.fall),
+                capsules: None,
             });
         }
         dimensions

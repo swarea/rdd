@@ -204,6 +204,7 @@ fn receive(
         weights: Some(wheel.sectors().iter().map(|sector| sector.weight).collect()),
         total: None,
         path: None,
+        capsules: None,
     });
     record.selection.outcome = Some(draw.sector().id.clone());
     record.seed = Some(draw.seed.to_string());

@@ -36,6 +36,7 @@ Usage: rdd [spin] [OPTIONS]
        rdd wheel [--sectors FILE] [OPTIONS]
        rdd dice [NdM] [--seed N] [--json] [--no-animation]
        rdd galton [ROWS] [--labels A,B,...] [--seed N] [--json] [--no-animation]
+       rdd capsules A:3,B:2,C [--draws N] [--seed N] [--json] [--no-animation]
        rdd agents [--json]
        rdd presentation
        rdd watch [--focus] [--host NAME] [--no-animation|--json]
@@ -112,6 +113,7 @@ enum Command {
     Wheel(Options, Option<PathBuf>),
     Dice(Options, dice::Dice),
     Galton(Options, galton::Board, Vec<String>),
+    Capsules(Options, Vec<sample::Strategy>, usize),
     Agents(bool),
     Presentation,
     Hook(hook::Options),
@@ -245,6 +247,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
         Some("galton") => {
             args.next();
             return parse_galton(args);
+        }
+        Some("capsules") => {
+            args.next();
+            return parse_capsules(args);
         }
         Some("spin") => {
             args.next();
@@ -420,6 +426,68 @@ fn parse_dice(args: impl Iterator<Item = OsString>) -> io::Result<Command> {
     }
     let dice = notation.unwrap_or(dice::Dice { count: 1, faces: 6 });
     Ok(Command::Dice(options, dice))
+}
+
+fn parse_capsules(args: impl Iterator<Item = OsString>) -> io::Result<Command> {
+    let mut options = Options::default();
+    let mut pool = None;
+    let mut draws = 1;
+    let mut args = args.peekable();
+    while let Some(arg) = args.next() {
+        let arg = utf8(arg, "capsule option")?;
+        match arg.as_str() {
+            "--json" => options.json = true,
+            "--no-animation" => options.no_animation = true,
+            "--seed" => {
+                options.seed = Some(parse_seed(&utf8(next(&mut args, "--seed")?, "seed")?)?)
+            }
+            "--draws" => {
+                draws = utf8(next(&mut args, "--draws")?, "draws")?
+                    .parse()
+                    .ok()
+                    .filter(|draws| (1..=24).contains(draws))
+                    .ok_or_else(|| invalid("--draws takes 1 to 24"))?;
+            }
+            "-h" | "--help" => return Ok(Command::Help),
+            text if !text.starts_with('-') && pool.is_none() => {
+                let mut outcomes = Vec::new();
+                for item in text.split(',') {
+                    let (name, count) = item.split_once(':').unwrap_or((item, "1"));
+                    let name = name.trim();
+                    let capsules = count
+                        .trim()
+                        .parse()
+                        .ok()
+                        .filter(|count| (1..=12).contains(count));
+                    let (Some(capsules), false) =
+                        (capsules, name.is_empty() || name.chars().count() > 24)
+                    else {
+                        return Err(invalid(
+                            "name each outcome with up to 24 characters and 1 to 12 capsules, such as A:3,B:2,C",
+                        ));
+                    };
+                    if outcomes
+                        .iter()
+                        .any(|outcome: &sample::Strategy| outcome.name == name)
+                    {
+                        return Err(invalid(format!("{name} appears twice")));
+                    }
+                    outcomes.push(sample::Strategy {
+                        name: name.to_owned(),
+                        guidance: String::new(),
+                        capsules,
+                    });
+                }
+                if outcomes.len() > 12 {
+                    return Err(invalid("a pool holds 1 to 12 outcomes"));
+                }
+                pool = Some(outcomes);
+            }
+            _ => return Err(invalid(format!("unknown capsules argument {arg:?}"))),
+        }
+    }
+    let pool = pool.ok_or_else(|| invalid("describe the pool, such as rdd capsules A:3,B:2,C"))?;
+    Ok(Command::Capsules(options, pool, draws))
 }
 
 fn parse_galton(args: impl Iterator<Item = OsString>) -> io::Result<Command> {
@@ -1102,6 +1170,111 @@ fn recovery(options: Options, sectors: Option<PathBuf>) -> io::Result<i32> {
     Ok(0)
 }
 
+/// Draw capsules one at a time without replacement, refilling an empty pool.
+fn capsules(options: Options, pool: Vec<sample::Strategy>, count: usize) -> io::Result<i32> {
+    let seed = seed(&options)?;
+    let catalog = Catalog {
+        source: "capsules",
+        agents: vec![sample::Agent {
+            harness: None,
+            source: "capsules",
+            models: vec![sample::Model::inherited()],
+        }],
+        strategies: pool,
+        effort_policy: sample::EffortPolicy::Uniform,
+    };
+    let full: Vec<u32> = catalog
+        .strategies
+        .iter()
+        .map(|outcome| outcome.capsules)
+        .collect();
+    let mut dealt: Vec<String> = Vec::new();
+    let mut draws = Vec::new();
+    let (mut ways, mut total) = (1u128, 1u128);
+    for step in 0..count {
+        let left = catalog.capsules_left(&dealt);
+        if left == full {
+            dealt.clear();
+        }
+        let step_seed = entropy::seed(
+            b"capsules-v1",
+            &[&seed.to_le_bytes(), &(step as u64).to_le_bytes()],
+        );
+        // The same dealing as a strategy pool; one capsule each is a deck.
+        let index = catalog
+            .deal(step_seed, &dealt)
+            .map(|draw| draw.strategy().0.to_owned())
+            .and_then(|name| {
+                catalog
+                    .strategies
+                    .iter()
+                    .position(|outcome| outcome.name == name)
+            })
+            .ok_or_else(|| invalid("the pool is empty"))?;
+        ways *= u128::from(left[index]);
+        total *= u128::from(left.iter().sum::<u32>());
+        dealt.push(catalog.strategies[index].name.clone());
+        draws.push(index);
+    }
+    let (ways, total) = dice::reduce((ways, total));
+    let labels: Vec<String> = catalog
+        .strategies
+        .iter()
+        .map(|outcome| outcome.name.clone())
+        .collect();
+    let mut output = io::stdout().lock();
+    let animated = !options.no_animation;
+    if presentation(&options, animated, output.is_terminal())? {
+        let interrupts = Interrupts::new()?;
+        let exhibit = || terminal::Exhibit {
+            pool: Some(terminal::Pool {
+                labels: labels.clone(),
+                capsules: full.clone(),
+                left: full.clone(),
+                draws: draws.clone(),
+                context: None,
+            }),
+            ..Default::default()
+        };
+        let outcome = terminal::show(
+            (),
+            settings("CAPSULES", &options, animated),
+            &interrupts,
+            |_, _| exhibit(),
+            |_, _| None,
+        )?;
+        if let Err(status) = accepted(outcome) {
+            return Ok(status);
+        }
+    }
+    let names: Vec<&str> = draws.iter().map(|&index| labels[index].as_str()).collect();
+    let result = if options.json {
+        let pool: serde_json::Map<String, serde_json::Value> = labels
+            .iter()
+            .zip(&full)
+            .map(|(name, count)| (name.clone(), json!(count)))
+            .collect();
+        serde_json::to_writer(
+            &mut output,
+            &json!({
+                "instrument": "capsules", "pool": pool, "draws": names,
+                "probability": ways as f64 / total as f64, "fraction": format!("{ways}/{total}"),
+                "seed": seed.to_string(), "applied": false,
+            }),
+        )
+        .map_err(io::Error::from)
+        .and_then(|()| writeln!(output))
+    } else {
+        writeln!(
+            output,
+            "RDD / Capsules\n{}\nThis order: {ways}/{total} ({:.2}%)",
+            names.join(", "),
+            ways as f64 / total as f64 * 100.0
+        )
+    };
+    result.and_then(|()| output.flush()).map(|()| 0)
+}
+
 fn fall(options: Options, board: galton::Board, labels: Vec<String>) -> io::Result<i32> {
     let seed = seed(&options)?;
     let path = board.drop(seed);
@@ -1429,6 +1602,7 @@ fn main() {
         Command::Wheel(options, sectors) => recovery(options, sectors),
         Command::Dice(options, dice) => roll(options, dice),
         Command::Galton(options, board, labels) => fall(options, board, labels),
+        Command::Capsules(options, pool, draws) => capsules(options, pool, draws),
         Command::Agents(machine) => agents(machine),
         Command::Presentation => terminal::presentation(),
         Command::Hook(options) => Ok(hook::run(options)),

@@ -8,6 +8,15 @@ links the pull requests that introduced it.
 
 ### Added
 
+- Strategy capsule pools: `capsules` gives a strategy several capsules,
+  dealt without replacement with `strategy_deck` or used as weights
+  without it. `rdd watch` shows the pool depleting, and `rdd capsules`
+  draws from a pool you describe with the exact chance of the order.
+- Pi and OpenCode support `strategy_draws: every_request`, and held draws
+  re-send their card's current guidance. OpenCode's `/rdd-restore`
+  samples one request and then restores the earlier model and variant.
+- A Galton redraw states its exact conditional chance when only the
+  effort could change.
 - `rdd codex-live control` turns sampling on or off, arms one request, or
   returns to the launch options for a conversation in a running bridge.
   One-request draws are restored when their request completes, without
