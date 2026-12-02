@@ -40,9 +40,11 @@ enum Theme {
     /// Cyan results on the terminal's own colors.
     #[default]
     Classic,
-    /// The repository mark's red results and blue motion, legible on light
-    /// and dark backgrounds.
-    Mark,
+    /// Red results and blue motion, legible on light and dark backgrounds.
+    /// Named `mark` before the repository mark became monochrome, and still
+    /// accepted by that name.
+    #[serde(alias = "mark")]
+    Signal,
     /// The terminal's foreground and attributes, with a theme color only for
     /// warnings.
     Terminal,
@@ -54,7 +56,7 @@ impl Theme {
     fn describe(self) -> &'static str {
         match self {
             Self::Classic => "classic",
-            Self::Mark => "mark",
+            Self::Signal => "signal",
             Self::Terminal => "terminal",
             Self::Mono => "mono",
         }
@@ -253,7 +255,7 @@ impl Preferences {
         });
         let (result, motion, held, warning) = match self.theme {
             Theme::Classic => (Some(Color::Theme(36)), None, None, Some(Color::Theme(33))),
-            Theme::Mark => (
+            Theme::Signal => (
                 Some(Color::Rgb(226, 42, 46)),
                 Some(Color::Rgb(36, 96, 214)),
                 Some(Color::Rgb(122, 134, 168)),
@@ -341,7 +343,7 @@ mod tests {
             Some(Color::Indexed(208))
         );
         assert_eq!(
-            parse(r##"{"accent":"#FF5f00","theme":"mark"}"##)
+            parse(r##"{"accent":"#FF5f00","theme":"signal"}"##)
                 .unwrap()
                 .prepare()
                 .accent,
@@ -355,8 +357,12 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad}");
         }
         // Themes set every role; mono sets none, and an accent still wins.
-        let mark = parse(r#"{"theme":"mark"}"#).unwrap().prepare();
-        assert!(mark.motion.is_some() && mark.held.is_some());
+        let signal = parse(r#"{"theme":"signal"}"#).unwrap().prepare();
+        assert!(signal.motion.is_some() && signal.held.is_some());
+        // Its former name still selects it, and it reports the current one.
+        let former = parse(r#"{"theme":"mark"}"#).unwrap();
+        assert_eq!(former.prepare().motion, signal.motion);
+        assert!(former.describe().contains(&("theme", "signal".to_owned())));
         let mono = parse(r#"{"theme":"mono"}"#).unwrap().prepare();
         assert!(mono.accent.is_none() && mono.warning.is_none());
         assert!(parse(r#"{"theme":"neon"}"#).is_err());
