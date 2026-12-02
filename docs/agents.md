@@ -84,7 +84,12 @@ conversation. `--min-interval SECONDS` keeps it for at least that long.
 As in Claude Code profiles, a draw is kept while either rule holds it,
 and only while the provider still advertises it. `--effort-draws
 every_request` keeps the held model but draws its effort again at every
-turn, by `--effort-policy`. `--redraw-chance PERCENT` gives draws a
+turn, by `--effort-policy`. `--capsules N` after a `--model` gives that model N capsules (1 to 12),
+which weight its independent draws, and `--model-deck` deals models from
+a finite pool of those capsules for each conversation, refilled when
+empty; a capsule is spent only when Codex accepts the draw, as in Pi and
+OpenCode ([model pools](interaction.md#model-pools)).
+`--redraw-chance PERCENT` gives draws a
 random length: once the fixed rules no longer hold a draw, each request
 redraws it with that chance and otherwise keeps it
 ([random lifetimes](interaction.md#random-lifetimes)). A draw becomes the

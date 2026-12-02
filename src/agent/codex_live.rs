@@ -35,6 +35,7 @@ const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 
 pub fn run(
     models: Vec<String>,
+    capsules: Vec<u32>,
     effort: Option<String>,
     policy: Policy,
     resume: Option<String>,
@@ -125,7 +126,13 @@ pub fn run(
                 journal::append(&record);
             }
         })?;
-    let mut state = Relay::new(models.clone(), effort.clone(), policy, records);
+    let mut state = Relay::new(models.clone(), effort.clone(), policy, records).with_capsules(
+        models
+            .iter()
+            .cloned()
+            .zip(capsules.iter().copied())
+            .collect(),
+    );
     let relayed = relay(
         &mut upstream,
         &mut downstream,
@@ -145,7 +152,14 @@ pub fn run(
             // Codex suggests reconnecting to this bridge's socket, which is
             // gone once it closes. Name the command that resumes through RDD.
             if let Some(thread) = &state.last {
-                let resume = resume_command(thread, &models, effort.as_deref(), policy, &native);
+                let resume = resume_command(
+                    thread,
+                    &models,
+                    &capsules,
+                    effort.as_deref(),
+                    policy,
+                    &native,
+                );
                 let _ = writeln!(io::stderr(), "To continue with RDD, run: {resume}");
             }
             return relayed.map(|()| {
@@ -595,6 +609,8 @@ struct Thread {
     ephemeral: bool,
     /// A restoration was sent and App Server has not reported it applied.
     restoring: bool,
+    /// Model capsules this conversation's pool has dealt and applied.
+    models_used: Vec<String>,
 }
 
 /// A conversation's activation, changed from outside the TUI.
@@ -671,6 +687,8 @@ struct Pending {
     /// The settings a draw wrote into this request, which become the
     /// thread's last draw once Codex accepts it.
     drawn: Option<Settings>,
+    /// The pool's dealt capsules once this request's model draw applies.
+    pool: Option<Vec<String>>,
 }
 
 struct Query {
@@ -683,6 +701,8 @@ struct Query {
 
 struct Relay {
     allowed: HashSet<String>,
+    /// Each authorized model's capsules; a model not listed holds one.
+    capsules: HashMap<String, u32>,
     effort: Option<String>,
     policy: Policy,
     /// The single request allowed by `Policy::once` was accepted.
@@ -708,6 +728,7 @@ impl Relay {
         records: SyncSender<Record>,
     ) -> Self {
         Self {
+            capsules: HashMap::new(),
             allowed: allowed.into_iter().collect(),
             effort,
             policy,
@@ -722,6 +743,11 @@ impl Relay {
             last: None,
             restorations: HashMap::new(),
         }
+    }
+
+    fn with_capsules(mut self, capsules: HashMap<String, u32>) -> Self {
+        self.capsules = capsules;
+        self
     }
 
     fn client(&mut self, raw: &str) -> Option<Value> {
@@ -776,6 +802,7 @@ impl Relay {
                 fresh: None,
                 sampled: false,
                 drawn: None,
+                pool: None,
             },
         );
 
@@ -951,6 +978,11 @@ impl Relay {
         // A walk continues from the settings last drawn in this thread when
         // the same model comes up again.
         let previous = thread.drawn.clone();
+        let used = if self.policy.model_deck {
+            thread.models_used.clone()
+        } else {
+            Vec::new()
+        };
         let Some(draw) = catalog.and_then(|catalog| {
             let prior = previous.as_ref().and_then(|(model, effort)| {
                 let key = catalog
@@ -964,7 +996,7 @@ impl Relay {
             catalog.deal_after(
                 crate::entropy::random_seed().ok()?,
                 &[],
-                &[],
+                &used,
                 prior
                     .as_ref()
                     .map(|(model, effort)| crate::sample::Prior { model, effort }),
@@ -987,15 +1019,51 @@ impl Relay {
         record
             .dimensions
             .retain(|dimension| dimension.name != "strategy");
+        // A weighted or pooled model is presented with its capsules.
+        let catalog = catalog.expect("a draw needs a catalog");
+        let models = &catalog.agents[0].models;
+        let full: Vec<u32> = models.iter().map(|model| model.capsules).collect();
+        let left = catalog.models_left(0, &used);
+        let drawn = draw.model_index();
+        if let Some(pool) = crate::integrate::model_dimension(
+            models
+                .iter()
+                .map(|model| {
+                    model
+                        .choice
+                        .as_ref()
+                        .map_or_else(String::new, |c| c.label.clone())
+                })
+                .collect(),
+            full.clone(),
+            left.clone(),
+            drawn,
+            self.policy.model_deck,
+        ) {
+            match record
+                .dimensions
+                .iter_mut()
+                .find(|item| item.name == "model")
+            {
+                Some(slot) => *slot = pool,
+                None => record.dimensions.insert(0, pool),
+            }
+        }
         // The gate that ended the previous draw leads the new one.
         if let Some(gate) = gate {
             record.dimensions.insert(0, gate);
         }
+        let pool = self.policy.model_deck.then(|| {
+            let keys: Vec<String> = models.iter().map(crate::sample::Model::key).collect();
+            let names: Vec<&str> = keys.iter().map(String::as_str).collect();
+            crate::sample::capsules_used(&names, &full, &left, drawn)
+        });
         let pending = self.pending.get_mut(&id)?;
         pending.record = Some(record);
         pending.fresh = Some(settings.clone());
         pending.sampled = true;
         pending.drawn = Some(settings);
+        pending.pool = pool;
         Some(message)
     }
 
@@ -1098,6 +1166,7 @@ impl Relay {
             fresh,
             sampled,
             drawn,
+            pool,
         }) = self.pending.remove(id)
         {
             if let Some(thread) = self.threads.get_mut(&session) {
@@ -1107,6 +1176,10 @@ impl Relay {
                 } else if record.is_some() {
                     if drawn.is_some() {
                         thread.drawn = drawn;
+                    }
+                    // A capsule is spent only by a model draw Codex accepted.
+                    if let Some(pool) = pool {
+                        thread.models_used = pool;
                     }
                     // Only an accepted request commits or extends a draw.
                     match fresh {
@@ -1174,6 +1247,7 @@ impl Relay {
                 once_used: false,
                 ephemeral: value["ephemeral"] == true,
                 restoring: false,
+                models_used: Vec::new(),
             });
         }
     }
@@ -1290,6 +1364,13 @@ impl Relay {
                 model.efforts.retain(|choice| &choice.id == effort);
             }
             models.retain(|model| !model.efforts.is_empty());
+        }
+        for model in &mut models {
+            let id = model.choice.as_ref().map(|choice| choice.id.as_str());
+            model.capsules = id
+                .and_then(|id| self.capsules.get(id))
+                .copied()
+                .unwrap_or(1);
         }
         if models.is_empty() {
             return None;
@@ -1463,6 +1544,7 @@ impl Relay {
 fn resume_command(
     thread: &str,
     models: &[String],
+    capsules: &[u32],
     effort: Option<&str>,
     policy: Policy,
     native: &[OsString],
@@ -1473,8 +1555,14 @@ fn resume_command(
         "--resume".to_owned(),
         quote(thread),
     ];
-    for model in models {
+    for (index, model) in models.iter().enumerate() {
         words.extend(["--model".to_owned(), quote(model)]);
+        if let Some(&count) = capsules.get(index).filter(|&&count| count != 1) {
+            words.extend(["--capsules".to_owned(), count.to_string()]);
+        }
+    }
+    if policy.model_deck {
+        words.push("--model-deck".to_owned());
     }
     if let Some(effort) = effort {
         words.extend(["--effort".to_owned(), quote(effort)]);
@@ -1679,8 +1767,16 @@ mod tests {
 
     /// A bridge with one idle thread whose provider offers two allowed models.
     fn ready(policy: Policy) -> (Relay, mpsc::Receiver<Record>) {
+        ready_with(policy, HashMap::new())
+    }
+
+    fn ready_with(
+        policy: Policy,
+        capsules: HashMap<String, u32>,
+    ) -> (Relay, mpsc::Receiver<Record>) {
         let (records, receive) = mpsc::sync_channel(32);
-        let mut bridge = Relay::new(vec!["a".into(), "b".into()], None, policy, records);
+        let mut bridge =
+            Relay::new(vec!["a".into(), "b".into()], None, policy, records).with_capsules(capsules);
         let mut outbound = Vec::new();
         bridge.client(&json!({"id":1,"method":"thread/start","params":{}}).to_string());
         bridge.server(
@@ -1746,23 +1842,25 @@ mod tests {
         let policy = Policy {
             every: Some(2),
             interval: 60,
+            model_deck: true,
             ..Policy::default()
         };
         assert_eq!(
             resume_command(
                 main,
                 &["a".into(), "b c".into()],
+                &[1, 3],
                 Some("high"),
                 policy,
                 &["--config".into(), "model_provider=\"it's\"".into()]
             ),
             if cfg!(windows) {
                 format!(
-                    "rdd codex-live --resume {main} --model a --model 'b c' --effort high --every 2 --min-interval 60 -- --config 'model_provider=\"it''s\"'"
+                    "rdd codex-live --resume {main} --model a --model 'b c' --capsules 3 --model-deck --effort high --every 2 --min-interval 60 -- --config 'model_provider=\"it''s\"'"
                 )
             } else {
                 format!(
-                    "rdd codex-live --resume {main} --model a --model 'b c' --effort high --every 2 --min-interval 60 -- --config 'model_provider=\"it'\\''s\"'"
+                    "rdd codex-live --resume {main} --model a --model 'b c' --capsules 3 --model-deck --effort high --every 2 --min-interval 60 -- --config 'model_provider=\"it'\\''s\"'"
                 )
             }
         );
@@ -2117,6 +2215,41 @@ mod tests {
             held = sent;
         }
         assert!(kept > 10 && redrawn > 10, "kept {kept}, redrawn {redrawn}");
+    }
+
+    #[test]
+    fn a_codex_model_deck_deals_each_cycle_and_spends_only_accepted_draws() {
+        let policy = Policy {
+            model_deck: true,
+            ..Policy::default()
+        };
+        let capsules = HashMap::from([("a".to_owned(), 2), ("b".to_owned(), 1)]);
+        let (mut bridge, receive) = ready_with(policy, capsules);
+        let mut dealt = Vec::new();
+        let mut id = 10;
+        while dealt.len() < 9 {
+            // A rejected proposal leaves the pool as it was.
+            let before = bridge.threads["thread-a"].models_used.clone();
+            let _ = submit(&mut bridge, id, ("native", "high"), false);
+            let _ = receive.try_recv();
+            assert_eq!(bridge.threads["thread-a"].models_used, before);
+            id += 1;
+            let (model, _) = submit(&mut bridge, id, ("native", "high"), true);
+            let record = receive.try_recv().unwrap();
+            let pool = record
+                .dimensions
+                .iter()
+                .find(|dimension| dimension.name == "model")
+                .unwrap();
+            assert_eq!(pool.capsules.as_deref(), Some(&[2, 1][..]), "{record:?}");
+            dealt.push(model);
+            id += 1;
+        }
+        for cycle in dealt.chunks(3) {
+            let mut cycle = cycle.to_vec();
+            cycle.sort();
+            assert_eq!(cycle, ["a", "a", "b"], "{dealt:?}");
+        }
     }
 
     #[test]

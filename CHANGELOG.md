@@ -20,6 +20,9 @@ links the pull requests that introduced it.
 
 ### Added
 
+- `rdd codex-live --capsules N` weights the preceding `--model`, and
+  `--model-deck` deals Codex models from a finite pool per conversation,
+  spending a capsule only when Codex accepts the draw.
 - `redraw_chance` in Pi, OpenCode, and Claude Code profiles, and
   `rdd codex-live --redraw-chance`, give draws a random length: past the
   fixed hold, each request rolls a percentile die that redraws with that
