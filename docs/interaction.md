@@ -38,7 +38,12 @@ per-user configuration directory: `$XDG_CONFIG_HOME/rdd` or
 and `%APPDATA%\rdd` on Windows. `RDD_PRESENTATION` names another file by
 absolute path. The same preferences apply to interactive draws and
 `rdd watch`. `rdd presentation` shows which file is in effect and the
-settings it produces, and reports an invalid file.
+settings it produces, and reports an invalid file. `rdd presentation
+--preview` plays each instrument and composition with those settings:
+reels, a model pool, a weighted model, a held model's effort, a deck, a
+strategy pool, and recovery. Its decisions are fixed examples on made-up
+models, composed as `rdd watch` composes recorded ones; nothing is
+drawn, started, or recorded. Enter or Space moves on, and Esc stops.
 
 ```json
 {

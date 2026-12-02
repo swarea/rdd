@@ -102,14 +102,11 @@ impl Scene {
             Lead::Dial(dial) => LeadView::Dial(View::new(dial, 0.0)),
         });
         // Everything else depends on the lead, so it starts once the lead
-        // has settled and been seen.
+        // has settled and been seen, on its own clock from then.
         let lead_end = lead.as_ref().map_or(0.0, |lead| lead.stop() + LEAD_HOLD);
         let mut reels: Vec<Reel> = Vec::with_capacity(exhibit.strips.len());
         for (index, strip) in exhibit.strips.into_iter().enumerate() {
-            let opens_after = strip
-                .follows
-                .map(|prior| reels[prior].motion.stop())
-                .or(lead.as_ref().map(|_| lead_end));
+            let opens_after = strip.follows.map(|prior| reels[prior].motion.stop());
             reels.push(Reel::new(strip, index, opens_after));
         }
         let dice = exhibit.dice.map(|roll| dice::View::new(roll, 0.0));
@@ -119,7 +116,7 @@ impl Scene {
             // The next instrument starts when the settled dice give way to it,
             // so it never turns unseen.
             .chain(dice.as_ref().map(|dice| dice.stop() + DICE_HOLD))
-            .fold(lead_end, f64::max);
+            .fold(0.0, f64::max);
         // A board decides a dimension that depends on the reels, so its ball
         // drops once they settle, and what follows waits for its landing.
         let board = exhibit.board.map(|fall| galton::View::new(fall, delay));
@@ -154,7 +151,7 @@ impl Scene {
         let rest = self.stop_after_lead();
         match &self.lead {
             Some(lead) if self.len() == 1 => lead.stop(),
-            Some(_) => rest.max(self.lead_end),
+            Some(_) => self.lead_end + rest,
             None => rest,
         }
     }
@@ -216,6 +213,7 @@ impl Scene {
         {
             return lead.frame(size, elapsed, palette, self.observing);
         }
+        let elapsed = elapsed.map(|time| time - self.lead_end);
         if layout == Layout::Auto
             && size.0 >= 104
             && size.1 >= 12
@@ -274,7 +272,7 @@ impl Scene {
             if !self.observing {
                 let hint = match elapsed {
                     None => palette.hint("Enter / Space  Spin     Esc  Cancel"),
-                    Some(time) if time < self.stop() => {
+                    Some(time) if time < self.stop_after_lead() => {
                         palette.hint("Enter / Space  Skip     Esc  Cancel")
                     }
                     Some(_) => "Draw complete",

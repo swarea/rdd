@@ -8,6 +8,8 @@ links the pull requests that introduced it.
 
 ### Added
 
+- `rdd presentation --preview` plays every instrument and composition
+  with the current presentation settings, without an agent.
 - Models take `capsules`, which weight independent model draws, and
   `model_deck` deals them from a finite pool that refills when empty, in
   Pi, OpenCode, and Claude Code requests. A capsule is taken only once
