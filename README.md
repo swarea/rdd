@@ -11,6 +11,7 @@
 [Architecture](docs/architecture.md) ·
 [Changelog](CHANGELOG.md)
 
+[![check](https://github.com/swarea/rdd/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/swarea/rdd/actions/workflows/check.yml?query=branch%3Amain)
 ![status: pre-release](https://img.shields.io/badge/status-pre--release-0e7c86)
 [![license: MIT](https://img.shields.io/badge/license-MIT-1c1e22)](LICENSE)
 
@@ -40,7 +41,7 @@ lifecycles, and the open questions.
 
 **Let entropy decide.**
 
-> **Status: pre-release (0.6.0), not yet published.** Each integration
+> **Status: pre-release (0.6.0). There is no release or tag yet.** Each integration
 > runs through its agent's own settings and permissions; the agent versions
 > it was exercised with are listed under
 > [compatibility](docs/agents.md#compatibility). RDD is not a sandbox.

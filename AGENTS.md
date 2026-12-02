@@ -62,13 +62,15 @@ specific to RDD.
 ## Verification
 
 See [CONTRIBUTING.md](CONTRIBUTING.md#develop). Test integrations against
-scratch configuration directories, never a real user configuration. This
-repository has no secret scanner while it is private, so never commit
-credentials, tokens, or `.env` values.
+scratch configuration directories and local fixture providers, never a
+real user configuration. Never commit credentials, tokens, or `.env`
+values. Secret scanning and push protection are enabled, but they are a
+backstop: a leaked credential is rotated first and cleaned up second.
 
 ## Publication
 
-The repository is private. Preparing for publication is ongoing work;
-publishing, changing visibility, tagging, creating releases, and
-publishing packages each need a separate decision by the owner.
-`publish = false` in `Cargo.toml` stays until then.
+The repository is public and developed in the open, and RDD is
+pre-release. Tagging, creating releases, and publishing packages each
+need a separate decision by the owner, and `publish = false` in
+`Cargo.toml` stays until then. Pull request workflows run on standard
+hosted runners without provider credentials.
