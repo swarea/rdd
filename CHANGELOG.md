@@ -108,6 +108,11 @@ links the pull requests that introduced it.
 
 ### Fixed
 
+- A manual redraw with one model, one effort, and one strategy no longer
+  searches forever for an alternative that does not exist.
+- The outcome pilot's strategies study enforces its timeout when Claude
+  Code stalls, pairs each request with its own journal record, and fixes
+  the effort as well as the model.
 - Delayed journal events no longer replace a newer observer lane or
   reopen one cleared by an explicit return to native settings.
 - Exact dice counting uses a rolling sum and computes each distribution once.

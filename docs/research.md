@@ -256,6 +256,19 @@ stochastic configuration helps or hurts development work.
   restored settings, and otherwise restores at the next request.
   [App Server protocol](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server/README.md)
   · [Native TUI client](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/tui/src/app_server_session.rs)
+- **Codex transports and context.** In 0.172.0 and 0.173.0, App Server
+  listens on stdio, a Unix socket, or loopback WebSocket, and the TUI
+  connects to a Unix socket or WebSocket. Unix sockets also work on
+  Windows 10 1803 and later, where Codex creates the socket's directory
+  with an owner-only access list; a loopback WebSocket listener accepts
+  any local user unless a capability token is configured. A Windows
+  bridge could therefore keep the current design with Unix sockets on
+  both legs, which needs an AF_UNIX implementation in RDD and has not been
+  built or verified. `turn/start` accepts `additionalContext`, injected as
+  a developer message, but it stays in the conversation: later turns,
+  the saved session, and compaction keep it, and in 0.172.0 resending it
+  records it again. It cannot carry guidance for one request, so live
+  Codex sessions draw model and effort only.
 - **Claude Code.** The Agent SDK exposes `supportedModels()` and
   `accountInfo()` for sessions it owns. Stream initialization with a
   fixture gateway returned picker aliases and effort metadata without
@@ -368,12 +381,24 @@ cards. In fixture runs with Claude Code 2.1.331, every provider-observed
 card matched the journal, every deck trial showed both cards, and
 independent trials sometimes repeated one.
 
-`--plan` prints the trial, request, and minimum model-call counts.
-`--provider anthropic` runs the same procedure against the Anthropic API
-with only the `ANTHROPIC_API_KEY` you export, and starts only when
-`--confirm-requests` matches the planned request count. Five replicates
-of both tasks and arms send 40 requests with at least 120 model calls;
-cost depends on the model and on how many calls each request takes. Such
-a run is small: it tests the procedure with a real model and can show
-large differences only. Fixture outcomes say nothing about development
-quality.
+The profile fixes the model (`--model`, an alias or an exact ID) and the
+effort (`--effort`), so only the strategy is drawn. Each request records
+the journal record written after its submission, the strategy draw's
+seed, and the models Claude Code reports in its stream; the order seed
+only randomizes trial order. With two cards over two requests,
+independent draws repeat a card with probability 1/2, so a few fixture
+trials can show any proportion of repeats.
+
+`--plan` prints the trial and user-request counts and the fixture's
+model-call count, which a real model need not match. `--provider
+anthropic` runs the same procedure against the Anthropic API with only
+the `ANTHROPIC_API_KEY` you export, and starts only when
+`--confirm-requests` matches the planned user requests; that confirms
+requests, not model calls, tokens, or cost. `--max-budget-usd` passes
+Claude Code's spending stop to each trial: it stops a conversation once
+Claude Code's own estimate passes the amount, and work already under way
+can exceed it, so the total is a target rather than a cap. A trial that
+stalls past `--timeout` is stopped and recorded as such. Five replicates
+send 40 user requests; such a run tests the procedure with a real model
+and can show large differences only. Fixture outcomes say nothing about
+development quality.
