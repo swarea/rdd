@@ -355,7 +355,9 @@ export default function rdd(pi: ExtensionAPI) {
           // Settings drifted without a native selection. Restore the draw.
           const restoring = commitment;
           commitment = undefined;
-          await apply(ctx, restoring.decision, available);
+          // A newly drawn level replaces the held one, which may be gone.
+          await apply(ctx, kept?.effort !== undefined
+            ? { ...restoring.decision, effort: kept.effort } : restoring.decision, available);
           if (requestHistory !== history || ctx.signal?.aborted) return;
           commitment = { ...restoring, state: "retained" };
         }

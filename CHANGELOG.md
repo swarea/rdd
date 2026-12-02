@@ -116,6 +116,13 @@ links the pull requests that introduced it.
 
 ### Fixed
 
+- With `effort_draws: every_request`, Pi and OpenCode keep a held model
+  when only its previous effort is no longer offered, and draw a new one.
+- `rdd configure` refuses to write over a profile changed during its
+  questions, reads OpenCode's model list without blocking on a long
+  listing, and lists the models of the configuration directory given.
+- The strategy study's timeout holds while Claude Code keeps writing
+  without finishing a request.
 - A manual redraw with one model, one effort, and one strategy no longer
   searches forever for an alternative that does not exist.
 - The outcome pilot's strategies study enforces its timeout when Claude

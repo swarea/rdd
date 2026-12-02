@@ -615,7 +615,12 @@ pub fn draw(host: Host, path: &Path) -> io::Result<i32> {
             profile.min_interval_seconds,
             snapshot_requests,
             elapsed,
-        ) && authorizes(&catalog, held)
+        ) && if profile.effort_draws == Lifetime::EveryRequest {
+            // The effort is drawn again anyway; only the model must remain.
+            offers_model(&catalog, held)
+        } else {
+            authorizes(&catalog, held)
+        }
     });
     if let Some(held) = held {
         // The model stays. Its effort stays too unless the profile draws one
@@ -821,6 +826,16 @@ fn pool(
         },
         after,
     )
+}
+
+fn offers_model(catalog: &Catalog, held: &Retained) -> bool {
+    catalog.agents[0].models.iter().any(|model| {
+        model.provider.as_deref() == Some(held.provider.as_str())
+            && model
+                .choice
+                .as_ref()
+                .is_some_and(|choice| choice.id == held.model)
+    })
 }
 
 fn authorizes(catalog: &Catalog, held: &Retained) -> bool {
