@@ -149,6 +149,12 @@ function report(ctx: ExtensionContext, message: string | undefined, error = fals
   }
 }
 
+function guide(guidelines: string[], decision: Decision) {
+  guidelines.push(
+    `RDD approach for this request. ${decision.guidance} Apply this guidance within the user's task, requested output format, repository instructions, and existing permissions.`,
+  );
+}
+
 export default function rdd(pi: ExtensionAPI) {
   let mode: Activation = installation.automatic ? "on" : "off";
   // The profile this session uses: chosen with /rdd profile, else the one Pi
@@ -161,6 +167,8 @@ export default function rdd(pi: ExtensionAPI) {
   let submitted = false;
   let commitment: Commitment | undefined;
   let restore: Settings | undefined;
+  // Pi exposes cancellation of a starting run at agent_start.
+  let prepared: { decision: Decision; previous: Settings; restoring: boolean } | undefined;
   // Strategy cards dealt in this session when the profile uses a deck.
   let dealt: string[] = [];
   // Model capsules taken in this session when the profile deals models.
@@ -173,6 +181,7 @@ export default function rdd(pi: ExtensionAPI) {
     submitted = false;
     commitment = undefined;
     restore = undefined;
+    prepared = undefined;
     dealt = [];
     modelsUsed = [];
   };
@@ -219,7 +228,7 @@ export default function rdd(pi: ExtensionAPI) {
     }
     applying++;
     try {
-      if (target !== current && !await pi.setModel(target)) {
+      if ((target.provider !== current.provider || target.id !== current.id) && !await pi.setModel(target)) {
         throw new Error("Pi rejected the selected model");
       }
       if (ctx.model?.provider !== target.provider || ctx.model?.id !== target.id) {
@@ -338,7 +347,35 @@ export default function rdd(pi: ExtensionAPI) {
     }
   });
 
+  pi.on("agent_start", async (_event, ctx) => {
+    const fresh = prepared;
+    prepared = undefined;
+    if (!fresh) return;
+    const { decision, previous, restoring } = fresh;
+    if (!holds(ctx, decision)) {
+      record(ctx, "overridden");
+      report(ctx, "RDD · native override");
+      return;
+    }
+    if (ctx.signal?.aborted) {
+      try {
+        await apply(ctx, previous, ctx.modelRegistry.getAvailable());
+      } catch (error) {
+        record(ctx, "unmanaged");
+        report(ctx, `RDD could not restore Pi settings. ${error instanceof Error ? error.message : "Unexpected error"}`, true);
+      }
+      return;
+    }
+    commitment = { decision, time: performance.now(), requests: 1, state: "committed", selected: false, mismatch: false };
+    if (restoring) restore = previous;
+    dealt = decision.dealt ?? [];
+    modelsUsed = decision.models_used ?? [];
+    record(ctx, "configured", decision, true);
+    report(ctx, describe(commitment));
+  });
+
   pi.on("agent_settled", async (_event, ctx) => {
+    prepared = undefined;
     const previous = restore;
     restore = undefined;
     if (previous && commitment) {
@@ -411,14 +448,11 @@ export default function rdd(pi: ExtensionAPI) {
         commitment = undefined;
         await apply(ctx, decision, available);
         if (requestHistory !== history) return;
-        commitment = { decision, time: performance.now(), requests: 1, state: "committed", selected: false, mismatch: false };
-        if (restoring) restore = previous;
-        if (ctx.signal?.aborted) return;
-        // A card counts as dealt, and a model capsule as taken, only once
-        // Pi confirms the drawn settings.
-        dealt = decision.dealt ?? [];
-        modelsUsed = decision.models_used ?? [];
-      } else if (commitment) {
+        prepared = { decision, previous, restoring };
+        guide(event.systemPromptOptions.promptGuidelines, decision);
+        return;
+      }
+      if (commitment) {
         // The sampler confirmed that the held draw is still authorized.
         commitment.requests += 1;
         if (holds(ctx, commitment.decision)) {
@@ -463,12 +497,9 @@ export default function rdd(pi: ExtensionAPI) {
       if (card) {
         record(ctx, "configured", { ...commitment.decision, dimensions: kept!.dimensions, seed: kept!.seed }, true);
       } else {
-        record(ctx, decision ? "configured" : commitment.state === "overridden" ? "overridden" : "held",
-          commitment.decision, decision !== null);
+        record(ctx, commitment.state === "overridden" ? "overridden" : "held", commitment.decision);
       }
-      event.systemPromptOptions.promptGuidelines.push(
-        `RDD approach for this request. ${commitment.decision.guidance} Apply this guidance within the user's task, requested output format, repository instructions, and existing permissions.`,
-      );
+      guide(event.systemPromptOptions.promptGuidelines, commitment.decision);
     } catch (error) {
       if (requestHistory !== history || ctx.signal?.aborted) return;
       // Leave the request to Pi and show it as unmanaged rather than keep an old draw.

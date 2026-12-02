@@ -235,12 +235,15 @@ export default {
         throw new Error("OpenCode changed the model while RDD was drawing");
       }
       commitments.delete(sessionID);
-      await ctx.session.switchModel({
-        sessionID,
-        model: { providerID: decision.provider, id: decision.model,
-          ...(decision.effort ? { variant: decision.effort } : {}) },
-      });
-      const session = await ctx.session.get({ sessionID });
+      let session = latest;
+      if (!same(latest.model, decision)) {
+        await ctx.session.switchModel({
+          sessionID,
+          model: { providerID: decision.provider, id: decision.model,
+            ...(decision.effort ? { variant: decision.effort } : {}) },
+        });
+        session = await ctx.session.get({ sessionID });
+      }
       if (request !== undefined && active.get(sessionID) !== request) return;
       if (!same(session.model, decision)) throw new Error("OpenCode reports different settings");
       commitments.set(sessionID, { decision, time: performance.now(), requests: 1 });

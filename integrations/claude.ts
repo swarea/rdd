@@ -115,6 +115,8 @@ type State = {
 function decide(s: State, $: Context, strategy: boolean, alive: () => boolean) {
   if (s.reset) {
     s.held = undefined;
+    s.dealt = [];
+    s.modelsUsed = [];
     s.reset = false;
   }
   const activation = s.mode;

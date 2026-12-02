@@ -557,7 +557,9 @@ struct Retained {
 pub fn draw_request(profile: &Path, session_policy: bool, named: bool) -> io::Result<i32> {
     let profile = Profile::load_selected(profile, named)?;
     let request: Request = if session_policy {
-        crate::integrate::decode(io::stdin().lock(), 4096, "Claude Code request state")?
+        // A 64 KiB profile can list long model IDs with up to 12 capsules
+        // each. The request carries one ID for each capsule already used.
+        crate::integrate::decode(io::stdin().lock(), 1024 * 1024, "Claude Code request state")?
     } else {
         Request::default()
     };
