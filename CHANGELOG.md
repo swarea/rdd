@@ -10,6 +10,8 @@ links the pull requests that introduced it.
 
 - `rdd presentation --preview` plays every instrument and composition
   with the current presentation settings, without an agent.
+- The `headings` presentation setting shows titles such as `RDD / WATCH`
+  only when a pane has rows to spare (`auto`), always, or never.
 - Models take `capsules`, which weight independent model draws, and
   `model_deck` deals them from a finite pool that refills when empty, in
   Pi, OpenCode, and Claude Code requests. A capsule is taken only once

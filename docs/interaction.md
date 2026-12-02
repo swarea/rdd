@@ -74,7 +74,11 @@ settling, from 0 to 5000 ms. Omit it for the standalone or observer
 default. `glyphs` set to `ascii` draws instruments with ASCII characters
 for terminals and fonts without box drawing. `hints` set to `false`
 hides key legends during automatic draws and in the observer; manual
-review keeps its keys. These settings affect presentation only.
+review keeps its keys. `headings` decides when titles such as
+`RDD / WATCH` appear above the instruments: `auto` (the default) shows
+them only when the pane has rows to spare, and `shown` or `hidden` always
+or never. Labels such as MODEL and EFFORT stay, since they say what each
+instrument decides. These settings affect presentation only.
 
 ## Weighted decisions
 
