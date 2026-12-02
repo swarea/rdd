@@ -491,7 +491,9 @@ impl<'a> Draw<'a> {
         let keep_effort = hold(Dimension::Effort);
         let keep_strategy = hold(Dimension::Strategy);
 
-        let alternative_exists = !keep_strategy
+        // A dimension offers an alternative only with a second choice; a
+        // single strategy, like a single model, cannot be redrawn.
+        let alternative_exists = !keep_strategy && self.catalog.strategies.len() > 1
             || !keep_agent && self.catalog.agents.len() > 1
             || !keep_model && self.agent().models.len() > 1
             || !keep_effort && self.model().efforts.len() > 1;
@@ -775,6 +777,22 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_redraw_without_any_alternative_returns_none() {
+        // One model, one effort, and one strategy, as with `rdd run
+        // --model M --effort E --strategy direct --manual`.
+        let mut catalog = ladder(1);
+        catalog.effort_policy = EffortPolicy::Uniform;
+        catalog.strategies.truncate(1);
+        let draw = catalog.sample(3).unwrap();
+        assert!(draw.redraw(&[]).is_none());
+        // A second strategy is a real alternative again.
+        let mut two = ladder(1);
+        two.strategies.truncate(2);
+        let draw = two.sample(3).unwrap();
+        assert_ne!(draw.redraw(&[]).unwrap().strategy, draw.strategy);
     }
 
     #[test]

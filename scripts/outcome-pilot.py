@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import queue
 import random
 import subprocess
 import sys
@@ -284,7 +285,8 @@ def execute(args, provider, task, arm, seeds, row):
 
 def converse(args, provider, task, arm, row):
     """One native conversation: the request module draws a strategy for each
-    prompt, independently or from a deck, while the model stays fixed."""
+    prompt, independently or from a deck, while the model and effort stay
+    fixed."""
     with tempfile.TemporaryDirectory(prefix="rdd-pilot-") as scratch:
         root = Path(scratch).resolve()
         workspace = root / "checkout"
@@ -295,51 +297,81 @@ def converse(args, provider, task, arm, row):
         settings = root / "claude" / "settings.json"
         subprocess.run([args.rdd, "integrate", "claude", "install", "--settings", str(settings)],
                        env=env, capture_output=True, check=True, timeout=args.timeout)
+        # One candidate with one effort: only the strategy is drawn.
         (root / "claude" / "rdd.json").write_text(json.dumps({
-            "requests": "sample", "models": [{"model": args.model}], "request_strategies": True,
-            "strategy_deck": arm == "deck", "strategies": list(CARDS),
+            "requests": "sample", "models": [{"model": args.model, "efforts": [args.effort]}],
+            "request_strategies": True, "strategy_deck": arm == "deck", "strategies": list(CARDS),
         }), encoding="utf-8")
         journal = root / "journal" / "decisions.jsonl"
-        child = subprocess.Popen(
-            ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
-             "--verbose", "--tools", "Read,Write", "--allowedTools", "Read,Write"],
-            cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+        command = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+                   "--verbose", "--tools", "Read,Write", "--allowedTools", "Read,Write"]
+        if args.max_budget_usd is not None:
+            # Claude Code stops the conversation once its own cost estimate
+            # passes this; the model call that crosses it still completes.
+            command += ["--max-budget-usd", str(args.max_budget_usd)]
+        child = subprocess.Popen(command, cwd=workspace, env=env, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 text=True, encoding="utf-8")
+        # A reader thread keeps the deadline effective when the host stalls.
+        lines = queue.Queue()
+        threading.Thread(target=lambda: [lines.put(line) for line in child.stdout] + [lines.put(None)],
+                         daemon=True).start()
+        status = "completed"
         try:
             for index, prompt in enumerate(task.requests):
                 start_call = len(provider.calls)
                 started = time.monotonic()
+                started_ms = time.time() * 1000
                 turn = {}
                 row["requests"].append(turn)
                 child.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content":
                     f"RDD pilot step {index + 1}. Update solution.py. {prompt}"}}) + "\n")
                 child.stdin.flush()
-                result = None
+                result, models = None, set()
                 deadline = started + args.timeout
-                while result is None and time.monotonic() < deadline:
-                    line = child.stdout.readline()
-                    if not line:
+                while result is None:
+                    try:
+                        line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
+                    except queue.Empty:
+                        break
+                    if line is None:
                         break
                     try:
                         event_row = json.loads(line)
                     except ValueError:
                         continue
-                    if isinstance(event_row, dict) and event_row.get("type") == "result":
+                    if not isinstance(event_row, dict):
+                        continue
+                    if event_row.get("type") == "assistant":
+                        # The model Claude Code reports for each response.
+                        models.add((event_row.get("message") or {}).get("model"))
+                    if event_row.get("type") == "result":
                         result = event_row
                 turn["duration_ms"] = round((time.monotonic() - started) * 1000)
-                turn["observed"] = provider.calls[start_call:]
-                if result is None:
-                    turn["status"] = "timeout" if time.monotonic() >= deadline else "ended"
-                    return turn["status"]
-                turn["usage"] = {key: value for key, value in (result.get("usage") or {}).items()
-                                 if isinstance(value, (int, float))}
-                if result.get("is_error"):
-                    return "native_error"
+                turn["host_models"] = sorted(model for model in models if model)
+                if args.provider == "loopback":
+                    turn["observed"] = provider.calls[start_call:]
+                # The module's record for this request: written between the
+                # prompt's submission and its result.
                 records = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()] \
                     if journal.exists() else []
-                requested = [record for record in records if record.get("event") == "request"]
-                if len(requested) > index:
-                    turn["requested"] = requested[index].get("selection", {})
+                own = [record for record in records if record.get("event") == "request"
+                       and record.get("time_ms", 0) >= started_ms]
+                if own:
+                    turn["requested"] = own[0].get("selection", {})
+                    turn["strategy_seed"] = own[0].get("seed")
+                if result is None:
+                    status = "timeout" if time.monotonic() >= deadline else "ended"
+                    turn["status"] = status
+                    return status
+                turn["usage"] = {key: value for key, value in (result.get("usage") or {}).items()
+                                 if isinstance(value, (int, float))}
+                if isinstance(result.get("total_cost_usd"), (int, float)):
+                    turn["cost_usd"] = result["total_cost_usd"]
+                if result.get("is_error"):
+                    turn["status"] = result.get("subtype") or "native_error"
+                    status = "native_error"
+                    return status
                 score = subprocess.run([sys.executable, "-I", "-c",
                                         "import runpy, sys\n"
                                         "value = runpy.run_path(sys.argv[1])['value']\n" + task.checks[index],
@@ -348,16 +380,19 @@ def converse(args, provider, task, arm, row):
                 turn["passed"] = score.returncode == 0
         finally:
             child.stdin.close()
+            # A stalled host is stopped at once; a finished one may exit.
+            if status == "timeout":
+                child.kill()
             try:
                 child.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
-        cards = [turn.get("requested", {}).get("strategy") for turn in row["requests"]]
-        row["cards"] = cards
-        row["distinct_cards"] = len({card for card in cards if card})
-        row["passed"] = all(turn["passed"] for turn in row["requests"])
-        return "completed"
+            cards = [turn.get("requested", {}).get("strategy") for turn in row["requests"]]
+            row["cards"] = cards
+            row["distinct_cards"] = len({card for card in cards if card})
+        row["passed"] = all(turn.get("passed") for turn in row["requests"])
+        return status
 
 
 def trial(args, task, arm, seeds, row, fail):
@@ -379,16 +414,25 @@ def plan(args):
     trials = args.replicates * len(TASKS) * len(arms)
     requests = trials * 2
     print(f"study {args.study}: {len(arms)} arms x {len(TASKS)} tasks x {args.replicates} replicates"
-          f" = {trials} trials, {requests} requests")
+          f" = {trials} trials, {requests} user requests")
     if args.study == "strategies":
-        print(f"model {args.model}, native effort, cards {', '.join(card['name'] for card in CARDS)}")
+        print(f"model {args.model}, effort {args.effort}, cards {', '.join(card['name'] for card in CARDS)}")
     else:
         print(f"models {', '.join(MODELS)}, fixed Direct strategy")
-    # Each request reads the file, writes it, and answers: three model calls
-    # in the fixture flow. A real model may use more.
-    print(f"at least {requests * 3} model calls; provider: "
-          + ("Anthropic API, billed to ANTHROPIC_API_KEY" if args.provider == "anthropic"
-             else "deterministic loopback fixture"))
+    # The fixture answers each request in three model calls: read, write,
+    # and reply. A real model chooses its own number of calls.
+    print(f"fixture flow: {requests * 3} model calls; a real model may make more or fewer")
+    if args.provider == "anthropic":
+        print("provider: Anthropic API, billed to ANTHROPIC_API_KEY")
+        if args.max_budget_usd is not None and args.study == "strategies":
+            print(f"spending stop: ${args.max_budget_usd:.2f} per trial by Claude Code's own estimate;"
+                  f" work already under way can pass it, so ${trials * args.max_budget_usd:.2f}"
+                  f" across {trials} trials is a target, not a cap")
+        else:
+            print("no spending stop: pass --max-budget-usd to have Claude Code stop each trial")
+        print("--confirm-requests confirms user requests, not model calls, tokens, or cost")
+    else:
+        print("provider: deterministic loopback fixture")
     return requests
 
 
@@ -406,8 +450,11 @@ def run(args):
                 rng.shuffle(order)
                 for index, arm in enumerate(order):
                     seeds = [rng.getrandbits(64) for _ in task.requests]
+                    # The order seed randomizes trial order and request seeds;
+                    # the native module draws strategies with its own entropy
+                    # and records each draw's seed per request.
                     row = {"task": task.name, "revision": task.revision(), "arm": arm,
-                           "seed": args.seed, "replicate": replicate, "order": index,
+                           "order_seed": args.seed, "replicate": replicate, "order": index,
                            "harness": claude_version, "rdd": rdd_version,
                            "provider": "anthropic" if args.provider == "anthropic" else "deterministic-loopback",
                            "study": args.study,
@@ -444,7 +491,12 @@ if __name__ == "__main__":
     parser.add_argument("--timeout", type=float, default=60.0)
     parser.add_argument("--inject-failure", action="store_true", help="fail the first trial at the fixture provider")
     parser.add_argument("--study", choices=("configurations", "strategies"), default="configurations")
-    parser.add_argument("--model", default="sonnet", help="the held model in the strategies study")
+    parser.add_argument("--model", default="sonnet",
+                        help="the held model in the strategies study; an exact ID pins its version")
+    parser.add_argument("--effort", default="medium", choices=("low", "medium", "high", "xhigh", "max"),
+                        help="the held effort in the strategies study")
+    parser.add_argument("--max-budget-usd", type=float,
+                        help="Claude Code's per-conversation spending stop for each trial")
     parser.add_argument("--plan", action="store_true", help="print the trials and requests, then stop")
     parser.add_argument("--provider", choices=("loopback", "anthropic"), default="loopback")
     parser.add_argument("--confirm-requests", type=int, help="the planned request count of a paid run")
