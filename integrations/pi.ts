@@ -296,8 +296,11 @@ export default function rdd(pi: ExtensionAPI) {
           }
         }
         const others = profileNames().filter((other) => other !== profile);
+        // A profile from RDD_PROFILE or a saved choice may have gone since.
+        const missing = profile !== undefined && profile !== "default" && !existsSync(namedProfile(profile));
         ctx.ui.notify(`RDD uses profile ${profile ?? "default"} in this session from its next request.`
-          + (others.length ? ` Others: ${others.join(", ")}.` : ""), "info");
+          + (missing ? ` ${namedProfile(profile!)} does not exist, so requests run unmanaged until you choose another.` : "")
+          + (others.length ? ` Others: ${others.join(", ")}.` : ""), missing ? "warning" : "info");
         return;
       }
       if (command === "on" || command === "off" || command === "once"

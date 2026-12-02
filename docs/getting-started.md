@@ -157,8 +157,10 @@ affecting other conversations:
 conversation it starts, as the default a choice overrides. Choosing a
 profile ends the current draw, so the next request draws under it. A
 chosen profile that is deleted or no longer validates stops RDD for that
-conversation, which then runs unmanaged and says so; RDD never falls
-back to the default silently. OpenCode registers one command per
+conversation, which then runs unmanaged; RDD never falls back to the
+default silently. Pi and Claude Code show the reason, Claude Code
+journals unmanaged subagents too, and OpenCode records the request as
+unmanaged for `rdd watch` without a message of its own. OpenCode registers one command per
 profile found when it starts, so restart it to see a new one. Forked,
 new, and resumed sessions start from `RDD_PROFILE` or the default, except
 a Pi session resumed from a file where the choice was saved.

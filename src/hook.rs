@@ -59,7 +59,21 @@ pub fn run_profile(profile: &std::path::Path, delegate: bool) -> i32 {
     };
     let profile = match settings::Profile::load_selected(&path, path != profile) {
         Ok(profile) => profile,
-        Err(error) => return respond(Err(error)),
+        Err(error) => {
+            // A subagent launched under a profile that cannot be read runs
+            // natively; the journal says so, as the request module does.
+            if delegate && delegation::spawns_subagent(&event) {
+                let mut record = Record::new(
+                    "claude",
+                    Moment::Delegation,
+                    State::Unmanaged,
+                    Instrument::Reels,
+                );
+                record.session = Some(session.clone()).filter(|id| !id.is_empty());
+                journal::append(&record);
+            }
+            return respond(Err(error));
+        }
     };
     if delegate {
         return match profile.delegation() {
