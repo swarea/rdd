@@ -169,7 +169,7 @@ pub const ASCII: Glyphs = Glyphs {
     history_keys: "Up/Down",
     peg: '.',
     ball: 'o',
-    bars: [" ", " ", " ", "#", "#", "#", "#", "#"],
+    bars: [".", ".", ".", ":", ":", ":", "#", "#"],
 };
 
 thread_local! {
