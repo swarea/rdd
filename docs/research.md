@@ -277,7 +277,14 @@ stochastic configuration helps or hurts development work.
   release builds, load average 8); when a draw exceeded the module's
   1.5 s limit under heavier load, the time therefore went to starting and
   scheduling the process rather than to sampling. The request ran
-  unmanaged, as designed.
+  unmanaged, as designed. The mod interface shares no identifier between
+  a submission and the turn it starts, but `prompt.submit` resolves its
+  `next` only after that turn's `turn.start`, which traces confirmed for
+  user and notification turns. The module therefore pairs a turn with the
+  submission still entering, then by text, then the only pending one.
+  Identical repeated prompts each received their own card, and a
+  background notice that arrived during a draw was held by the host
+  until the user's turn completed.
   [Claude Code mod declarations](https://github.com/anthropics/claude-code/blob/v2.1.331/mods/types/claude-code.d.ts)
   · [Agent SDK reference](https://platform.claude.com/docs/en/agent-sdk/typescript)
 - **OpenCode and Pi.** OpenCode's effective model list is built from

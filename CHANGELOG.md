@@ -8,6 +8,9 @@ links the pull requests that introduced it.
 
 ### Added
 
+- Claude Code pairs each turn with the prompt submission still entering
+  it, records nothing for a prompt cancelled while RDD draws, and asks
+  the model to follow only the last of several strategy cards.
 - The outcome pilot's `--study strategies` compares independent strategy
   draws with a dealt deck within native conversations, and `--plan` and
   `--confirm-requests` state and bound a real-provider run.
