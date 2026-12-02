@@ -40,7 +40,7 @@ Usage: rdd [spin] [OPTIONS]
        rdd galton [ROWS] [--labels A,B,...] [--seed N] [--json] [--no-animation]
        rdd capsules A:3,B:2,C [--draws N] [--seed N] [--json] [--no-animation]
        rdd agents [--json]
-       rdd presentation
+       rdd presentation [--preview]
        rdd configure <claude|pi|opencode> [--profile NAME] [--from NAME] [--show]
                      [--set FIELD=JSON] [--unset FIELD] [--list]
                      [--settings|--agent-dir|--config-dir PATH]
@@ -121,6 +121,7 @@ enum Command {
     Capsules(Options, Vec<sample::Strategy>, usize),
     Agents(bool),
     Presentation,
+    PresentationPreview,
     Configure(configure::Options),
     Hook(hook::Options),
     HookProfile(PathBuf, bool),
@@ -171,6 +172,9 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
             args.next();
             return match args.next() {
                 None => Ok(Command::Presentation),
+                Some(arg) if arg == "--preview" && args.peek().is_none() => {
+                    Ok(Command::PresentationPreview)
+                }
                 Some(arg) if arg == "-h" || arg == "--help" => Ok(Command::Help),
                 Some(arg) => Err(invalid(format!("unknown presentation argument {arg:?}"))),
             };
@@ -1697,6 +1701,7 @@ fn main() {
         Command::Capsules(options, pool, draws) => capsules(options, pool, draws),
         Command::Agents(machine) => agents(machine),
         Command::Presentation => terminal::presentation(),
+        Command::PresentationPreview => terminal::preview(),
         Command::Configure(options) => configure::run(options),
         Command::Hook(options) => Ok(hook::run(options)),
         Command::Delegate(pool) => Ok(hook::delegation::run(pool)),
