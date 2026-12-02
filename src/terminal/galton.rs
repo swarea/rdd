@@ -17,6 +17,9 @@ pub struct Fall {
     pub labels: Vec<String>,
     /// Paths into each bin, and the number of paths.
     pub counts: Vec<(u128, u128)>,
+    /// For a redraw: `Some(Some(bin))` when only that bin was excluded, so the
+    /// chance is conditional; `Some(None)` when the chance shown is the base.
+    pub condition: Option<Option<usize>>,
 }
 
 /// Columns between neighboring pegs of a row.
@@ -49,6 +52,7 @@ impl Fall {
             counts: (0..board.bins()).map(|bin| board.counts(bin)).collect(),
             labels,
             path,
+            condition: None,
         }
     }
 }
@@ -128,11 +132,22 @@ impl View {
             return format!("{rows} row{plural}{separator}left or right at each peg");
         }
         let (ways, total) = self.fall.counts[self.bin()];
-        format!(
-            "{}{separator}{ways} of {total} paths ({:.2}%)",
-            self.selected_label(),
-            ways as f64 / total as f64 * 100.0
-        )
+        let label = self.selected_label();
+        match self.fall.condition {
+            // Paths into the excluded bin no longer count.
+            Some(Some(excluded)) => {
+                let left = total - self.fall.counts[excluded].0;
+                format!(
+                    "{label}{separator}{ways} of {left} remaining paths ({:.2}%)",
+                    ways as f64 / left as f64 * 100.0
+                )
+            }
+            Some(None) => format!("{label}{separator}{ways} of {total} paths before the redraw"),
+            None => format!(
+                "{label}{separator}{ways} of {total} paths ({:.2}%)",
+                ways as f64 / total as f64 * 100.0
+            ),
+        }
     }
 
     pub fn frame(
@@ -220,6 +235,10 @@ impl View {
         for level in (0..HISTOGRAM).rev() {
             let mut cells = vec![String::from(" "); board];
             for (bin, &(ways, _)) in self.fall.counts.iter().enumerate() {
+                // A redraw that excluded this bin cannot land in it.
+                if self.fall.condition == Some(Some(bin)) {
+                    continue;
+                }
                 // Eighths of the histogram's height this bin reaches.
                 let eighths = (ways * (HISTOGRAM as u128) * 8).div_ceil(peak) as usize;
                 let fill = eighths.saturating_sub(level * 8).min(8);
@@ -265,7 +284,11 @@ impl View {
                     ' '
                 };
                 let text = clip(
-                    &format!("{marker}{bin} {label}{}{ways}/{total}", glyph.separator),
+                    &if self.fall.condition == Some(Some(bin)) {
+                        format!("{marker}{bin} {label}{}excluded", glyph.separator)
+                    } else {
+                        format!("{marker}{bin} {label}{}{ways}/{total}", glyph.separator)
+                    },
                     legend.min(40),
                 );
                 let text = if settled && bin == self.bin() {
@@ -314,6 +337,7 @@ mod tests {
                 path: board.drop(seed),
                 labels,
                 counts: (0..board.bins()).map(|bin| board.counts(bin)).collect(),
+                condition: None,
             },
             0.0,
         )
@@ -335,6 +359,48 @@ mod tests {
             assert_eq!(board.step(board.stop()), 12);
             assert_eq!(board.step(0.0), 0);
         }
+    }
+
+    #[test]
+    fn a_redraw_states_the_chance_it_actually_had() {
+        let labels: Vec<String> = ["low", "medium", "high"].map(String::from).into();
+        let mut fall = Fall::ordered("EFFORT", None, false, labels, vec![true, true]);
+        fall.condition = Some(Some(1));
+        let view = View::new(fall, 0.0);
+        let settled = view.frame((100, 30), Some(view.stop()), Palette::plain(), true);
+        let text = settled.lines.join("\n");
+        assert!(
+            text.contains("high · 1 of 2 remaining paths (50.00%)"),
+            "{text}"
+        );
+        let mut base = Fall::ordered(
+            "EFFORT",
+            None,
+            false,
+            vec!["a".into(), "b".into(), "c".into()],
+            vec![true, false],
+        );
+        base.condition = Some(None);
+        let view = View::new(base, 0.0);
+        let text = view
+            .frame((100, 30), Some(view.stop()), Palette::plain(), true)
+            .lines
+            .join("\n");
+        assert!(
+            text.contains("b · 2 of 4 paths before the redraw"),
+            "{text}"
+        );
+        // A board too tall for the pane falls back to its compact line.
+        let tall = Fall::ordered(
+            "EFFORT",
+            None,
+            false,
+            (0..20).map(|i| format!("e{i}")).collect(),
+            vec![true; 19],
+        );
+        let view = View::new(tall, 0.0);
+        let compact = view.frame((80, 24), Some(view.stop()), Palette::plain(), true);
+        assert!(compact.lines.len() <= 2 && compact.lines.join("").contains("e19"));
     }
 
     #[test]

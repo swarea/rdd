@@ -151,6 +151,15 @@ in the order to use. The journal keeps the path beside the efforts, and
 preview records the policy and path, and replays only with the same
 policy. Held draws keep their effort without a new fall.
 
+The histogram shows the board's base chances. A manual redraw falls again
+until the proposal differs, which conditions its chance. When only the
+effort may change, the board removes the excluded bin and states the
+exact remaining chance: excluding medium from low, medium, and high
+leaves low and high at 1/2 each. When other dimensions may change as
+well, it reports the base chance and says that the redraw conditioned
+it. Paths up to 64 bounces are recorded and replayed; a board taller
+than the pane shows its path and result on one line.
+
 ## Strategy cards and decks
 
 Pi and OpenCode profiles can replace the six built-in strategies with your
