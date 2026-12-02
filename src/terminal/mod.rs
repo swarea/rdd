@@ -6,8 +6,12 @@ mod galton;
 mod platform;
 mod preferences;
 mod preview;
+#[cfg(test)]
+mod rendering_tests;
 mod scene;
 mod view;
+#[cfg(test)]
+mod vt;
 mod walk;
 mod watch;
 
@@ -303,7 +307,7 @@ impl Screen {
             previous: None,
             _mode: platform::Mode::enter()?,
         };
-        screen.output.write_all(b"\x1b[?1049h\x1b[?25l")?;
+        screen.output.write_all(ENTER)?;
         #[cfg(unix)]
         screen.output.write_all(b"\x1b[?2004h")?;
         screen.output.flush()?;
@@ -317,48 +321,72 @@ impl Screen {
     }
 
     fn render(&mut self, frame: Frame) -> io::Result<()> {
-        if self.previous.as_ref().is_some_and(|old| {
-            (old.left, old.top, old.lines.len()) != (frame.left, frame.top, frame.lines.len())
-        }) {
-            self.previous = None;
-        }
         if self.previous.as_ref() == Some(&frame) {
             return Ok(());
         }
-        // Group writes into a single frame on terminals with synchronized output.
-        let mut buffer = Vec::new();
-        buffer.extend_from_slice(b"\x1b[?2026h");
-        if self.previous.is_none() {
-            buffer.extend_from_slice(b"\x1b[2J");
-        }
-        for (index, line) in frame.lines.iter().enumerate() {
-            if self
-                .previous
-                .as_ref()
-                .is_some_and(|old| old.lines.get(index) == Some(line))
-            {
-                continue;
-            }
-            write!(
-                buffer,
-                "\x1b[{};{}H{line}\x1b[K",
-                usize::from(frame.top) + index + 1,
-                frame.left + 1
-            )?;
-        }
-        buffer.extend_from_slice(b"\x1b[?2026l");
-        self.output.write_all(&buffer)?;
+        self.output
+            .write_all(&paint(self.previous.as_ref(), &frame))?;
         self.output.flush()?;
         self.previous = Some(frame);
         Ok(())
     }
 }
 
+/// The alternate screen, no cursor, and no autowrap: a line that reaches the
+/// last column, or that a terminal draws wider than measured, must not spill
+/// into the next row, where an incremental update would leave it behind.
+const ENTER: &[u8] = b"\x1b[?1049h\x1b[?25l\x1b[?7l";
+
+/// The bytes that turn a screen showing `previous` into one showing `frame`.
+///
+/// Without a previous frame the screen is cleared. Otherwise only rows that
+/// differ are written: a row the new frame no longer uses is erased, and a
+/// row whose content or position changed is erased whole before it is
+/// written, so nothing of the previous frame survives beside or after it.
+/// The whole update is one synchronized frame on terminals that support it.
+fn paint(previous: Option<&Frame>, frame: &Frame) -> Vec<u8> {
+    use std::fmt::Write as _;
+    let rows = |frame: &Frame| {
+        let top = usize::from(frame.top);
+        top..top + frame.lines.len()
+    };
+    let mut out = String::from("\x1b[?2026h");
+    match previous {
+        None => out.push_str("\x1b[H\x1b[2J"),
+        Some(old) => {
+            for row in rows(old).filter(|row| !rows(frame).contains(row)) {
+                let _ = write!(out, "\x1b[{};1H\x1b[2K", row + 1);
+            }
+        }
+    }
+    for (index, line) in frame.lines.iter().enumerate() {
+        let row = usize::from(frame.top) + index;
+        let unchanged = previous.is_some_and(|old| {
+            old.left == frame.left
+                && rows(old).contains(&row)
+                && old.lines.get(row - usize::from(old.top)) == Some(line)
+        });
+        if unchanged {
+            continue;
+        }
+        let _ = write!(
+            out,
+            "\x1b[{row};1H\x1b[2K\x1b[{row};{left}H{line}",
+            row = row + 1,
+            left = usize::from(frame.left) + 1
+        );
+    }
+    out.push_str("\x1b[?2026l");
+    out.into_bytes()
+}
+
 impl Drop for Screen {
     fn drop(&mut self) {
         #[cfg(unix)]
         let _ = self.output.write_all(b"\x1b[?2004l");
-        let _ = self.output.write_all(b"\x1b[?2026l\x1b[?1049l\x1b[?25h");
+        let _ = self
+            .output
+            .write_all(b"\x1b[0m\x1b[?2026l\x1b[?7h\x1b[?1049l\x1b[?25h");
         let _ = self.output.flush();
     }
 }

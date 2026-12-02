@@ -1095,6 +1095,69 @@ mod tests {
     }
 
     #[test]
+    fn lanes_that_arrive_animate_and_leave_leave_no_stale_cells() {
+        use super::super::vt::Terminal;
+        let record = |session: &str, selected: usize, time_ms: u64| {
+            let mut record =
+                Record::new("pi", Event::Request, State::Configured, Instrument::Reels);
+            record.time_ms = time_ms;
+            record.session = Some(session.into());
+            record.selection.model = Some(format!("fixture/model-{selected}"));
+            record.dimensions = vec![
+                Reel {
+                    name: "model".into(),
+                    labels: vec!["alpha".into(), "a much longer model name 界".into()],
+                    selected,
+                    ..Reel::default()
+                },
+                Reel {
+                    name: "effort".into(),
+                    labels: ["low", "medium", "high"].map(String::from).into(),
+                    selected: 1 + selected % 2,
+                    path: Some(if selected % 2 == 0 { "R" } else { "L" }.into()),
+                    from: Some(if selected % 2 == 0 { 0 } else { 2 }),
+                    ..Reel::default()
+                },
+            ];
+            record
+        };
+        for size in [(100, 24), (44, 12), (30, 10)] {
+            for wide in [false, true] {
+                let mut stage = Stage::default();
+                let mut vt = Terminal::new(size.0, size.1);
+                vt.ambiguous_wide = wide;
+                vt.feed(super::super::ENTER);
+                let mut previous: Option<Frame> = None;
+                for tick in 0..60u64 {
+                    // Sessions arrive, decide again, and one is overridden.
+                    match tick {
+                        0 => stage.observe(&record("one", 0, 1)),
+                        8 => stage.observe(&record("two", 1, 2)),
+                        16 => stage.observe(&record("three", 0, 3)),
+                        30 => stage.observe(&record("one", 1, 4)),
+                        44 => {
+                            let mut over = record("two", 1, 5);
+                            over.state = State::Overridden;
+                            stage.observe(&over);
+                        }
+                        _ => {}
+                    }
+                    stage.advance();
+                    let frame = compose(size, Palette::plain(), &stage, &VecDeque::new(), None);
+                    vt.feed(&super::super::paint(previous.as_ref(), &frame));
+                    let mut clean = Terminal::new(size.0, size.1);
+                    clean.ambiguous_wide = wide;
+                    clean.feed(super::super::ENTER);
+                    clean.feed(&super::super::paint(None, &frame));
+                    assert_eq!(vt.text(), clean.text(), "{size:?} wide={wide} tick {tick}");
+                    previous = Some(frame);
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn immediate_lanes_settle_the_latest_draw_and_clear_on_override() {
         let mut stage = Stage {
             no_animation: true,
