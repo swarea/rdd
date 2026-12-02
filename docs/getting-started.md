@@ -108,6 +108,27 @@ draw on its instrument and lists recent decisions with their state.
 
 ## 8. Profiles
 
+```sh
+rdd configure claude          # answer a few questions, review, and write
+rdd configure opencode --show # which profile, what it draws, what happens next
+rdd configure pi --set 'effort_draws="every_request"'
+```
+
+`rdd configure` asks for the candidate models and their efforts, how
+efforts are chosen, how long a draw holds, whether effort and strategy
+are drawn again while the model is held, and the strategy mechanism,
+then shows the changes and the resulting behavior before it writes
+anything. OpenCode lists the models it offers here without a model
+request; Pi lists models only inside a session, so you type them as
+`provider/model`; Claude Code resolves aliases and exact IDs, and your
+access to them, only when it runs. The file stays an ordinary `rdd.json`:
+fields the questions do not cover, such as custom strategies, are kept,
+a value that would not validate is refused, and the file is replaced in
+one step. `--show` describes the profile, the candidates, how draws are
+held, what the next request does, and the presentation in effect.
+`--set FIELD=JSON` and `--unset FIELD` edit without questions. Use the
+same `--settings`, `--agent-dir`, or `--config-dir` as `rdd integrate`.
+
 Each integration reads `rdd.json` beside the agent's own configuration at
 sampling boundary, so edits apply without reinstalling. An active Pi or
 OpenCode session without a profile keeps its current model. Claude Code
