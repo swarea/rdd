@@ -1,5 +1,4 @@
 mod codex;
-#[cfg(unix)]
 pub mod codex_live;
 
 use std::ffi::{OsStr, OsString};

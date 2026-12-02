@@ -665,15 +665,7 @@ fn parse_live_control(mut args: impl Iterator<Item = OsString>) -> io::Result<Co
 }
 
 fn live_control(thread: Option<String>, action: &str, machine: bool) -> io::Result<i32> {
-    #[cfg(unix)]
-    return agent::codex_live::control(thread, action, machine);
-    #[cfg(not(unix))]
-    {
-        drop((thread, action, machine));
-        Err(invalid(
-            "codex-live requires Unix domain sockets on Linux or macOS",
-        ))
-    }
+    agent::codex_live::control(thread, action, machine)
 }
 
 fn parse_codex_live(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
@@ -769,15 +761,7 @@ fn codex_live(options: LiveOptions) -> io::Result<i32> {
         resume,
         native,
     } = options;
-    #[cfg(unix)]
-    return agent::codex_live::run(models, effort, policy, resume, native);
-    #[cfg(not(unix))]
-    {
-        drop((models, effort, policy, resume, native));
-        Err(invalid(
-            "codex-live requires Unix domain sockets on Linux or macOS",
-        ))
-    }
+    agent::codex_live::run(models, effort, policy, resume, native)
 }
 
 fn codex_catalog(machine: bool, native: &[OsString]) -> io::Result<i32> {
@@ -1160,7 +1144,7 @@ fn agents(machine: bool) -> io::Result<i32> {
                     "agent": row.id, "on_path": found(row), "startup": row.startup,
                     "saved_requests": row.resume, "in_session": row.session,
                     "subagents": row.subagents, "recovery": row.recovery,
-                    "experimental_live": cfg!(unix) && row.id == "codex",
+                    "experimental_live": row.id == "codex",
                 })
             })
             .collect::<Vec<_>>();
@@ -1182,7 +1166,7 @@ fn agents(machine: bool) -> io::Result<i32> {
                 if found(row) { "found" } else { "not found" },
                 mark(row.startup),
                 mark(row.resume),
-                if cfg!(unix) && row.id == "codex" {
+                if row.id == "codex" {
                     "codex-live"
                 } else {
                     cell(row.session)

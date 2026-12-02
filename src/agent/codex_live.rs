@@ -4,9 +4,8 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, SyncSender};
 use std::time::{Duration, Instant};
 
@@ -20,7 +19,9 @@ use crate::sample::{Agent, Catalog, Harness, Model, builtin_strategies};
 
 use super::{Forwarded, LivePolicy as Policy, codex::Page, invalid};
 
+mod process;
 mod socket;
+use process::{Process, Terminal};
 use socket::{Listener, Stream};
 
 /// Codex versions whose App Server protocol and remote TUI the relay was
@@ -80,19 +81,8 @@ pub fn run(
     if let Some(cwd) = &forwarded.directory {
         start.current_dir(cwd);
     }
-    #[cfg(target_os = "linux")]
-    // SAFETY: prctl is async-signal-safe and touches only the child.
-    unsafe {
-        // If RDD is killed outright, the App Server it owns ends too.
-        start.pre_exec(|| {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut server = Process(start.process_group(0).spawn()?, true);
-    let upstream = wait_socket(&mut server.0, &interrupts, Some(STARTUP), || {
+    let mut server = Process::server(start)?;
+    let upstream = wait_socket(&mut server, &interrupts, Some(STARTUP), || {
         Stream::connect(&server_path)
     })?;
     // A cold App Server can be slow to answer its first handshake as well.
@@ -113,9 +103,9 @@ pub fn run(
         start.arg(id);
     }
     let _terminal = Terminal::capture();
-    let mut tui = Process(start.spawn()?, false);
+    let mut tui = Process::tui(start)?;
     // The TUI may first ask about onboarding or trust, so wait while it runs.
-    let downstream = wait_socket(&mut tui.0, &interrupts, None, || {
+    let downstream = wait_socket(&mut tui, &interrupts, None, || {
         listener.accept().map(|(socket, _)| socket)
     })?;
     drop(listener);
@@ -141,7 +131,7 @@ pub fn run(
         &mut downstream,
         &mut state,
         &control,
-        &mut tui.0,
+        &mut tui,
         &interrupts,
     );
     let _ = downstream.close(None);
@@ -151,7 +141,7 @@ pub fn run(
     // Closing the connection lets the native TUI unwind its terminal.
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
-        if let Some(status) = tui.0.try_wait()? {
+        if let Some(status) = tui.try_wait()? {
             // Codex suggests reconnecting to this bridge's socket, which is
             // gone once it closes. Name the command that resumes through RDD.
             if let Some(thread) = &state.last {
@@ -159,14 +149,9 @@ pub fn run(
                 let _ = writeln!(io::stderr(), "To continue with RDD, run: {resume}");
             }
             return relayed.map(|()| {
-                interrupts.status().map_or_else(
-                    || {
-                        status
-                            .code()
-                            .unwrap_or_else(|| 128 + status.signal().unwrap_or(1))
-                    },
-                    i32::from,
-                )
+                interrupts
+                    .status()
+                    .map_or_else(|| process::exit_code(status), i32::from)
             });
         }
         std::thread::sleep(POLL);
@@ -207,7 +192,7 @@ fn version(program: &Path) -> io::Result<String> {
 }
 
 fn wait_socket(
-    child: &mut Child,
+    child: &mut Process,
     interrupts: &Interrupts,
     limit: Option<Duration>,
     mut connect: impl FnMut() -> io::Result<Stream>,
@@ -261,7 +246,7 @@ fn relay(
     tui: &mut WebSocket<Stream>,
     state: &mut Relay,
     control: &Listener,
-    child: &mut Child,
+    child: &mut Process,
     interrupts: &Interrupts,
 ) -> io::Result<()> {
     while interrupts.status().is_none() && child.try_wait()?.is_none() {
@@ -331,19 +316,22 @@ struct Registration(Option<std::path::PathBuf>);
 impl Registration {
     fn new(control: &Path) -> Self {
         let file = journal::directory().and_then(|directory| {
-            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
             let live = directory.join("live");
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&live)
-                .ok()?;
+            let mut builder = std::fs::DirBuilder::new();
+            let mut options = std::fs::OpenOptions::new();
+            // Windows state directories are already private to the user.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+                builder.mode(0o700);
+                options.mode(0o600);
+            }
+            builder.recursive(true).create(&live).ok()?;
             let path = live.join(format!("{}.json", std::process::id()));
-            let mut file = std::fs::OpenOptions::new()
+            let mut file = options
                 .write(true)
                 .create(true)
                 .truncate(true)
-                .mode(0o600)
                 .open(&path)
                 .ok()?;
             let entry = json!({"pid": std::process::id(), "control": control});
@@ -393,7 +381,7 @@ pub fn control(thread: Option<String>, action: &str, machine: bool) -> io::Resul
             continue;
         };
         // A bridge that ended without cleaning up leaves a stale entry.
-        if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 {
+        if !u32::try_from(pid).is_ok_and(process::alive) {
             let _ = std::fs::remove_file(&path);
             continue;
         }
@@ -576,52 +564,6 @@ fn send(socket: &mut WebSocket<Stream>, message: Message) -> io::Result<()> {
         written = socket.flush();
     }
     written.map_err(|_| io::Error::other("Codex connection stopped accepting messages"))
-}
-
-struct Process(Child, bool);
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        if self.0.try_wait().ok().flatten().is_some() {
-            return;
-        }
-        if self.1 {
-            // The App Server is the leader of a group created by this invocation.
-            unsafe { libc::kill(-(self.0.id() as libc::pid_t), libc::SIGTERM) };
-            for _ in 0..20 {
-                if self.0.try_wait().ok().flatten().is_some() {
-                    return;
-                }
-                std::thread::sleep(POLL);
-            }
-            unsafe { libc::kill(-(self.0.id() as libc::pid_t), libc::SIGKILL) };
-        } else {
-            let _ = self.0.kill();
-            let _ = io::stderr().write_all(b"\x1b[?2026l\x1b[?2004l\x1b[?1049l\x1b[?25h");
-        }
-        let _ = self.0.wait();
-    }
-}
-
-struct Terminal(Option<libc::termios>);
-
-impl Terminal {
-    fn capture() -> Self {
-        let mut state = std::mem::MaybeUninit::uninit();
-        // stdin belongs to the same terminal as the native TUI.
-        Self(unsafe {
-            (libc::tcgetattr(libc::STDIN_FILENO, state.as_mut_ptr()) == 0)
-                .then(|| state.assume_init())
-        })
-    }
-}
-
-impl Drop for Terminal {
-    fn drop(&mut self) {
-        if let Some(state) = &self.0 {
-            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, state) };
-        }
-    }
 }
 
 type Settings = (String, Option<String>);
@@ -1491,13 +1433,30 @@ fn resume_command(
 }
 
 /// Quote a word for a POSIX shell when it needs it.
+/// Quote a word for the user's shell: POSIX shells on Unix and PowerShell,
+/// which Codex uses by default, on Windows.
 fn quote(word: &str) -> String {
+    #[cfg(unix)]
+    let safe: &[u8] = b"-_./=:,@%+";
+    #[cfg(windows)]
+    let safe: &[u8] = b"-_./=:,\\";
     if !word.is_empty()
         && word
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_./=:,@%+".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || safe.contains(&b))
     {
         word.to_owned()
+    } else if cfg!(windows) {
+        // PowerShell treats typographic single quotes as quotes too.
+        let mut quoted = String::from("'");
+        for c in word.chars() {
+            if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+                quoted.push(c);
+            }
+            quoted.push(c);
+        }
+        quoted.push('\'');
+        quoted
     } else {
         format!("'{}'", word.replace('\'', "'\\''"))
     }
@@ -1722,10 +1681,27 @@ mod tests {
                 policy,
                 &["--config".into(), "model_provider=\"it's\"".into()]
             ),
-            format!(
-                "rdd codex-live --resume {main} --model a --model 'b c' --effort high --every 2 --min-interval 60 -- --config 'model_provider=\"it'\\''s\"'"
-            )
+            if cfg!(windows) {
+                format!(
+                    "rdd codex-live --resume {main} --model a --model 'b c' --effort high --every 2 --min-interval 60 -- --config 'model_provider=\"it''s\"'"
+                )
+            } else {
+                format!(
+                    "rdd codex-live --resume {main} --model a --model 'b c' --effort high --every 2 --min-interval 60 -- --config 'model_provider=\"it'\\''s\"'"
+                )
+            }
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_resume_hints_quote_for_powershell() {
+        assert_eq!(quote(r"C:\work\rdd"), r"C:\work\rdd");
+        assert_eq!(
+            quote(r"C:\work\Native 작업 tree"),
+            r"'C:\work\Native 작업 tree'"
+        );
+        assert_eq!(quote("it\u{2019}s $HOME"), "'it\u{2019}\u{2019}s $HOME'");
     }
 
     #[test]

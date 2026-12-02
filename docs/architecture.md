@@ -63,7 +63,7 @@ native session ends. When a native model selection takes priority or a
 sampler fails, the host runs with its own settings. A held draw is checked
 against the currently authorized pool before it is reused.
 
-The Codex relay owns the App Server process and two Unix sockets. It sees
+The Codex relay owns the App Server process and two local sockets. It sees
 thread state and provider IDs on the native session connection, uses
 separate request IDs for inventory queries, and forwards ordinary RPC
 messages in order per direction.
