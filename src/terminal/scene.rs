@@ -5,6 +5,7 @@ use super::dial::{Dial, View};
 use super::dice::{self, Roll};
 use super::galton::{self, Fall};
 use super::view::{Frame, Palette, Reel, clean_label, clip, place, visible};
+use super::walk::{self, Step};
 
 /// How long settled dice stay visible before the instrument they enable.
 const DICE_HOLD: f64 = 0.8;
@@ -58,6 +59,70 @@ impl LeadView {
     }
 }
 
+/// An instrument that decides an ordered dimension after the reels, from a
+/// recorded path: a Galton board or a walk step.
+enum Board {
+    Galton(galton::View),
+    Walk(walk::View),
+}
+
+impl Board {
+    fn stop(&self) -> f64 {
+        match self {
+            Self::Galton(board) => board.stop(),
+            Self::Walk(walk) => walk.stop(),
+        }
+    }
+
+    fn delay(&self) -> f64 {
+        match self {
+            Self::Galton(board) => board.delay(),
+            Self::Walk(walk) => walk.delay(),
+        }
+    }
+
+    fn key(&self) -> Option<u8> {
+        match self {
+            Self::Galton(board) => board.key(),
+            Self::Walk(walk) => walk.key(),
+        }
+    }
+
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Galton(board) => board.title(),
+            Self::Walk(walk) => walk.title(),
+        }
+    }
+
+    fn held(&self) -> bool {
+        match self {
+            Self::Galton(board) => board.held(),
+            Self::Walk(walk) => walk.held(),
+        }
+    }
+
+    fn selected_label(&self) -> String {
+        match self {
+            Self::Galton(board) => board.selected_label(),
+            Self::Walk(walk) => walk.selected_label(),
+        }
+    }
+
+    fn frame(
+        &self,
+        size: (u16, u16),
+        elapsed: Option<f64>,
+        palette: Palette,
+        observing: bool,
+    ) -> Frame {
+        match self {
+            Self::Galton(board) => board.frame(size, elapsed, palette, observing),
+            Self::Walk(walk) => walk.frame(size, elapsed, palette, observing),
+        }
+    }
+}
+
 pub struct Strip {
     pub key: u8,
     pub title: &'static str,
@@ -76,6 +141,8 @@ pub struct Exhibit {
     pub dice: Option<Roll>,
     /// A Galton board, presented on its own.
     pub board: Option<Fall>,
+    /// A walk step, presented in a board's place.
+    pub walk: Option<Step>,
     /// A capsule pool, in place of a card for a pooled strategy.
     pub pool: Option<Pool>,
     /// An instrument that settles before everything else starts.
@@ -91,7 +158,7 @@ pub struct Scene {
     card: Option<card::View>,
     pool: Option<capsules::View>,
     dice: Option<dice::View>,
-    board: Option<galton::View>,
+    board: Option<Board>,
     strategy_reel: Option<Reel>,
     observing: bool,
 }
@@ -107,7 +174,7 @@ impl Scene {
         let lead_end = lead.as_ref().map_or(0.0, |lead| lead.stop() + LEAD_HOLD);
         // Give a strategy reel its own stage after the board so it stays
         // visible through its full motion even in a narrow pane.
-        let strategy = if exhibit.board.is_some()
+        let strategy = if (exhibit.board.is_some() || exhibit.walk.is_some())
             && exhibit
                 .strips
                 .last()
@@ -132,7 +199,14 @@ impl Scene {
             .fold(0.0, f64::max);
         // A board decides a dimension that depends on the reels, so its ball
         // drops once they settle, and what follows waits for its landing.
-        let board = exhibit.board.map(|fall| galton::View::new(fall, delay));
+        let board = exhibit
+            .board
+            .map(|fall| Board::Galton(galton::View::new(fall, delay)))
+            .or_else(|| {
+                exhibit
+                    .walk
+                    .map(|step| Board::Walk(walk::View::new(step, delay)))
+            });
         let delay = board
             .as_ref()
             .map_or(delay, |board| board.stop() + BOARD_HOLD);
@@ -353,7 +427,7 @@ impl Scene {
     fn follow_delay(&self) -> f64 {
         self.board
             .as_ref()
-            .map(galton::View::delay)
+            .map(Board::delay)
             .or_else(|| self.successor_delay())
             .unwrap_or(0.0)
     }

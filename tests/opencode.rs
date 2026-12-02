@@ -692,3 +692,87 @@ fn a_model_pool_deals_its_composition_through_the_extension_protocol() {
         );
     }
 }
+
+#[test]
+fn a_walk_steps_one_level_from_the_retained_effort_held_or_not() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    let models =
+        r#""models":[{"provider":"fixture","model":"m1","efforts":["low","thinking","max"]}]"#;
+    for host in ["pi", "opencode"] {
+        // Pi keeps its own order of thinking levels; OpenCode takes the
+        // order the profile lists.
+        let order = if host == "pi" {
+            ["max", "low", "thinking"]
+        } else {
+            ["low", "thinking", "max"]
+        };
+        let labels = json!(order);
+        for (rules, held) in [
+            (
+                r#""draw_every_requests":0,"effort_draws":"every_request","#,
+                true,
+            ),
+            ("", false),
+        ] {
+            std::fs::write(
+                &profile,
+                format!(r#"{{{rules}"effort_policy":"walk",{models}}}"#),
+            )
+            .unwrap();
+            for (from, previous) in order.iter().enumerate() {
+                let mut catalog = snapshot(false, Value::Null);
+                catalog["requests_since"] = json!(1);
+                catalog["retained"] =
+                    json!({"provider":"fixture","model":"m1","effort":previous,"strategy":null});
+                let mut seen = std::collections::BTreeSet::new();
+                for _ in 0..30 {
+                    let value = decision(&draw(host, &profile, catalog.clone()));
+                    assert_eq!(value.get("held").is_some(), held, "{host}: {value}");
+                    let reel = value["dimensions"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|item| item["name"] == "effort")
+                        .unwrap()
+                        .clone();
+                    assert_eq!(reel["labels"], labels, "{host}");
+                    assert_eq!(reel["from"], json!(from), "{host}");
+                    let selected = reel["selected"].as_u64().unwrap() as usize;
+                    let up = reel["path"] == "R";
+                    assert!(up || reel["path"] == "L");
+                    let expected = if up {
+                        (from + 1).min(2)
+                    } else {
+                        from.saturating_sub(1)
+                    };
+                    assert_eq!(selected, expected, "{host}: {value}");
+                    assert_eq!(value["effort"], labels[selected]);
+                    seen.insert(selected);
+                }
+                assert_eq!(seen.len(), 2, "{host} from {previous}: {seen:?}");
+            }
+        }
+        // A previous effort the model no longer offers starts afresh.
+        let mut catalog = snapshot(false, Value::Null);
+        catalog["retained"] =
+            json!({"provider":"fixture","model":"m1","effort":"gone","strategy":null});
+        let value = decision(&draw(host, &profile, catalog));
+        let reel = value["dimensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == "effort")
+            .unwrap()
+            .clone();
+        assert!(
+            reel.get("from").is_none() && reel.get("path").is_none(),
+            "{host}: {value}"
+        );
+    }
+    // OpenCode variants need an explicit order for a walk.
+    std::fs::write(&profile, r#"{"effort_policy":"walk"}"#).unwrap();
+    let output = draw("opencode", &profile, snapshot(false, Value::Null));
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("effort_policy walk"));
+}

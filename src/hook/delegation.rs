@@ -36,6 +36,43 @@ struct Picked {
     effort: usize,
     efforts: Vec<Option<String>>,
     fall: Vec<bool>,
+    /// The effort a walk stepped from.
+    from: Option<usize>,
+}
+
+/// Choose among a model's `efforts` by `policy`. An ordered policy takes
+/// them in Claude Code's order, from low to max; a walk steps from the
+/// `previous` effort when the model still offers it. Returns the chosen
+/// position, the path that decided it, and where a walk started.
+fn choose_effort(
+    policy: EffortPolicy,
+    rng: &mut ChaCha8Rng,
+    efforts: &mut [Option<String>],
+    previous: Option<&Option<String>>,
+) -> (usize, Vec<bool>, Option<usize>) {
+    if policy.ordered() && efforts.len() > 1 {
+        efforts.sort_by_key(|effort| {
+            EFFORTS
+                .iter()
+                .position(|level| Some(*level) == effort.as_deref())
+        });
+    }
+    let from = previous.and_then(|previous| efforts.iter().position(|effort| effort == previous));
+    match (policy, efforts.len(), from) {
+        (EffortPolicy::Galton, 2.., _) => {
+            let fall: Vec<bool> = (1..efforts.len()).map(|_| rng.random::<bool>()).collect();
+            (crate::galton::bin(&fall), fall, None)
+        }
+        (EffortPolicy::Walk, 2.., Some(from)) => {
+            let up = rng.random::<bool>();
+            (
+                crate::sample::step(from, up, efforts.len()),
+                vec![up],
+                Some(from),
+            )
+        }
+        _ => (rng.random_range(0..efforts.len()), Vec::new(), None),
+    }
 }
 
 impl Pool {
@@ -153,7 +190,7 @@ impl Pool {
 
     /// Select a model uniformly, then an effort within that model. A Galton
     /// board takes the efforts in Claude Code's order, from low to max.
-    fn select(&self, seed: u64, used: &[String]) -> Picked {
+    fn select(&self, seed: u64, used: &[String], prior: Option<(&str, &Option<String>)>) -> Picked {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
         // Without capsules or a pool in use, the even draw of earlier
         // versions, seed for seed.
@@ -162,26 +199,18 @@ impl Pool {
         } else {
             crate::sample::draw_capsule(&mut rng, &self.left(used))
         };
-        let mut efforts = self.models.values().nth(model).unwrap().clone();
-        if self.policy == EffortPolicy::Galton && efforts.len() > 1 {
-            efforts.sort_by_key(|effort| {
-                EFFORTS
-                    .iter()
-                    .position(|level| Some(*level) == effort.as_deref())
-            });
-            let fall: Vec<bool> = (1..efforts.len()).map(|_| rng.random::<bool>()).collect();
-            return Picked {
-                model,
-                effort: crate::galton::bin(&fall),
-                efforts,
-                fall,
-            };
-        }
+        let (name, efforts) = self.models.iter().nth(model).unwrap();
+        let mut efforts = efforts.clone();
+        let previous = prior
+            .filter(|(model, _)| model == name)
+            .map(|(_, effort)| effort);
+        let (effort, fall, from) = choose_effort(self.policy, &mut rng, &mut efforts, previous);
         Picked {
             model,
-            effort: rng.random_range(0..efforts.len()),
+            effort,
             efforts,
-            fall: Vec::new(),
+            fall,
+            from,
         }
     }
 
@@ -192,20 +221,11 @@ impl Pool {
         &self,
         model: &str,
         seed: u64,
+        previous: Option<&Option<String>>,
     ) -> Option<(Option<String>, Option<Dimension>)> {
         let mut efforts = self.models.get(model)?.clone();
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        let (effort, fall) = if self.policy == EffortPolicy::Galton && efforts.len() > 1 {
-            efforts.sort_by_key(|effort| {
-                EFFORTS
-                    .iter()
-                    .position(|level| Some(*level) == effort.as_deref())
-            });
-            let fall: Vec<bool> = (1..efforts.len()).map(|_| rng.random::<bool>()).collect();
-            (crate::galton::bin(&fall), fall)
-        } else {
-            (rng.random_range(0..efforts.len()), Vec::new())
-        };
+        let (effort, fall, from) = choose_effort(self.policy, &mut rng, &mut efforts, previous);
         let dimension = (efforts.len() > 1).then(|| Dimension {
             name: "effort".into(),
             labels: efforts
@@ -216,6 +236,7 @@ impl Pool {
             weights: None,
             total: None,
             path: crate::journal::path(&fall),
+            from,
             capsules: None,
         });
         Some((efforts[effort].clone(), dimension))
@@ -236,8 +257,19 @@ impl Pool {
         seed: u64,
         used: Option<&[String]>,
     ) -> (String, Option<String>, Vec<Dimension>, Option<Vec<String>>) {
+        self.deal_after(seed, used, None)
+    }
+
+    /// Draw like `deal`; a walk steps from `prior`'s effort when the same
+    /// model is drawn again.
+    pub fn deal_after(
+        &self,
+        seed: u64,
+        used: Option<&[String]>,
+        prior: Option<(&str, &Option<String>)>,
+    ) -> (String, Option<String>, Vec<Dimension>, Option<Vec<String>>) {
         let left = self.left(used.unwrap_or_default());
-        let picked = self.select(seed, used.unwrap_or_default());
+        let picked = self.select(seed, used.unwrap_or_default(), prior);
         let model = self.models.keys().nth(picked.model).unwrap();
         let mut dimensions = self.dimensions(&picked);
         let full = self.full();
@@ -277,6 +309,7 @@ impl Pool {
                 weights: None,
                 total: None,
                 path: None,
+                from: None,
                 capsules: None,
             });
         }
@@ -292,6 +325,7 @@ impl Pool {
                 weights: None,
                 total: None,
                 path: crate::journal::path(&picked.fall),
+                from: picked.from,
                 capsules: None,
             });
         }

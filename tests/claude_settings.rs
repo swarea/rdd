@@ -811,3 +811,58 @@ fn claude_code_requests_deal_models_from_a_pool_and_subagents_draw_by_weight() {
         )
     );
 }
+
+#[test]
+fn claude_requests_walk_from_the_retained_effort_in_claude_order() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    let draw = |request: Value| {
+        let mut child = rdd()
+            .arg("__claude-draw")
+            .arg(&profile)
+            .arg("--session-policy")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), &request).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    for rules in [
+        r#""draw_every_requests":0,"effort_draws":"every_request","#,
+        "",
+    ] {
+        std::fs::write(
+            &profile,
+            format!(
+                r#"{{"requests":"sample","effort_policy":"walk",{rules}
+                    "models":[{{"model":"sonnet","efforts":["max","low","high"]}}]}}"#
+            ),
+        )
+        .unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..30 {
+            let value = draw(json!({
+                "force": false, "requests_since": 1,
+                "retained": {"model": "sonnet", "effort": "high", "strategy": null}
+            }));
+            let reel = value["dimensions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["name"] == "effort")
+                .unwrap()
+                .clone();
+            // Claude Code's order, low to max; the walk starts at high.
+            assert_eq!(reel["labels"], json!(["low", "high", "max"]));
+            assert_eq!(reel["from"], json!(1));
+            let effort = value["effort"].as_str().unwrap();
+            assert!(["low", "max"].contains(&effort), "{value}");
+            assert_eq!(reel["path"], if effort == "max" { "R" } else { "L" });
+            seen.insert(effort.to_owned());
+        }
+        assert_eq!(seen.len(), 2);
+    }
+}

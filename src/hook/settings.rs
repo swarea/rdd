@@ -249,10 +249,12 @@ impl Profile {
         {
             holds.push_str("Its strategy is drawn again for every request. ");
         }
-        let efforts = if self.effort_policy == crate::sample::EffortPolicy::Galton {
-            "Efforts fall on a Galton board. "
-        } else {
-            ""
+        let efforts = match self.effort_policy {
+            crate::sample::EffortPolicy::Uniform => "",
+            crate::sample::EffortPolicy::Galton => "Efforts fall on a Galton board. ",
+            crate::sample::EffortPolicy::Walk => {
+                "A model's effort walks one level up or down from its last. "
+            }
         };
         let models = crate::integrate::model_capsules(
             self.models.iter().map(|model| model.capsules),
@@ -592,8 +594,11 @@ pub fn draw_request(profile: &Path, session_policy: bool, named: bool) -> io::Re
         let mut dimensions = Vec::new();
         // The model stays; its effort is drawn again among those it offers.
         if effort_each
-            && let Some((effort, dimension)) =
-                pool.draw_effort(&held.model, crate::entropy::random_seed()?)
+            && let Some((effort, dimension)) = pool.draw_effort(
+                &held.model,
+                crate::entropy::random_seed()?,
+                Some(&held.effort),
+            )
         {
             answer["effort"] = json!(effort);
             dimensions.extend(dimension);
@@ -631,8 +636,16 @@ pub fn draw_request(profile: &Path, session_policy: bool, named: bool) -> io::Re
         return output.flush().map(|()| 0);
     }
     let seed = crate::entropy::random_seed()?;
-    let (model, effort, mut dimensions, used) =
-        pool.deal(seed, profile.model_deck.then_some(&request.models_used[..]));
+    // A walk continues from the effort last drawn for the same model.
+    let prior = request
+        .retained
+        .as_ref()
+        .map(|held| (held.model.as_str(), &held.effort));
+    let (model, effort, mut dimensions, used) = pool.deal_after(
+        seed,
+        profile.model_deck.then_some(&request.models_used[..]),
+        prior,
+    );
     let mut answer = json!({
         "model": model, "effort": effort, "seed": seed.to_string(),
     });

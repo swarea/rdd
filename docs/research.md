@@ -367,24 +367,57 @@ stochastic configuration helps or hurts development work.
   [OpenCode provider registry](https://github.com/anomalyco/opencode/blob/v2.4.1/packages/core/src/provider.ts)
   · [Pi model configuration](https://docs.pi.dev/latest/models)
 
+## Effort walks
+
+`effort_policy: walk` implements a bounded random walk over a model's
+ordered efforts. From effort $i$ of $n$, a fair coin steps to $i - 1$ or
+$i + 1$, and a step that would leave the range stays at $i$. The
+transition matrix is symmetric, hence doubly stochastic, so the uniform
+distribution is stationary; the end states hold with probability 1/2,
+which makes the chain aperiodic. The walk starts from a uniform draw,
+so every request's effort is exactly uniform, not only in the limit,
+and an effort repeats the previous one with probability $1/n$, as with
+independent uniform draws. Galton efforts change the mixture; the walk
+keeps it and changes the temporal structure.
+
+Exact values for four efforts over eight requests on one model, from
+`scripts/effort-sequences.py`:
+
+| Property | Uniform | Galton | Walk |
+| --- | --- | --- | --- |
+| Share of the lowest effort | 0.250 | 0.125 | 0.250 |
+| Immediate repeats | 1.750 | 2.188 | 1.750 |
+| Mean levels moved per request | 1.250 | 0.938 | 0.750 |
+| Moves of two or more levels | 2.625 | 1.531 | 0 |
+| Distinct efforts | 3.600 | 3.266 | 3.121 |
+| Both ends reached | 0.804 | 0.413 | 0.344 |
+| Lag-1 correlation | 0 | 0 | 0.700 |
+| Lag-3 correlation | 0 | 0 | 0.350 |
+
+Consecutive efforts have correlation 1/2, 7/10, and 4/5 for $n$ = 3, 4,
+and 5; at longer lags it decays roughly as $\cos(\pi/n)^k$, the chain's
+second-largest eigenvalue. Over 800 sessions of eight requests, RDD's Pi
+sampler, called with each request's previous effort as the extension
+sends it, measured every row within sampling error of these values and
+never moved two levels.
+
+The walk's state is the effort last drawn for the same model, which each
+host already keeps for held draws: Pi and OpenCode send the retained
+decision, the Claude Code request module its conversation's draw, and
+Codex live its thread's selection. Applied at real request boundaries,
+three things depart from the chain above. A different model ends the
+walk, because its efforts are another ordered set, so with several
+models the effort sequence is a walk only between consecutive draws of
+the same model. A native effort change is not a step: the walk continues
+from the effort RDD last drew, so after an override the realized
+sequence can contain a jump the chain never makes. A previous effort the
+model no longer offers, for example under a lower native effort cap,
+restarts the walk from a uniform draw. Claude Code's subagent hook has no
+state, so subagents always start fresh.
+
 ## Policies considered
 
-Two further policies were analyzed before deciding whether to add them.
-
-**A bounded random walk over efforts.** From effort $i$ of $n$ in a
-model's order, step to $i - 1$ or $i + 1$ with probability $1/2$ each,
-staying put where a step would leave the range. The transition matrix is
-symmetric, hence doubly stochastic, so the long-run distribution is
-uniform, the same as independent uniform draws, and the chance that an
-effort repeats the previous one is also $1/n$ in both. What changes is
-the dependence between requests: the walk never moves more than one
-level, while independent draws jump two or more levels with probability
-3/8 for $n = 4$; consecutive efforts have correlation 1/2, 7/10, and 4/5
-for $n$ = 3, 4, and 5, against 0, and at longer lags the correlation
-falls off as $\cos(\pi/n)^k$, the walk's second-largest eigenvalue. The walk therefore offers a different temporal
-structure, not a different mixture, and needs the previous effort, which
-a new model with other efforts does not have. It is not implemented;
-Galton efforts remain the policy that changes the mixture.
+A further policy was analyzed before deciding whether to add it.
 
 **Random hold lengths.** Redrawing at each eligible request boundary
 with probability $q$ gives geometric hold lengths with mean $1/q$ and

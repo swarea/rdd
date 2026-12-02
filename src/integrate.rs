@@ -333,14 +333,15 @@ impl Profile {
             return Err(invalid("model_deck needs at least two models"));
         }
         // OpenCode variants are provider-defined names with no common order,
-        // so the profile supplies the order a Galton board uses.
+        // so the profile supplies the order a Galton board or walk uses.
         if host == Host::OpenCode
-            && self.effort_policy == crate::sample::EffortPolicy::Galton
+            && self.effort_policy.ordered()
             && (self.models.is_empty() || self.models.iter().any(|model| model.efforts.is_none()))
         {
-            return Err(invalid(
-                "with effort_policy galton, list each OpenCode model's efforts in the order to use",
-            ));
+            return Err(invalid(format!(
+                "with effort_policy {}, list each OpenCode model's efforts in the order to use",
+                self.effort_policy.name()
+            )));
         }
         Ok(())
     }
@@ -378,8 +379,14 @@ impl Profile {
         if self.effort_draws == Lifetime::EveryRequest {
             summary.push_str(". A held model takes a new effort for every request");
         }
-        if self.effort_policy == crate::sample::EffortPolicy::Galton {
-            summary.push_str(". Efforts fall on a Galton board");
+        match self.effort_policy {
+            crate::sample::EffortPolicy::Uniform => {}
+            crate::sample::EffortPolicy::Galton => {
+                summary.push_str(". Efforts fall on a Galton board")
+            }
+            crate::sample::EffortPolicy::Walk => {
+                summary.push_str(". A model's effort walks one level up or down from its last")
+            }
         }
         match self.draw_every_requests {
             Some(0) => summary.push_str(". Draws once per session"),
@@ -500,6 +507,7 @@ pub(crate) fn model_dimension(
             weights: Some(left),
             total: Some(total),
             path: None,
+            from: None,
             capsules: Some(full),
         })
     } else if full.iter().any(|&count| count != 1) {
@@ -510,6 +518,7 @@ pub(crate) fn model_dimension(
             weights: Some(full),
             total: Some(total),
             path: None,
+            from: None,
             capsules: None,
         })
     } else {
@@ -700,8 +709,7 @@ impl Snapshot {
                 let mut model = available.swap_remove(index).model(
                     host,
                     candidate.efforts.as_deref(),
-                    host == Host::OpenCode
-                        && profile.effort_policy == crate::sample::EffortPolicy::Galton,
+                    host == Host::OpenCode && profile.effort_policy.ordered(),
                 )?;
                 model.capsules = candidate.capsules;
                 models.push(model);
@@ -757,6 +765,16 @@ pub fn draw(host: Host, path: &Path, named: bool) -> io::Result<i32> {
     let elapsed = snapshot.elapsed_seconds;
     let snapshot_requests = snapshot.requests_since;
     let retained = snapshot.retained.take();
+    // A walk continues from the effort last drawn for the same model, whether
+    // or not the draw is still held.
+    let prior = retained.as_ref().and_then(|held| {
+        held.effort
+            .clone()
+            .map(|effort| (format!("{}/{}", held.provider, held.model), effort))
+    });
+    let prior = prior
+        .as_ref()
+        .map(|(model, effort)| crate::sample::Prior { model, effort });
     let dealt = std::mem::take(&mut snapshot.dealt);
     let models_used = std::mem::take(&mut snapshot.models_used);
     // Validate the profile and scope before honoring the interval. A held
@@ -794,7 +812,11 @@ pub fn draw(host: Host, path: &Path, named: bool) -> io::Result<i32> {
             })
         {
             let seed = crate::entropy::random_seed()?;
-            let (effort, fall) = catalog.draw_effort(model, seed);
+            let from = prior.and_then(|prior| prior.position(model));
+            let (effort, fall) = catalog.draw_effort(model, seed, from);
+            let from = from.filter(|_| {
+                !fall.is_empty() && profile.effort_policy == crate::sample::EffortPolicy::Walk
+            });
             if let Some(effort) = effort {
                 answer["effort"] = serde_json::json!(model.efforts[effort].id);
                 answer["effort_seed"] = serde_json::json!(seed.to_string());
@@ -810,6 +832,7 @@ pub fn draw(host: Host, path: &Path, named: bool) -> io::Result<i32> {
                         weights: None,
                         total: None,
                         path: crate::journal::path(&fall),
+                        from,
                         capsules: None,
                     });
                 }
@@ -877,7 +900,7 @@ pub fn draw(host: Host, path: &Path, named: bool) -> io::Result<i32> {
         };
         let left = catalog.models_left(0, used);
         let draw = catalog
-            .deal_models(crate::entropy::random_seed()?, &dealt, used)
+            .deal_after(crate::entropy::random_seed()?, &dealt, used, prior)
             .ok_or_else(|| invalid(format!("no eligible {} configurations", host.label())))?;
         // The extension reports the applied state with these reels.
         let mut dimensions = crate::journal::dimensions(&draw);
@@ -973,6 +996,7 @@ pub(crate) fn deck(
             weights: None,
             total: Some(total),
             path: None,
+            from: None,
             capsules: None,
         },
         after,
@@ -1011,6 +1035,7 @@ fn pool(
             weights: Some(left),
             total: Some(total as usize),
             path: None,
+            from: None,
             capsules: Some(
                 catalog
                     .strategies

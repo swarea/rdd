@@ -74,6 +74,16 @@ pub fn examples() -> Vec<(&'static str, Exhibit)> {
             ),
         ),
         (
+            "PREVIEW / EFFORT WALK",
+            base(
+                json!([
+                    {"name": "effort", "labels": efforts, "selected": 2, "path": "R", "from": 1},
+                    {"name": "strategy", "labels": strategies, "selected": 0},
+                ]),
+                json!({"model": "Merlin", "effort": "High", "strategy": "Direct"}),
+            ),
+        ),
+        (
             "PREVIEW / DECK",
             base(
                 json!([

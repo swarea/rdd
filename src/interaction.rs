@@ -88,5 +88,6 @@ pub fn recovery(draw: &wheel::Draw<'_>) -> Exhibit {
             labels: sectors.iter().map(|sector| sector.label.clone()).collect(),
             weights: sectors.iter().map(|sector| sector.weight).collect(),
         }),
+        walk: None,
     }
 }
