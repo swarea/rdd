@@ -115,6 +115,10 @@ pub struct Glyphs {
     pub card_back: &'static str,
     pub hatch: char,
     pub history_keys: &'static str,
+    pub peg: char,
+    pub ball: char,
+    /// Bar fills from one eighth to a full cell.
+    pub bars: [&'static str; 8],
 }
 
 pub const UNICODE: Glyphs = Glyphs {
@@ -137,6 +141,9 @@ pub const UNICODE: Glyphs = Glyphs {
     card_back: "░",
     hatch: '╱',
     history_keys: "↑↓",
+    peg: '·',
+    ball: '●',
+    bars: ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"],
 };
 
 /// For terminals and fonts without box drawing or symbols.
@@ -160,6 +167,9 @@ pub const ASCII: Glyphs = Glyphs {
     card_back: ":",
     hatch: '/',
     history_keys: "Up/Down",
+    peg: '.',
+    ball: 'o',
+    bars: [" ", " ", " ", "#", "#", "#", "#", "#"],
 };
 
 thread_local! {

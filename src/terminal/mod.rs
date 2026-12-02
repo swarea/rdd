@@ -1,6 +1,7 @@
 mod card;
 mod dial;
 mod dice;
+mod galton;
 mod platform;
 mod preferences;
 mod scene;
@@ -17,6 +18,7 @@ use crate::interrupt::Interrupts;
 pub use card::Card;
 pub use dial::Dial;
 pub use dice::Roll;
+pub use galton::Fall;
 use preferences::{Preferences, Speed};
 use scene::Scene;
 pub use scene::{Exhibit, Strip};
