@@ -240,7 +240,11 @@ deals a new card for every prompt even while `draw_every_requests` or
 `min_interval_seconds` holds the model. `strategies` replaces the
 built-in cards and `strategy_deck` deals them without repeats within a
 conversation, as for Pi and OpenCode. A card leaves the deck once its
-guidance reaches a model request. A root turn whose prompt the module
+guidance reaches a model request, even if you then cancel that request;
+a prompt cancelled or refused before any model request leaves the deck
+as it was and records nothing. An interrupted prompt keeps its card in
+the transcript, so the next prompt can carry two; the guidance asks the
+model to follow only the last, which is the current one. A root turn whose prompt the module
 did not see at submission draws model and effort only, and the journal
 records a strategy only for a request that carried its guidance, also
 when a native model choice then overrides the draw.

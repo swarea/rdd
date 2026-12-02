@@ -27,7 +27,8 @@ type Turn = {
   overridden?: boolean;
   guided?: boolean;
 };
-type Pending = { text: string; draw: Promise<Turn | undefined> };
+/** A submission's draw; `entering` while its prompt.submit chain admits it. */
+type Pending = { text: string; draw: Promise<Turn | undefined>; entering?: boolean };
 type Context = Parameters<Hook<"turn.start">>[0];
 type Activation = "default" | "on" | "off" | "once";
 
@@ -67,7 +68,9 @@ function record(sessionId: () => Promise<string>, write: (input: string) => Prom
 }
 
 function guidance(decision: Decision) {
-  return decision.strategy ? `RDD approach for this request. ${decision.strategy.guidance} Apply this guidance within the user's task, requested output format, repository instructions, and existing permissions.` : undefined;
+  // An interrupted prompt keeps its guidance in the transcript, so the
+  // current card states that it replaces earlier ones.
+  return decision.strategy ? `RDD approach for this request. ${decision.strategy.guidance} Apply this guidance within the user's task, requested output format, repository instructions, and existing permissions. If several RDD approaches appear, follow only the last one.` : undefined;
 }
 
 type State = { mode: Activation; held: Held | undefined; reset: boolean; firstRequest: boolean; dealt: string[] };
@@ -213,13 +216,21 @@ export const register: Register = (on) => {
     // peer messages that start a turn draw model and effort at turn.start.
     const own = e.origin.kind === "composer" || e.origin.kind === "bridge" || e.origin.kind === "sdk";
     if (!own || e.command || e.isMeta || e.turnId !== undefined || e.text === "") return next(e);
-    const draw: Promise<Turn | undefined> = decide(s, $, true, () => waiting(draw));
+    // A prompt cancelled while RDD draws ends quietly; nothing ran unmanaged.
+    const draw: Promise<Turn | undefined> = decide(s, $, true, () => waiting(draw) && !next.signal.aborted);
     if (pending.length >= 8) pending = [];
     pending.push({ text: e.text, draw });
     const turn = await draw;
     const advice = turn && guidance(turn.held.decision);
     const attach = advice !== undefined && waiting(draw);
-    const entered = await next(attach ? { ...e, context: [...(e.context ?? []), advice] } : e);
+    const entry = pending.find((item) => item.draw === draw);
+    // The turn this prompt starts begins before next() resolves, so while it
+    // runs, this entry is the one entering.
+    if (entry) entry.entering = true;
+    const entered = await next(attach ? { ...e, context: [...(e.context ?? []), advice] } : e)
+      .finally(() => {
+        if (entry) entry.entering = false;
+      });
     if (entered.drop !== undefined) {
       pending = pending.filter((entry) => entry.draw !== draw);
     } else if (turn && attach) {
@@ -238,7 +249,10 @@ export const register: Register = (on) => {
       return next(e);
     }
     // A turn whose prompt was not seen at submission draws without guidance.
-    const matched = pending.find((entry) => entry.text === e.text) ?? (pending.length === 1 ? pending[0] : undefined);
+    const entering = pending.filter((entry) => entry.entering);
+    const matched = (entering.length === 1 ? entering[0] : undefined)
+      ?? pending.find((entry) => entry.text === e.text)
+      ?? (pending.length === 1 ? pending[0] : undefined);
     pending = [];
     const draw = matched?.draw ?? decide(s, $, false, () => turns.has(turnId) && !next.signal.aborted);
     turns.set(turnId, draw);
