@@ -383,6 +383,19 @@ impl Profile {
     }
 }
 
+/// Where a host's profile lives, beside its own configuration.
+pub(crate) fn profile_path(host: Host, explicit: Option<PathBuf>) -> io::Result<PathBuf> {
+    Ok(host.directory(explicit)?.join("rdd.json"))
+}
+
+/// Validate a profile as its host would read it, and describe it.
+pub(crate) fn review(host: Host, value: &serde_json::Value) -> io::Result<String> {
+    let profile: Profile = serde_json::from_value(value.clone())
+        .map_err(|error| invalid(format!("invalid {} profile: {error}", host.label())))?;
+    profile.check(host)?;
+    Ok(profile.summary())
+}
+
 /// Validate a profile's custom strategy cards.
 pub(crate) fn check_strategies(strategies: &[Strategy]) -> io::Result<()> {
     if strategies.is_empty() || strategies.len() > 24 {

@@ -1,0 +1,752 @@
+//! `rdd configure`: show, edit, or build a host's profile step by step.
+//!
+//! The profile stays the ordinary `rdd.json` beside the host's own
+//! configuration. Edits change only the fields they name, are validated as
+//! the host would read them, and replace the file atomically.
+
+use std::fs;
+use std::io::{self, BufRead, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Map, Value, json};
+
+use crate::agent::invalid;
+use crate::integrate::Host;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Pi,
+    OpenCode,
+    Claude,
+}
+
+pub struct Options {
+    pub target: Target,
+    pub location: Option<PathBuf>,
+    pub show: bool,
+    pub set: Vec<(String, Value)>,
+    pub unset: Vec<String>,
+}
+
+impl Target {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "pi" => Some(Self::Pi),
+            "opencode" => Some(Self::OpenCode),
+            "claude" => Some(Self::Claude),
+            _ => None,
+        }
+    }
+
+    pub fn location_flag(self) -> &'static str {
+        match self {
+            Self::Pi => "--agent-dir",
+            Self::OpenCode => "--config-dir",
+            Self::Claude => "--settings",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pi => "Pi",
+            Self::OpenCode => "OpenCode",
+            Self::Claude => "Claude Code",
+        }
+    }
+
+    fn host(self) -> Option<Host> {
+        match self {
+            Self::Pi => Some(Host::Pi),
+            Self::OpenCode => Some(Host::OpenCode),
+            Self::Claude => None,
+        }
+    }
+
+    fn path(self, location: Option<PathBuf>) -> io::Result<PathBuf> {
+        match self.host() {
+            Some(host) => crate::integrate::profile_path(host, location),
+            None => crate::hook::settings::profile_path(location),
+        }
+    }
+
+    fn review(self, profile: &Value) -> io::Result<String> {
+        match self.host() {
+            Some(host) => crate::integrate::review(host, profile),
+            None => crate::hook::settings::review(profile),
+        }
+    }
+}
+
+pub fn run(options: Options) -> io::Result<i32> {
+    let target = options.target;
+    let path = target.path(options.location)?;
+    let current = read(&path)?;
+    let mut output = io::stdout().lock();
+    if options.show {
+        show(target, &path, &current, &mut output)?;
+        return Ok(0);
+    }
+    let mut next = current.clone();
+    if !options.set.is_empty() || !options.unset.is_empty() {
+        let fields = next.as_object_mut().expect("profiles are objects");
+        for (name, value) in options.set {
+            fields.insert(name, value);
+        }
+        for name in options.unset {
+            fields.remove(&name);
+        }
+        let summary = target.review(&next)?;
+        write(&path, &next)?;
+        writeln!(output, "{}\n{summary}", path.display())?;
+        return Ok(0);
+    }
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return Err(invalid(
+            "rdd configure asks questions in a terminal; use --show, --set, or --unset otherwise",
+        ));
+    }
+    let mut ask = Ask {
+        input: io::stdin().lock(),
+    };
+    eprintln!(
+        "{} profile: {}{}",
+        target.label(),
+        path.display(),
+        if path.exists() { "" } else { " (new)" }
+    );
+    if path.exists() {
+        eprintln!("Now: {}", target.review(&current)?);
+    }
+    eprintln!("Press Enter to keep the value in brackets. Ctrl-C leaves the profile as it is.\n");
+    let Some(()) = interview(target, &mut ask, &mut next)? else {
+        eprintln!("No changes.");
+        return Ok(0);
+    };
+    let summary = match target.review(&next) {
+        Ok(summary) => summary,
+        Err(error) => {
+            eprintln!("This profile would not be valid: {error}. Nothing was written.");
+            return Ok(2);
+        }
+    };
+    let changes = differences(&current, &next);
+    if changes.is_empty() {
+        eprintln!("No changes.");
+        return Ok(0);
+    }
+    eprintln!("\nChanges to {}:", path.display());
+    for change in &changes {
+        eprintln!("  {change}");
+    }
+    eprintln!("\n{summary}");
+    if !ask.yes("Write the profile", true)? {
+        eprintln!("Nothing was written.");
+        return Ok(0);
+    }
+    write(&path, &next)?;
+    eprintln!("Written. Integrations read it at the next request.");
+    Ok(0)
+}
+
+/// What the profile says, what it changes, and what happens next.
+fn show(target: Target, path: &Path, profile: &Value, output: &mut impl Write) -> io::Result<()> {
+    writeln!(
+        output,
+        "{:<10}{}{}",
+        "profile",
+        path.display(),
+        if path.exists() {
+            ""
+        } else {
+            " (not created; defaults apply)"
+        }
+    )?;
+    writeln!(output, "{:<10}{}", "summary", target.review(profile)?)?;
+    let fields = profile.as_object().expect("profiles are objects");
+    let get = |name: &str| fields.get(name);
+    let models = get("models")
+        .and_then(Value::as_array)
+        .map(|models| {
+            models
+                .iter()
+                .map(|model| {
+                    let name = match (model["provider"].as_str(), model["model"].as_str()) {
+                        (Some(provider), Some(id)) => format!("{provider}/{id}"),
+                        (None, Some(id)) => id.to_owned(),
+                        _ => "?".to_owned(),
+                    };
+                    match model["efforts"].as_array() {
+                        Some(efforts) => format!(
+                            "{name} ({})",
+                            efforts
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        None => name,
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
+        .filter(|text| !text.is_empty());
+    let candidates = models.unwrap_or_else(|| match target {
+        Target::Claude => "none listed".to_owned(),
+        _ => "the session's current model".to_owned(),
+    });
+    writeln!(output, "{:<10}{candidates}", "models")?;
+    if target == Target::Claude {
+        writeln!(
+            output,
+            "{:<10}configured; Claude Code resolves each model and its access when it runs",
+            ""
+        )?;
+    }
+    let every = get("draw_every_requests").and_then(Value::as_u64);
+    let interval = get("min_interval_seconds")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let lifetime = match (every, interval) {
+        (Some(0), _) => "one draw per session".to_owned(),
+        (Some(n), 0) if n > 1 => format!("a new draw every {n} requests"),
+        (Some(n), seconds) if n > 1 => {
+            format!("a new draw every {n} requests, held at least {seconds} s")
+        }
+        (_, 0) => "a new draw at every request".to_owned(),
+        (_, seconds) => format!("held at least {seconds} s"),
+    };
+    let held = every.is_some_and(|n| n != 1) || interval > 0;
+    let each = |name: &str| get(name).and_then(Value::as_str) == Some("every_request");
+    let mut parts = vec![lifetime];
+    if held && each("effort_draws") {
+        parts.push("effort drawn again at every request".to_owned());
+    }
+    let strategies = target != Target::Claude || get("request_strategies") == Some(&json!(true));
+    if strategies && held && each("strategy_draws") {
+        parts.push("strategy drawn again at every request".to_owned());
+    }
+    writeln!(output, "{:<10}{}", "commits", parts.join("; "))?;
+    let next = match target {
+        Target::Claude => {
+            if get("requests").and_then(Value::as_str) == Some("sample") {
+                "the next prompt you submit is sampled; /rdd off or /rdd pause stops it per conversation"
+            } else {
+                "requests stay native unless a conversation turns sampling on with /rdd on or /rdd once"
+            }
+        }
+        Target::Pi => {
+            "the next request is sampled where the extension is enabled; /rdd off pauses a session"
+        }
+        Target::OpenCode => {
+            "the next request is sampled where the plugin is enabled; /rdd-off pauses a session"
+        }
+    };
+    writeln!(output, "{:<10}{next}", "next")?;
+    writeln!(output)?;
+    output.flush()?;
+    crate::terminal::presentation()?;
+    Ok(())
+}
+
+/// Ask through the profile's main choices, changing `profile` in place.
+/// `None` when the person leaves without finishing.
+fn interview(
+    target: Target,
+    ask: &mut Ask<impl BufRead>,
+    profile: &mut Value,
+) -> io::Result<Option<()>> {
+    let fields = profile.as_object_mut().expect("profiles are objects");
+
+    // Candidates.
+    let current: Vec<String> = fields
+        .get("models")
+        .and_then(Value::as_array)
+        .map(|models| {
+            models
+                .iter()
+                .filter_map(
+                    |model| match (model["provider"].as_str(), model["model"].as_str()) {
+                        (Some(provider), Some(id)) => Some(format!("{provider}/{id}")),
+                        (None, Some(id)) => Some(id.to_owned()),
+                        _ => None,
+                    },
+                )
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut efforts_before = std::collections::HashMap::new();
+    for model in fields
+        .get("models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let name = match (model["provider"].as_str(), model["model"].as_str()) {
+            (Some(provider), Some(id)) => format!("{provider}/{id}"),
+            (_, id) => id.unwrap_or_default().to_owned(),
+        };
+        if let Some(efforts) = model["efforts"].as_array() {
+            efforts_before.insert(
+                name,
+                efforts
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
+        }
+    }
+    let prompt = match target {
+        Target::Claude => {
+            eprintln!(
+                "Models: aliases such as haiku, sonnet, opus, or exact model IDs. Claude Code \
+                 resolves them, and your access, when it runs."
+            );
+            "Models"
+        }
+        Target::Pi => {
+            eprintln!(
+                "Models as provider/model, as Pi lists them in its model picker. Leave empty \
+                 to keep each session's current model."
+            );
+            "Models"
+        }
+        Target::OpenCode => {
+            let listed = opencode_models();
+            if listed.is_empty() {
+                eprintln!(
+                    "Models as provider/model. Leave empty to keep each session's current model."
+                );
+            } else {
+                eprintln!("OpenCode offers {} models here, for example:", listed.len());
+                for model in listed.iter().take(12) {
+                    eprintln!("  {model}");
+                }
+                if listed.len() > 12 {
+                    eprintln!("  … `opencode models` lists them all");
+                }
+            }
+            "Models (provider/model)"
+        }
+    };
+    let models: Vec<String> = ask
+        .line(prompt, &current.join(","))?
+        .split(',')
+        .map(|item| item.trim().to_owned())
+        .filter(|item| !item.is_empty())
+        .collect();
+    let scale = match target {
+        Target::Claude => Some("low, medium, high, xhigh, max; empty keeps the native effort"),
+        Target::Pi => {
+            Some("off, minimal, low, medium, high, xhigh, max; empty allows each it supports")
+        }
+        Target::OpenCode => None,
+    };
+    let mut entries = Vec::new();
+    for model in &models {
+        let hint = scale.unwrap_or("variant IDs in order; empty allows each it offers");
+        let default = efforts_before.get(model).cloned().unwrap_or_default();
+        let efforts: Vec<String> = ask
+            .line(&format!("Efforts for {model} ({hint})"), &default)?
+            .split(',')
+            .map(|item| item.trim().to_owned())
+            .filter(|item| !item.is_empty())
+            .collect();
+        let mut entry = Map::new();
+        match (target, model.split_once('/')) {
+            (Target::Claude, _) => {
+                entry.insert("model".into(), json!(model));
+            }
+            (_, Some((provider, id))) => {
+                entry.insert("provider".into(), json!(provider));
+                entry.insert("model".into(), json!(id));
+            }
+            (_, None) => {
+                eprintln!("{model} needs the form provider/model.");
+                return Ok(None);
+            }
+        }
+        if !efforts.is_empty() {
+            entry.insert("efforts".into(), json!(efforts));
+        }
+        entries.push(Value::Object(entry));
+    }
+    if entries.is_empty() {
+        fields.remove("models");
+    } else {
+        fields.insert("models".into(), Value::Array(entries));
+    }
+
+    // How efforts are drawn.
+    let galton = fields.get("effort_policy").and_then(Value::as_str) == Some("galton");
+    let policy = ask.choose(
+        "Choose efforts",
+        &[
+            "evenly",
+            "on a Galton board, favoring the middle of each model's ordered efforts",
+        ],
+        usize::from(galton),
+    )?;
+    set(
+        fields,
+        "effort_policy",
+        (policy == 1).then(|| json!("galton")),
+    );
+
+    // How long a draw lasts.
+    let every = fields.get("draw_every_requests").and_then(Value::as_u64);
+    let interval = fields
+        .get("min_interval_seconds")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let now = match (every, interval) {
+        (Some(0), _) => 2,
+        (Some(n), _) if n > 1 => 1,
+        (_, seconds) if seconds > 0 => 3,
+        _ => 0,
+    };
+    let lifetime = ask.choose(
+        "Draw a new configuration",
+        &[
+            "at every request",
+            "every N requests",
+            "once per session",
+            "at most every N seconds",
+        ],
+        now,
+    )?;
+    set(fields, "draw_every_requests", None);
+    set(fields, "min_interval_seconds", None);
+    match lifetime {
+        1 => {
+            let n = ask.number(
+                "Requests per draw",
+                every.filter(|n| *n > 1).unwrap_or(3),
+                2,
+                10_000,
+            )?;
+            set(fields, "draw_every_requests", Some(json!(n)));
+        }
+        2 => set(fields, "draw_every_requests", Some(json!(0))),
+        3 => {
+            let seconds = ask.number("Seconds", interval.max(300), 1, 86_400)?;
+            set(fields, "min_interval_seconds", Some(json!(seconds)));
+        }
+        _ => {}
+    }
+    let held = lifetime != 0;
+    let effort_each = held
+        && ask.yes(
+            "While the model is held, draw its effort again at every request",
+            fields.get("effort_draws").and_then(Value::as_str) == Some("every_request"),
+        )?;
+    set(
+        fields,
+        "effort_draws",
+        effort_each.then(|| json!("every_request")),
+    );
+
+    // Strategies.
+    let strategies = if target == Target::Claude {
+        let on = ask.yes(
+            "Send a strategy with each request you submit",
+            fields.get("request_strategies") == Some(&json!(true)),
+        )?;
+        set(fields, "request_strategies", on.then(|| json!(true)));
+        on
+    } else {
+        true
+    };
+    if strategies {
+        if let Some(cards) = fields.get("strategies").and_then(Value::as_array) {
+            eprintln!("Keeping your {} custom strategies.", cards.len());
+        }
+        let deck = ask.choose(
+            "Strategies",
+            &["drawn independently", "dealt from a deck without repeats"],
+            usize::from(fields.get("strategy_deck") == Some(&json!(true))),
+        )?;
+        set(fields, "strategy_deck", (deck == 1).then(|| json!(true)));
+        let each = held
+            && ask.yes(
+                "While the model is held, draw a new strategy at every request",
+                fields.get("strategy_draws").and_then(Value::as_str) == Some("every_request"),
+            )?;
+        set(
+            fields,
+            "strategy_draws",
+            each.then(|| json!("every_request")),
+        );
+    } else {
+        set(fields, "strategy_deck", None);
+        set(fields, "strategy_draws", None);
+    }
+
+    // Claude Code's own switches.
+    if target == Target::Claude {
+        let sample = ask.yes(
+            "Sample requests by default (otherwise only after /rdd on or /rdd once)",
+            fields.get("requests").and_then(Value::as_str) == Some("sample"),
+        )?;
+        set(fields, "requests", sample.then(|| json!("sample")));
+        let recursive = ask.yes(
+            "Draw a model for each new subagent",
+            fields.get("delegation").and_then(Value::as_str) == Some("recursive"),
+        )?;
+        set(fields, "delegation", recursive.then(|| json!("recursive")));
+        let chance = ask.number(
+            "Recovery chance after a failure, in percent (0 is off)",
+            fields
+                .get("recovery_chance")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            0,
+            100,
+        )?;
+        set(
+            fields,
+            "recovery_chance",
+            (chance > 0).then(|| json!(chance)),
+        );
+    }
+    Ok(Some(()))
+}
+
+/// Set a field, or remove it to fall back to its default.
+fn set(fields: &mut Map<String, Value>, name: &str, value: Option<Value>) {
+    match value {
+        Some(value) => {
+            fields.insert(name.to_owned(), value);
+        }
+        None => {
+            fields.remove(name);
+        }
+    }
+}
+
+struct Ask<R: BufRead> {
+    input: R,
+}
+
+impl<R: BufRead> Ask<R> {
+    fn line(&mut self, prompt: &str, default: &str) -> io::Result<String> {
+        if default.is_empty() {
+            eprint!("{prompt}: ");
+        } else {
+            eprint!("{prompt} [{default}]: ");
+        }
+        io::stderr().flush()?;
+        let mut answer = String::new();
+        if self.input.read_line(&mut answer)? == 0 {
+            // The input ended: leave without writing.
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let answer = answer.trim();
+        Ok(if answer.is_empty() {
+            default.to_owned()
+        } else {
+            answer.to_owned()
+        })
+    }
+
+    fn choose(&mut self, prompt: &str, options: &[&str], default: usize) -> io::Result<usize> {
+        eprintln!("{prompt}:");
+        for (index, option) in options.iter().enumerate() {
+            eprintln!("  {} {option}", index + 1);
+        }
+        loop {
+            let answer = self.line("Choice", &(default + 1).to_string())?;
+            match answer.parse::<usize>() {
+                Ok(choice) if (1..=options.len()).contains(&choice) => return Ok(choice - 1),
+                _ => eprintln!("Enter a number from 1 to {}.", options.len()),
+            }
+        }
+    }
+
+    fn yes(&mut self, prompt: &str, default: bool) -> io::Result<bool> {
+        loop {
+            let answer = self.line(&format!("{prompt}? y/n"), if default { "y" } else { "n" })?;
+            match answer.to_ascii_lowercase().as_str() {
+                "y" | "yes" => return Ok(true),
+                "n" | "no" => return Ok(false),
+                _ => eprintln!("Answer y or n."),
+            }
+        }
+    }
+
+    fn number(&mut self, prompt: &str, default: u64, low: u64, high: u64) -> io::Result<u64> {
+        loop {
+            let answer = self.line(prompt, &default.to_string())?;
+            match answer.parse::<u64>() {
+                Ok(value) if (low..=high).contains(&value) => return Ok(value),
+                _ => eprintln!("Enter a number from {low} to {high}."),
+            }
+        }
+    }
+}
+
+/// The models OpenCode lists for this environment, without a model request.
+/// Empty when OpenCode cannot be asked.
+fn opencode_models() -> Vec<String> {
+    let Ok(program) = which::which("opencode") else {
+        return Vec::new();
+    };
+    let Ok(mut child) = Command::new(program)
+        .args(["models", "--standalone"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return Vec::new();
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) | Err(_) => return Vec::new(),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Vec::new();
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+    let mut text = String::new();
+    if let Some(stdout) = child.stdout.take() {
+        let _ = stdout.take(1 << 20).read_to_string(&mut text);
+    }
+    text.lines()
+        .map(str::trim)
+        .filter(|line| line.contains('/') && !line.contains(' '))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Field-by-field changes, as they will be written.
+fn differences(before: &Value, after: &Value) -> Vec<String> {
+    let empty = Map::new();
+    let before = before.as_object().unwrap_or(&empty);
+    let after = after.as_object().unwrap_or(&empty);
+    let mut names: Vec<&String> = before.keys().chain(after.keys()).collect();
+    names.sort();
+    names.dedup();
+    names
+        .into_iter()
+        .filter_map(|name| match (before.get(name), after.get(name)) {
+            (Some(old), Some(new)) if old != new => Some(format!("{name}: {old} -> {new}")),
+            (None, Some(new)) => Some(format!("{name}: {new}")),
+            (Some(_), None) => Some(format!("{name}: removed (default)")),
+            _ => None,
+        })
+        .collect()
+}
+
+fn read(path: &Path) -> io::Result<Value> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(json!({})),
+        Err(error) => return Err(error),
+    };
+    if bytes.len() > 64 * 1024 {
+        return Err(invalid(format!("{} is larger than 64 KiB", path.display())));
+    }
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(value @ Value::Object(_)) => Ok(value),
+        Ok(_) => Err(invalid(format!("{} is not a JSON object", path.display()))),
+        Err(error) => Err(invalid(format!("{}: {error}", path.display()))),
+    }
+}
+
+/// Replace the profile in one step, keeping its permissions.
+fn write(path: &Path, profile: &Value) -> io::Result<()> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| invalid("the profile path has no directory"))?;
+    fs::create_dir_all(directory)?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    serde_json::to_writer_pretty(&mut file, profile)?;
+    writeln!(file)?;
+    file.flush()?;
+    if let Ok(metadata) = fs::metadata(path) {
+        file.as_file().set_permissions(metadata.permissions())?;
+    }
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_interview_changes_only_its_fields_and_keeps_custom_strategies() {
+        let mut profile = json!({
+            "strategies": [{"name": "Mine", "guidance": "Keep me."}],
+            "redraw_after_seconds": 90,
+            "models": [{"provider": "a", "model": "one", "efforts": ["low", "high"]}],
+        });
+        // Models kept, their efforts kept, Galton, once per session,
+        // effort per request, deck, strategy per request.
+        let answers = "\n\n2\n3\ny\n2\ny\n";
+        let mut ask = Ask {
+            input: io::Cursor::new(answers),
+        };
+        interview(Target::OpenCode, &mut ask, &mut profile)
+            .unwrap()
+            .unwrap();
+        assert_eq!(profile["strategies"][0]["name"], "Mine");
+        assert_eq!(profile["redraw_after_seconds"], 90);
+        assert_eq!(profile["models"][0]["efforts"], json!(["low", "high"]));
+        assert_eq!(profile["effort_policy"], "galton");
+        assert_eq!(profile["draw_every_requests"], 0);
+        assert_eq!(profile["effort_draws"], "every_request");
+        assert_eq!(profile["strategy_deck"], true);
+        assert_eq!(profile["strategy_draws"], "every_request");
+        assert!(crate::integrate::review(Host::OpenCode, &profile).is_ok());
+        // Choosing the defaults removes the fields again.
+        let mut ask = Ask {
+            input: io::Cursor::new("\n\n1\n1\n1\n"),
+        };
+        interview(Target::OpenCode, &mut ask, &mut profile)
+            .unwrap()
+            .unwrap();
+        for name in [
+            "effort_policy",
+            "draw_every_requests",
+            "effort_draws",
+            "strategy_deck",
+        ] {
+            assert!(profile.get(name).is_none(), "{name}");
+        }
+        assert_eq!(profile["strategies"][0]["name"], "Mine");
+    }
+
+    #[test]
+    fn an_ended_input_leaves_without_an_answer() {
+        let mut profile = json!({});
+        let mut ask = Ask {
+            input: io::Cursor::new("sonnet\n"),
+        };
+        let error = interview(Target::Claude, &mut ask, &mut profile).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[test]
+    fn writes_replace_the_file_and_report_changes() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("rdd.json");
+        write(&path, &json!({"requests": "sample"})).unwrap();
+        assert_eq!(read(&path).unwrap(), json!({"requests": "sample"}));
+        assert_eq!(
+            differences(&json!({"a": 1, "b": 2}), &json!({"a": 1, "b": 3, "c": 4})),
+            ["b: 2 -> 3", "c: 4"]
+        );
+        fs::write(&path, "[1]").unwrap();
+        assert!(read(&path).is_err());
+    }
+}

@@ -1,4 +1,5 @@
 mod agent;
+mod configure;
 mod dice;
 mod entropy;
 mod galton;
@@ -40,6 +41,8 @@ Usage: rdd [spin] [OPTIONS]
        rdd capsules A:3,B:2,C [--draws N] [--seed N] [--json] [--no-animation]
        rdd agents [--json]
        rdd presentation
+       rdd configure <claude|pi|opencode> [--show] [--set FIELD=JSON] [--unset FIELD]
+                     [--settings|--agent-dir|--config-dir PATH]
        rdd watch [--focus] [--host NAME] [--no-animation|--json]
        rdd hook claude --state-dir PATH [--chance 0..100]
        rdd hook claude-delegate --candidate MODEL[/EFFORT] ...
@@ -117,6 +120,7 @@ enum Command {
     Capsules(Options, Vec<sample::Strategy>, usize),
     Agents(bool),
     Presentation,
+    Configure(configure::Options),
     Hook(hook::Options),
     HookProfile(PathBuf, bool),
     Delegate(io::Result<hook::delegation::Pool>),
@@ -157,6 +161,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
                 return parse_live_control(args);
             }
             return parse_codex_live(args);
+        }
+        Some("configure") => {
+            args.next();
+            return parse_configure(args);
         }
         Some("presentation") => {
             args.next();
@@ -550,6 +558,46 @@ fn parse_galton(args: impl Iterator<Item = OsString>) -> io::Result<Command> {
     Ok(Command::Galton(options, galton::Board::new(rows)?, labels))
 }
 
+fn parse_configure(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
+    let target = utf8(next(&mut args, "configure")?, "host")?;
+    if target == "-h" || target == "--help" {
+        return Ok(Command::Help);
+    }
+    let target = configure::Target::parse(&target)
+        .ok_or_else(|| invalid("use rdd configure claude, pi, or opencode"))?;
+    let mut options = configure::Options {
+        target,
+        location: None,
+        show: false,
+        set: Vec::new(),
+        unset: Vec::new(),
+    };
+    while let Some(arg) = args.next() {
+        let arg = utf8(arg, "configure option")?;
+        match arg.as_str() {
+            "--show" => options.show = true,
+            "--set" => {
+                let pair = utf8(next(&mut args, "--set")?, "field")?;
+                let (name, value) = pair.split_once('=').ok_or_else(|| {
+                    invalid("--set takes FIELD=JSON, such as effort_policy=\"galton\"")
+                })?;
+                let value = serde_json::from_str(value)
+                    .map_err(|_| invalid(format!("{name}: the value must be JSON")))?;
+                options.set.push((name.to_owned(), value));
+            }
+            "--unset" => options
+                .unset
+                .push(utf8(next(&mut args, "--unset")?, "field")?),
+            flag if flag == target.location_flag() && options.location.is_none() => {
+                options.location = Some(PathBuf::from(next(&mut args, flag)?));
+            }
+            "-h" | "--help" => return Ok(Command::Help),
+            _ => return Err(invalid(format!("unknown configure option {arg:?}"))),
+        }
+    }
+    Ok(Command::Configure(options))
+}
+
 fn parse_live_control(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
     let mut thread = None;
     let mut action = None;
@@ -643,7 +691,9 @@ fn parse_codex_live(mut args: impl Iterator<Item = OsString>) -> io::Result<Comm
                         "every_request" => true,
                         "with_model" => false,
                         _ => {
-                            return Err(invalid("--effort-draws takes with_model or every_request"));
+                            return Err(invalid(
+                                "--effort-draws takes with_model or every_request",
+                            ));
                         }
                     };
             }
@@ -1617,6 +1667,7 @@ fn main() {
         Command::Capsules(options, pool, draws) => capsules(options, pool, draws),
         Command::Agents(machine) => agents(machine),
         Command::Presentation => terminal::presentation(),
+        Command::Configure(options) => configure::run(options),
         Command::Hook(options) => Ok(hook::run(options)),
         Command::Delegate(pool) => Ok(hook::delegation::run(pool)),
         Command::Integrate(host, action, directory) => {

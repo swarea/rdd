@@ -8,6 +8,10 @@ links the pull requests that introduced it.
 
 ### Added
 
+- `rdd configure <claude|pi|opencode>` builds or edits a profile through
+  a few questions, shows the changes and resulting behavior before
+  writing, and keeps fields it does not ask about. `--show` explains the
+  profile in effect; `--set` and `--unset` edit without questions.
 - `effort_draws: every_request` (and `codex-live --effort-draws
   every_request`) keeps a held model while drawing its effort again at
   every request, uniformly or on a Galton board; `rdd watch` shows the

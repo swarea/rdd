@@ -80,6 +80,11 @@ impl Profile {
         }
         let profile: Self = serde_json::from_slice(&bytes)
             .map_err(|error| invalid(format!("invalid Claude Code profile: {error}")))?;
+        profile.checked()
+    }
+
+    fn checked(self) -> io::Result<Self> {
+        let profile = self;
         if profile.recovery_chance > 100 {
             return Err(invalid("recovery_chance must be from 0 to 100"));
         }
@@ -179,17 +184,50 @@ impl Profile {
             } else {
                 ""
             };
-            format!("Requests draw one of {count} strategies{deck}. ")
+            let cards = if count == 1 {
+                "its one strategy".to_owned()
+            } else {
+                format!("one of {count} strategies")
+            };
+            format!("Requests draw {cards}{deck}. ")
         } else {
             String::new()
         };
+        let mut holds = match (self.draw_every_requests, self.min_interval_seconds) {
+            (Some(0), _) => "A draw holds for the conversation. ".to_owned(),
+            (Some(every), _) if every > 1 => format!("A draw holds for {every} requests. "),
+            (_, seconds) if seconds > 0 => format!("A draw holds for at least {seconds} s. "),
+            _ => String::new(),
+        };
+        if !holds.is_empty() && self.effort_draws == Lifetime::EveryRequest {
+            holds.push_str("Its effort is drawn again for every request. ");
+        }
+        if !holds.is_empty()
+            && self.request_strategies
+            && self.strategy_draws == Lifetime::EveryRequest
+        {
+            holds.push_str("Its strategy is drawn again for every request. ");
+        }
         let efforts = if self.effort_policy == crate::sample::EffortPolicy::Galton {
             "Efforts fall on a Galton board. "
         } else {
             ""
         };
-        format!("{requests}{strategies}{efforts}{delegation}, and {recovery}")
+        format!("{requests}{strategies}{holds}{efforts}{delegation}, and {recovery}")
     }
+}
+
+/// Where the Claude Code profile lives, beside the settings file.
+pub(crate) fn profile_path(explicit: Option<PathBuf>) -> io::Result<PathBuf> {
+    Ok(settings_path(explicit)?.with_file_name("rdd.json"))
+}
+
+/// Validate a profile as the hooks and request module would read it, and
+/// describe it.
+pub(crate) fn review(value: &Value) -> io::Result<String> {
+    let profile: Profile = serde_json::from_value(value.clone())
+        .map_err(|error| invalid(format!("invalid Claude Code profile: {error}")))?;
+    Ok(profile.checked()?.summary())
 }
 
 fn settings_path(explicit: Option<PathBuf>) -> io::Result<PathBuf> {
