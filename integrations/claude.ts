@@ -40,6 +40,30 @@ type Pending = { text: string; draw: Promise<Turn | undefined>; entering?: boole
 type Context = Parameters<Hook<"turn.start">>[0];
 type Activation = "default" | "on" | "off" | "once";
 
+/** A named profile, `rdd.<name>.json` beside the default one. */
+const profileName = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+function namedProfile(name: string | undefined) {
+  if (name === undefined || name === "default") return installation.profile;
+  const cut = Math.max(installation.profile.lastIndexOf("/"), installation.profile.lastIndexOf("\\"));
+  return `${installation.profile.slice(0, cut + 1)}rdd.${name}.json`;
+}
+
+/**
+ * The profile this conversation uses: one chosen with /rdd profile, tagged
+ * with its session so other conversations of the process keep theirs, else
+ * one the process was launched with through RDD_PROFILE. The hooks resolve
+ * the same two variables.
+ */
+async function selectedProfile($: Pick<Context, "env" | "session">) {
+  const chosen = await $.env.get("RDD_CLAUDE_PROFILE");
+  if (chosen) {
+    const cut = chosen.lastIndexOf("=");
+    if (cut > 0 && chosen.slice(0, cut) === await $.session.id()) return chosen.slice(cut + 1);
+  }
+  const launched = await $.env.get("RDD_PROFILE");
+  return launched || undefined;
+}
+
 async function profileMode(read: () => Promise<string | undefined>) {
   const text = await read();
   if (text === undefined) return "native";
@@ -106,12 +130,17 @@ function decide(s: State, $: Context, strategy: boolean, alive: () => boolean) {
         s.reset = true;
       }
       // The profile can change at an independent request boundary.
+      const name = await selectedProfile($);
+      const path = namedProfile(name);
       if (activation === "default" && await profileMode(async () =>
-        await $.fs.exists(installation.profile) ? $.fs.read(installation.profile, { length: 65537 }) : undefined
+        await $.fs.exists(path) ? $.fs.read(path, { length: 65537 })
+          // A chosen profile that is gone is reported by the sampler.
+          : name && name !== "default" ? "{\"requests\":\"sample\"}" : undefined
       ) === "native") return;
       const maximum = await $.settings.read({ key: "maxEffortLevel" });
       const run = await $.process.run(
-        [installation.program, "__claude-draw", installation.profile, "--session-policy"],
+        [installation.program, "__claude-draw", installation.profile, "--session-policy",
+          ...(name ? ["--profile", name] : [])],
         {
           timeoutMs: 1500,
           stdin: JSON.stringify({
@@ -170,7 +199,7 @@ export const register: Register = (on) => {
       await $.command.register({
         name: "rdd",
         description: "Show or change Claude Code request sampling for this session",
-        argumentHint: "on | off | once | pause | default",
+        argumentHint: "on | off | once | pause | default | profile [NAME|default]",
       });
     }
     return next(e);
@@ -180,6 +209,24 @@ export const register: Register = (on) => {
     if (e.origin.kind !== "composer" && e.origin.kind !== "bridge") return next(e);
     const action = e.args.trim();
     const session = await $.session.id();
+    const [word, name, extra] = action.split(/\s+/);
+    if (word === "profile") {
+      if (extra !== undefined || (name !== undefined && name !== "default" && !profileName.test(name))) {
+        return { text: "Use /rdd profile NAME, where rdd.NAME.json sits beside rdd.json, or /rdd profile default." };
+      }
+      if (name !== undefined) {
+        if (name !== "default" && !await $.fs.exists(namedProfile(name))) {
+          return { text: `No profile ${namedProfile(name)}. Create it with rdd configure claude --profile ${name}.` };
+        }
+        const before = await selectedProfile($);
+        // Choosing the launch profile, or the default without one, clears the choice.
+        const launched = await $.env.get("RDD_PROFILE") || undefined;
+        await $.env.set("RDD_CLAUDE_PROFILE", name === (launched ?? "default") ? undefined : `${session}=${name}`);
+        if ((before ?? "default") !== name) s.reset = true;
+      }
+      const current = await selectedProfile($) ?? "default";
+      return { text: `RDD uses profile ${current} (${namedProfile(current)}) in this conversation from its next request. rdd configure claude --list shows the others.` };
+    }
     if (action === "pause") {
       await $.env.set("RDD_CLAUDE_PAUSED_SESSION", session);
       record(async () => session, (stdin) =>
@@ -200,16 +247,18 @@ export const register: Register = (on) => {
         s.reset = true;
       }
     } else if (action) {
-      return { text: "Use /rdd [on|off|once|pause|default]." };
+      return { text: "Use /rdd [on|off|once|pause|default], or /rdd profile [NAME|default]." };
     }
+    const chosen = await selectedProfile($);
+    const path = namedProfile(chosen);
     const profile = s.mode === "default" ? await profileMode(async () =>
-      await $.fs.exists(installation.profile) ? $.fs.read(installation.profile, { length: 65537 }) : undefined
+      await $.fs.exists(path) ? $.fs.read(path, { length: 65537 }) : chosen ? "" : undefined
     ).catch(() => "invalid") : undefined;
     const summary = profile === "invalid" ? "has an unreadable or invalid profile"
       : profile === "sample" ? "is on by profile default"
       : profile === "native" ? "is off by profile default"
       : s.mode === "once" ? "is armed for one request" : `is ${s.mode}`;
-    return { text: `RDD installed. Request sampling ${summary}.` };
+    return { text: `RDD installed. Request sampling ${summary}${chosen && chosen !== "default" ? ` with profile ${chosen}` : ""}.` };
   });
 
   // Draws made when an idle conversation accepted a prompt, for the turn that

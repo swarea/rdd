@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { readdirSync } from "node:fs";
+import { dirname } from "node:path";
 import { performance } from "node:perf_hooks";
 
 const installation = { program: "", profile: "", automatic: true };
@@ -84,6 +86,18 @@ function run(args: string[], input: object, timeout = 1500): Promise<string> {
   });
 }
 
+/** Named profiles are `rdd.<name>.json` beside the default `rdd.json`. */
+function profileNames() {
+  try {
+    return readdirSync(dirname(installation.profile))
+      .map((file) => /^rdd\.([a-z0-9][a-z0-9_-]{0,31})\.json$/.exec(file)?.[1])
+      .filter((name): name is string => name !== undefined)
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
 const same = (left: ModelRef | undefined, decision: Decision) =>
   left?.providerID === decision.provider && left?.id === decision.model
   && (left?.variant ?? null) === decision.effort;
@@ -105,6 +119,12 @@ export default {
     const admitting = new Map<string, Promise<void>>();
     // Strategy cards dealt per session when the profile uses a deck.
     const dealt = new Map<string, string[]>();
+    // Profiles chosen per session. Others use the one OpenCode was launched
+    // with through RDD_PROFILE, or the default. Subagents follow their parent.
+    const profiles = new Map<string, string>();
+    const launched = process.env.RDD_PROFILE || undefined;
+    const profileFor = (sessionID: string, session: Session) =>
+      profiles.get(sessionID) ?? (session.parentID ? profiles.get(session.parentID) : undefined) ?? launched;
 
     // Settings before a one-request draw, restored when the session idles.
     const restoring = new Map<string, ModelRef>();
@@ -127,6 +147,20 @@ export default {
           execute: async ({ sessionID }) => {
             if ((activation.get(sessionID) ?? defaultMode) !== mode) changed.add(sessionID);
             activation.set(sessionID, mode);
+          },
+        });
+      }
+      // OpenCode commands take no arguments, so each profile found at
+      // startup has its own command.
+      for (const name of ["default", ...profileNames().filter((name) => name !== "default")]) {
+        commands.add({
+          name: `rdd-profile-${name}`,
+          description: `Use RDD profile ${name} in this session from its next request`,
+          execute: async ({ sessionID }) => {
+            const before = profiles.get(sessionID) ?? launched ?? "default";
+            profiles.set(sessionID, name);
+            // The next request draws under the new profile.
+            if (before !== name) changed.add(sessionID);
           },
         });
       }
@@ -166,7 +200,11 @@ export default {
       const reference = session.model ?? (await ctx.model.default()).data;
       const current = models.find((model) =>
         model.providerID === reference.providerID && model.id === reference.id);
-      const answer = JSON.parse(await run(["__opencode-draw", installation.profile], {
+      const profile = profileFor(sessionID, session);
+      // A subagent keeps the profile it started with, and passes it on.
+      if (session.parentID && profile) profiles.set(sessionID, profile);
+      const answer = JSON.parse(await run(["__opencode-draw", installation.profile,
+        ...(profile ? ["--profile", profile] : [])], {
         current: current ? entry(current) : null,
         models: models.map(entry),
         dealt: dealt.get(sessionID) ?? [],

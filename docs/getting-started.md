@@ -129,6 +129,40 @@ held, what the next request does, and the presentation in effect.
 `--set FIELD=JSON` and `--unset FIELD` edit without questions. Use the
 same `--settings`, `--agent-dir`, or `--config-dir` as `rdd integrate`.
 
+### Named profiles
+
+Keep several configurations side by side as `rdd.<name>.json` beside
+`rdd.json`. A name has up to 32 lowercase letters, digits, `-`, or `_`.
+
+```sh
+rdd configure pi --profile session-galton           # create or edit one
+rdd configure pi --profile fixed --from default     # start from another
+rdd configure pi --list                             # each one in a line
+```
+
+Every profile uses the same fields and validation as `rdd.json`, and
+`--profile` works with `--show`, `--set`, and `--unset`. `--from` never
+replaces an existing profile without questions.
+
+A conversation chooses one at its next request boundary, without
+affecting other conversations:
+
+| Host | Choose | Return to the default | Lasts |
+| --- | --- | --- | --- |
+| Pi | `/rdd profile NAME` | `/rdd profile default` | the session; `--save` keeps it with the session file |
+| OpenCode | `/rdd-profile-NAME` | `/rdd-profile-default` | the session while OpenCode runs; subagents follow their parent |
+| Claude Code | `/rdd profile NAME` | `/rdd profile default` | the conversation while Claude Code runs; its subagent and recovery hooks follow it |
+
+`RDD_PROFILE=NAME` in the environment of a host process applies to every
+conversation it starts, as the default a choice overrides. Choosing a
+profile ends the current draw, so the next request draws under it. A
+chosen profile that is deleted or no longer validates stops RDD for that
+conversation, which then runs unmanaged and says so; RDD never falls
+back to the default silently. OpenCode registers one command per
+profile found when it starts, so restart it to see a new one. Forked,
+new, and resumed sessions start from `RDD_PROFILE` or the default, except
+a Pi session resumed from a file where the choice was saved.
+
 Each integration reads `rdd.json` beside the agent's own configuration at
 sampling boundary, so edits apply without reinstalling. An active Pi or
 OpenCode session without a profile keeps its current model. Claude Code

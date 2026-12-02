@@ -10,7 +10,9 @@ fn rdd() -> Command {
     command
         .env("RDD_JOURNAL", "off")
         .env_remove("CLAUDE_CODE_SUBAGENT_MODEL_FORCE")
-        .env_remove("RDD_CLAUDE_PAUSED_SESSION");
+        .env_remove("RDD_CLAUDE_PAUSED_SESSION")
+        .env_remove("RDD_CLAUDE_PROFILE")
+        .env_remove("RDD_PROFILE");
     command
 }
 
@@ -474,7 +476,8 @@ fn the_request_module_passes_its_context_only_to_top_level_functions() {
     assert!(!callees.is_empty());
     for name in callees {
         assert!(
-            source.contains(&format!("\nfunction {name}(")),
+            source.contains(&format!("\nfunction {name}("))
+                || source.contains(&format!("\nasync function {name}(")),
             "{name} receives $ but is not a top-level function"
         );
     }
@@ -589,4 +592,91 @@ fn a_held_claude_model_draws_its_effort_under_the_native_cap() {
     let gone = draw(json!({"force":false,"requests_since":1,
         "retained":{"model":"opus","effort":"high"}}));
     assert!(gone.get("held").is_none() && gone["model"].is_string());
+}
+
+#[test]
+fn hooks_use_the_profile_their_conversation_chose() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    fs::write(&profile, r#"{"delegation":"native"}"#).unwrap();
+    fs::write(
+        scratch.path().join("rdd.small.json"),
+        r#"{"delegation":"recursive","models":[{"model":"haiku"}]}"#,
+    )
+    .unwrap();
+    let spawn = |session: &str| {
+        json!({
+            "hook_event_name": "PreToolUse", "tool_name": "Agent",
+            "session_id": session, "tool_use_id": "toolu_child",
+            "tool_input": {"subagent_type": "reviewer", "prompt": "Review", "model": "opus"}
+        })
+    };
+    let model = |output: Output| {
+        assert!(output.status.success(), "{output:?}");
+        (!output.stdout.is_empty()).then(|| {
+            let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+            value["hookSpecificOutput"]["updatedInput"]["model"].clone()
+        })
+    };
+    // Chosen in conversation "a": only "a" uses it.
+    let mut chosen = rdd();
+    chosen.env("RDD_CLAUDE_PROFILE", "a=small");
+    assert_eq!(
+        model(hook_process(
+            chosen,
+            &["claude-delegate"],
+            &profile,
+            &spawn("a")
+        )),
+        Some(json!("haiku"))
+    );
+    let mut other = rdd();
+    other.env("RDD_CLAUDE_PROFILE", "a=small");
+    assert_eq!(
+        model(hook_process(
+            other,
+            &["claude-delegate"],
+            &profile,
+            &spawn("b")
+        )),
+        None
+    );
+    // A launch profile applies to every conversation; a choice overrides it.
+    let mut launched = rdd();
+    launched.env("RDD_PROFILE", "small");
+    assert_eq!(
+        model(hook_process(
+            launched,
+            &["claude-delegate"],
+            &profile,
+            &spawn("b")
+        )),
+        Some(json!("haiku"))
+    );
+    let mut back = rdd();
+    back.env("RDD_PROFILE", "small")
+        .env("RDD_CLAUDE_PROFILE", "b=default");
+    assert_eq!(
+        model(hook_process(
+            back,
+            &["claude-delegate"],
+            &profile,
+            &spawn("b")
+        )),
+        None
+    );
+    // A chosen profile that is gone fails open with a reason, never the default.
+    let mut missing = rdd();
+    missing.env("RDD_CLAUDE_PROFILE", "a=gone");
+    let output = hook_process(missing, &["claude-delegate"], &profile, &spawn("a"));
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("rdd.gone.json"),
+        "{output:?}"
+    );
+    // Names never reach another path.
+    let mut escape = rdd();
+    escape.env("RDD_CLAUDE_PROFILE", "a=../x");
+    let output = hook_process(escape, &["claude-delegate"], &profile, &spawn("a"));
+    assert!(output.stdout.is_empty() && !output.stderr.is_empty());
 }

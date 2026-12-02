@@ -41,7 +41,8 @@ Usage: rdd [spin] [OPTIONS]
        rdd capsules A:3,B:2,C [--draws N] [--seed N] [--json] [--no-animation]
        rdd agents [--json]
        rdd presentation
-       rdd configure <claude|pi|opencode> [--show] [--set FIELD=JSON] [--unset FIELD]
+       rdd configure <claude|pi|opencode> [--profile NAME] [--from NAME] [--show]
+                     [--set FIELD=JSON] [--unset FIELD] [--list]
                      [--settings|--agent-dir|--config-dir PATH]
        rdd watch [--focus] [--host NAME] [--no-animation|--json]
        rdd hook claude --state-dir PATH [--chance 0..100]
@@ -125,9 +126,9 @@ enum Command {
     HookProfile(PathBuf, bool),
     Delegate(io::Result<hook::delegation::Pool>),
     Integrate(integrate::Host, integrate::Action, Option<PathBuf>),
-    Draw(integrate::Host, PathBuf),
+    Draw(integrate::Host, PathBuf, bool),
     IntegrateClaude(integrate::Action, Option<PathBuf>),
-    ClaudeDraw(PathBuf, bool),
+    ClaudeDraw(PathBuf, bool, bool),
     Watch(bool, terminal::Watch),
     Record,
     Help,
@@ -182,10 +183,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
             args.next();
             let path = PathBuf::from(next(&mut args, "profile path")?);
             let session_policy = args.next_if(|arg| arg == "--session-policy").is_some();
-            if args.next().is_some() || !path.is_absolute() {
-                return Err(invalid("expected one absolute profile path"));
-            }
-            return Ok(Command::ClaudeDraw(path, session_policy));
+            let (path, named) = selected_profile(path, &mut args)?;
+            return Ok(Command::ClaudeDraw(path, session_policy, named));
         }
         Some(command @ ("__pi-draw" | "__opencode-draw")) => {
             let host = if command == "__pi-draw" {
@@ -195,10 +194,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
             };
             args.next();
             let path = PathBuf::from(next(&mut args, "profile path")?);
-            if args.next().is_some() || !path.is_absolute() {
-                return Err(invalid("expected one absolute profile path"));
-            }
-            return Ok(Command::Draw(host, path));
+            let (path, named) = selected_profile(path, &mut args)?;
+            return Ok(Command::Draw(host, path, named));
         }
         Some("hook") => {
             args.next();
@@ -558,6 +555,29 @@ fn parse_galton(args: impl Iterator<Item = OsString>) -> io::Result<Command> {
     Ok(Command::Galton(options, galton::Board::new(rows)?, labels))
 }
 
+/// A host extension's default profile path, then optionally
+/// `--profile NAME` for a profile chosen for one conversation.
+fn selected_profile(
+    default: PathBuf,
+    args: &mut impl Iterator<Item = OsString>,
+) -> io::Result<(PathBuf, bool)> {
+    if !default.is_absolute() {
+        return Err(invalid("expected one absolute profile path"));
+    }
+    let selected = match args.next() {
+        None => None,
+        Some(flag) if flag == "--profile" => Some(utf8(next(args, "--profile")?, "profile name")?),
+        Some(_) => return Err(invalid("expected one absolute profile path")),
+    };
+    if args.next().is_some() {
+        return Err(invalid("expected one absolute profile path"));
+    }
+    match selected {
+        Some(name) if name != "default" => Ok((integrate::named_profile(&default, &name)?, true)),
+        _ => Ok((default, false)),
+    }
+}
+
 fn parse_configure(mut args: impl Iterator<Item = OsString>) -> io::Result<Command> {
     let target = utf8(next(&mut args, "configure")?, "host")?;
     if target == "-h" || target == "--help" {
@@ -569,6 +589,9 @@ fn parse_configure(mut args: impl Iterator<Item = OsString>) -> io::Result<Comma
         target,
         location: None,
         show: false,
+        list: false,
+        profile: None,
+        from: None,
         set: Vec::new(),
         unset: Vec::new(),
     };
@@ -576,6 +599,13 @@ fn parse_configure(mut args: impl Iterator<Item = OsString>) -> io::Result<Comma
         let arg = utf8(arg, "configure option")?;
         match arg.as_str() {
             "--show" => options.show = true,
+            "--list" => options.list = true,
+            "--profile" if options.profile.is_none() => {
+                options.profile = Some(utf8(next(&mut args, "--profile")?, "profile name")?);
+            }
+            "--from" if options.from.is_none() => {
+                options.from = Some(utf8(next(&mut args, "--from")?, "profile name")?);
+            }
             "--set" => {
                 let pair = utf8(next(&mut args, "--set")?, "field")?;
                 let (name, value) = pair.split_once('=').ok_or_else(|| {
@@ -1673,11 +1703,11 @@ fn main() {
         Command::Integrate(host, action, directory) => {
             integrate::integrate(host, action, directory)
         }
-        Command::Draw(host, path) => integrate::draw(host, &path),
+        Command::Draw(host, path, named) => integrate::draw(host, &path, named),
         Command::IntegrateClaude(action, settings) => hook::settings::integrate(action, settings),
         Command::HookProfile(path, delegate) => Ok(hook::run_profile(&path, delegate)),
-        Command::ClaudeDraw(path, session_policy) => {
-            hook::settings::draw_request(&path, session_policy)
+        Command::ClaudeDraw(path, session_policy, named) => {
+            hook::settings::draw_request(&path, session_policy, named)
         }
         Command::Watch(machine, view) => watch(machine, view),
         Command::Record => journal::submit(),

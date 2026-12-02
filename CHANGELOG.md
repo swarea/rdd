@@ -8,6 +8,13 @@ links the pull requests that introduced it.
 
 ### Added
 
+- Named profiles, `rdd.<name>.json` beside `rdd.json`, are created,
+  copied, listed, and edited with `rdd configure --profile NAME`,
+  `--from`, and `--list`. A Pi, OpenCode, or Claude Code conversation
+  switches to one with `/rdd profile NAME` (`/rdd-profile-NAME` in
+  OpenCode) without affecting other conversations, and `RDD_PROFILE`
+  sets one for a whole host process. Claude Code's subagent and recovery
+  hooks follow the conversation's choice.
 - `rdd configure <claude|pi|opencode>` builds or edits a profile through
   a few questions, shows the changes and resulting behavior before
   writing, and keeps fields it does not ask about. `--show` explains the

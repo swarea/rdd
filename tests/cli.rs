@@ -54,3 +54,91 @@ fn invalid_invocations_report_usage_errors() {
         assert!(output.stderr.starts_with(b"rdd: "), "{args:?}");
     }
 }
+
+#[test]
+fn named_profiles_are_created_copied_and_listed_without_questions() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path().to_str().unwrap();
+    let ok = |args: &[&str]| {
+        let output = rdd(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    ok(&[
+        "configure",
+        "pi",
+        "--agent-dir",
+        dir,
+        "--set",
+        "effort_policy=\"galton\"",
+    ]);
+    ok(&[
+        "configure",
+        "pi",
+        "--agent-dir",
+        dir,
+        "--profile",
+        "held",
+        "--from",
+        "default",
+        "--set",
+        "draw_every_requests=0",
+    ]);
+    let held: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(scratch.path().join("rdd.held.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        held,
+        serde_json::json!({"effort_policy": "galton", "draw_every_requests": 0})
+    );
+    // The source is untouched, and a copy never lands on an existing profile.
+    assert!(
+        !std::fs::read_to_string(scratch.path().join("rdd.json"))
+            .unwrap()
+            .contains("draw_every")
+    );
+    let refused = rdd(&[
+        "configure",
+        "pi",
+        "--agent-dir",
+        dir,
+        "--profile",
+        "held",
+        "--from",
+        "default",
+    ]);
+    assert_eq!(refused.status.code(), Some(2));
+    let list = ok(&["configure", "pi", "--agent-dir", dir, "--list"]);
+    assert!(
+        list.starts_with("default ") && list.contains("\nheld "),
+        "{list}"
+    );
+    assert!(
+        ok(&[
+            "configure",
+            "pi",
+            "--agent-dir",
+            dir,
+            "--profile",
+            "held",
+            "--show"
+        ])
+        .contains("once per session")
+    );
+    for bad in ["../up", "Held", "a.b"] {
+        assert_eq!(
+            rdd(&[
+                "configure",
+                "pi",
+                "--agent-dir",
+                dir,
+                "--profile",
+                bad,
+                "--show"
+            ])
+            .status
+            .code(),
+            Some(2)
+        );
+    }
+}

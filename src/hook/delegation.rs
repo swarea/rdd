@@ -269,6 +269,10 @@ impl Event {
 }
 
 pub fn run(pool: io::Result<Pool>) -> i32 {
+    run_with(pool, io::stdin().lock())
+}
+
+pub fn run_with(pool: io::Result<Pool>, input: impl Read) -> i32 {
     super::respond(
         pool.and_then(|pool| {
             // Invocation-scoped inheritance and native force settings have precedence.
@@ -280,7 +284,7 @@ pub fn run(pool: io::Result<Pool>) -> i32 {
             }) {
                 return Ok(None);
             }
-            receive(io::stdin().lock(), &pool)
+            receive(input, &pool)
         })
         .map(|decision| {
             decision.map(|(response, record)| {

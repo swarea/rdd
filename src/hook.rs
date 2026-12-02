@@ -44,13 +44,26 @@ struct ToolInput {
 
 /// Run a hook installed by `rdd integrate claude`, configured by its profile.
 pub fn run_profile(profile: &std::path::Path, delegate: bool) -> i32 {
-    let profile = match settings::Profile::load(profile) {
+    // The event names the conversation, which may have chosen its own profile.
+    let mut event = Vec::new();
+    if let Err(error) = io::stdin().lock().take(1 << 20).read_to_end(&mut event) {
+        return respond(Err(error));
+    }
+    let session = serde_json::from_slice::<Value>(&event)
+        .ok()
+        .and_then(|value| value["session_id"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let path = match session_profile(profile, &session) {
+        Ok(path) => path,
+        Err(error) => return respond(Err(error)),
+    };
+    let profile = match settings::Profile::load_selected(&path, path != profile) {
         Ok(profile) => profile,
         Err(error) => return respond(Err(error)),
     };
     if delegate {
         return match profile.delegation() {
-            Ok(Some(pool)) => delegation::run(Ok(pool)),
+            Ok(Some(pool)) => delegation::run_with(Ok(pool), event.as_slice()),
             Ok(None) => 0,
             Err(error) => respond(Err(error)),
         };
@@ -59,13 +72,39 @@ pub fn run_profile(profile: &std::path::Path, delegate: bool) -> i32 {
         return 0;
     }
     match journal::directory() {
-        Some(state) => run(Options {
-            state_dir: state.join("recovery"),
-            chance: profile.recovery_chance(),
-        }),
+        Some(state) => respond(observe(receive(
+            event.as_slice(),
+            &Options {
+                state_dir: state.join("recovery"),
+                chance: profile.recovery_chance(),
+            },
+            unix_seconds(),
+        ))),
         None => respond(Err(crate::agent::invalid(
             "recovery needs a state directory. Set RDD_STATE_DIR to an absolute path",
         ))),
+    }
+}
+
+/// The profile a Claude Code conversation uses: the one it chose with
+/// `/rdd profile`, else the one its process was launched with through
+/// `RDD_PROFILE`, else the default beside the settings.
+pub(crate) fn session_profile(
+    default: &std::path::Path,
+    session: &str,
+) -> io::Result<std::path::PathBuf> {
+    let chosen = std::env::var("RDD_CLAUDE_PROFILE").ok().and_then(|value| {
+        let (owner, name) = value.split_once('=')?;
+        (!session.is_empty() && owner == session).then(|| name.to_owned())
+    });
+    match chosen.or_else(|| {
+        std::env::var("RDD_PROFILE")
+            .ok()
+            .filter(|name| !name.is_empty())
+    }) {
+        Some(name) if name == "default" => Ok(default.to_path_buf()),
+        Some(name) => crate::integrate::named_profile(default, &name),
+        None => Ok(default.to_path_buf()),
     }
 }
 

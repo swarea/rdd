@@ -20,6 +20,8 @@ In Pi, use `/rdd` for status, `/rdd off` to pause, or `/rdd once` to
 sample one independent request and then turn sampling off. Controls
 take effect at the next independent request. Add `--save` to `on` or
 `off` to remember the preference when resuming that session file.
+`/rdd profile NAME` switches the session to `rdd.NAME.json`; see
+[Named profiles](getting-started.md#named-profiles).
 New and forked sessions start from the installation default. Native
 model and thinking controls remain available. Turning sampling off
 leaves Pi's current settings in place.
