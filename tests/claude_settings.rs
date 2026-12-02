@@ -333,7 +333,8 @@ fn request_strategies_are_opt_in_and_dealt_from_a_deck() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        serde_json::to_writer(child.stdin.take().unwrap(), &input).unwrap();
+        // An invalid profile ends the sampler before it reads the request.
+        let _ = serde_json::to_writer(child.stdin.take().unwrap(), &input);
         child.wait_with_output().unwrap()
     };
     let answer = |input: Value| {
