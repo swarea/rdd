@@ -610,23 +610,28 @@ impl Scene {
 }
 
 /// One frame above another, the lower starting `offset` rows down.
+/// One frame above another, `offset` rows lower. The result keeps their
+/// common left edge and top, so what is laid out around it, such as a lane's
+/// caption, stays aligned with the instruments.
 fn stacked(upper: Frame, offset: u16, lower: Frame) -> Frame {
+    let left = upper.left.min(lower.left);
+    let top = upper.top.min(offset + lower.top);
     let mut lines = Vec::new();
-    let mut place = |at: usize, left: u16, text: String| {
+    let mut place = |at: usize, indent: u16, text: String| {
         lines.resize(lines.len().max(at + 1), String::new());
-        lines[at] = format!("{}{text}", " ".repeat(left.into()));
+        lines[at] = format!("{}{text}", " ".repeat(indent.into()));
     };
     for (row, text) in upper.lines.into_iter().enumerate() {
-        place(usize::from(upper.top) + row, upper.left, text);
+        place(usize::from(upper.top - top) + row, upper.left - left, text);
     }
     for (row, text) in lower.lines.into_iter().enumerate() {
-        place(usize::from(offset + lower.top) + row, lower.left, text);
+        place(
+            usize::from(offset + lower.top - top) + row,
+            lower.left - left,
+            text,
+        );
     }
-    Frame {
-        left: 0,
-        top: 0,
-        lines,
-    }
+    Frame { left, top, lines }
 }
 
 fn side_by_side(rows: u16, right_at: u16, left: Frame, right: Option<Frame>) -> Frame {
