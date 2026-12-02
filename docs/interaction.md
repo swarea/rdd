@@ -190,6 +190,44 @@ starts with a full deck.
 `rdd watch` shows a dealt card after the model and effort reels: the
 remaining stack, the card turning face up, and how many cards are left.
 
+### Capsule pools
+
+```json
+{
+  "strategies": [
+    { "name": "Test first", "guidance": "Write a failing test before the change.", "capsules": 3 },
+    { "name": "Sketch", "guidance": "Outline the design before editing.", "capsules": 2 },
+    { "name": "Pair", "guidance": "Explain each step as if pairing." }
+  ],
+  "strategy_deck": true
+}
+```
+
+`capsules` (1 to 12, default 1) puts several capsules of one strategy in
+the pool. With `strategy_deck`, capsules are dealt without replacement:
+the first draw is Test first, Sketch, or Pair with chances 3/6, 2/6, and
+1/6, and each dealt capsule changes the next draw, so after a Test first
+the chances are 2/5, 2/5, and 1/5. A full cycle deals exactly three Test
+first, two Sketch, and one Pair before the pool refills. Without
+`strategy_deck`, the same counts weight independent draws with
+replacement, which keep 3/6, 2/6, and 1/6 at every request. One capsule
+each is the ordinary deck. The same fields apply to Claude Code request
+strategies.
+
+`rdd watch` presents a pooled draw as the pool itself: each strategy's
+capsules, those already dealt shown hollow, and the drawn capsule lifting
+out, with the chance it had. The journal records the capsules left
+before the draw and the pool's full counts, and the observer presents a
+pool only when the drawn capsule was there to draw.
+
+```sh
+rdd capsules A:3,B:2,C --draws 4 --seed 2
+```
+
+`rdd capsules` draws from a pool you describe, refilling it when empty,
+and reports the exact chance of the order drawn: A, A, B, C from
+A:3,B:2,C has chance (3/6)(2/5)(2/4)(1/3) = 1/30.
+
 ## Replay
 
 Save a preview with `--json` and use `--replay FILE` on the same command.

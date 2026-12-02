@@ -91,6 +91,18 @@ impl EffortPolicy {
 pub struct Strategy {
     pub name: String,
     pub guidance: String,
+    /// How many capsules of this strategy the pool holds. With a deck they
+    /// are dealt without replacement; otherwise they weight each draw.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub capsules: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+fn is_one(count: &u32) -> bool {
+    *count == 1
 }
 
 pub fn builtin_strategies() -> Vec<Strategy> {
@@ -99,6 +111,7 @@ pub fn builtin_strategies() -> Vec<Strategy> {
         .map(|&(name, guidance)| Strategy {
             name: name.to_owned(),
             guidance: guidance.to_owned(),
+            capsules: 1,
         })
         .collect()
 }
@@ -266,8 +279,7 @@ impl Catalog {
         let (effort, fall) = self
             .effort_policy
             .choose(&mut rng, models[model].efforts.len());
-        let remaining = self.remaining(dealt);
-        let strategy = remaining[rng.random_range(0..remaining.len())];
+        let strategy = self.pick_strategy(&mut rng, dealt);
         Some(Draw {
             catalog: self,
             seed,
@@ -279,6 +291,54 @@ impl Catalog {
             strategy,
             rerolls: Vec::new(),
         })
+    }
+
+    /// Whether some strategy holds more than one capsule.
+    pub fn pooled(&self) -> bool {
+        self.strategies
+            .iter()
+            .any(|strategy| strategy.capsules != 1)
+    }
+
+    /// The capsules of each strategy left after `dealt`, in strategy order.
+    /// An empty pool is refilled whole. Without a deck nothing is dealt, so
+    /// these are the strategies' weights.
+    pub fn capsules_left(&self, dealt: &[String]) -> Vec<u32> {
+        let left: Vec<u32> = self
+            .strategies
+            .iter()
+            .map(|strategy| {
+                let used = dealt.iter().filter(|name| **name == strategy.name).count();
+                strategy.capsules.saturating_sub(used as u32)
+            })
+            .collect();
+        if left.iter().all(|&count| count == 0) {
+            self.strategies
+                .iter()
+                .map(|strategy| strategy.capsules)
+                .collect()
+        } else {
+            left
+        }
+    }
+
+    /// Draw a strategy: one capsule among those left.
+    fn pick_strategy(&self, rng: &mut ChaCha8Rng, dealt: &[String]) -> usize {
+        if !self.pooled() {
+            // One capsule each: a uniform card among those not yet dealt,
+            // which keeps the seeded outcomes of plain decks.
+            let remaining = self.remaining(dealt);
+            return remaining[rng.random_range(0..remaining.len())];
+        }
+        let left = self.capsules_left(dealt);
+        let mut ticket = rng.random_range(0..left.iter().sum::<u32>());
+        for (index, &count) in left.iter().enumerate() {
+            if ticket < count {
+                return index;
+            }
+            ticket -= count;
+        }
+        unreachable!("the ticket falls within the capsules left")
     }
 
     /// Indices of the strategy cards still in the deck.
@@ -310,6 +370,12 @@ impl Catalog {
             .map(|strategy| (&strategy.name, &strategy.guidance))
             .collect::<Vec<_>>();
         digest.update(serde_json::to_vec(&strategies).expect("strategies are serializable"));
+        // Capsule counts change the distribution; single capsules add nothing.
+        if self.pooled() {
+            let counts: Vec<u32> = self.strategies.iter().map(|s| s.capsules).collect();
+            digest.update(b"capsules/v1\0");
+            digest.update(serde_json::to_vec(&counts).expect("counts are serializable"));
+        }
         format!("sha256:{:x}", digest.finalize())
     }
 }
@@ -458,7 +524,7 @@ impl<'a> Draw<'a> {
             let strategy = if keep_strategy {
                 self.strategy
             } else {
-                rng.random_range(0..self.catalog.strategies.len())
+                self.catalog.pick_strategy(&mut rng, &[])
             };
             // Condition on a different proposal. Whenever an alternative exists,
             // a uniform branch with at least two choices bounds repeat odds by 1/2.
@@ -662,6 +728,51 @@ mod tests {
                 && redraw.model().efforts.len() > 1
             {
                 assert_eq!(effort, crate::galton::bin(redraw.fall()));
+            }
+        }
+    }
+
+    fn pool() -> Catalog {
+        let mut catalog = Catalog::demo();
+        catalog.strategies = [("A", 3), ("B", 2), ("C", 1)]
+            .map(|(name, capsules)| Strategy {
+                name: name.into(),
+                guidance: format!("Card {name}."),
+                capsules,
+            })
+            .into();
+        catalog
+    }
+
+    #[test]
+    fn capsules_deplete_and_refill_exactly() {
+        let catalog = pool();
+        let names = |list: &[&str]| list.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        assert_eq!(catalog.capsules_left(&[]), [3, 2, 1]);
+        assert_eq!(catalog.capsules_left(&names(&["A", "C"])), [2, 2, 0]);
+        // An empty pool refills whole.
+        assert_eq!(
+            catalog.capsules_left(&names(&["A", "A", "A", "B", "B", "C"])),
+            [3, 2, 1]
+        );
+        assert_ne!(catalog.fingerprint(), Catalog::demo().fingerprint());
+
+        // First draws follow 3:2:1; after one A is dealt, 2:2:1.
+        for (dealt, expected) in [(vec![], [3.0, 2.0, 1.0]), (names(&["A"]), [2.0, 2.0, 1.0])] {
+            let mut counts = [0u32; 3];
+            let draws = 30_000;
+            for seed in 0..draws {
+                counts[catalog.deal(seed, &dealt).unwrap().strategy] += 1;
+            }
+            let sum: f64 = expected.iter().sum();
+            for (index, &count) in counts.iter().enumerate() {
+                let p = expected[index] / sum;
+                let mean = draws as f64 * p;
+                let spread = 5.0 * (mean * (1.0 - p)).sqrt();
+                assert!(
+                    (f64::from(count) - mean).abs() < spread,
+                    "{dealt:?} {counts:?}"
+                );
             }
         }
     }

@@ -1,4 +1,5 @@
 use super::Layout;
+use super::capsules::{self, Pool};
 use super::card::{self, Card};
 use super::dial::{Dial, View};
 use super::dice::{self, Roll};
@@ -28,12 +29,15 @@ pub struct Exhibit {
     pub dice: Option<Roll>,
     /// A Galton board, presented on its own.
     pub board: Option<Fall>,
+    /// A capsule pool, in place of a card for a pooled strategy.
+    pub pool: Option<Pool>,
 }
 
 pub struct Scene {
     reels: Vec<Reel>,
     dial: Option<View>,
     card: Option<card::View>,
+    pool: Option<capsules::View>,
     dice: Option<dice::View>,
     board: Option<galton::View>,
     observing: bool,
@@ -62,10 +66,12 @@ impl Scene {
             .map_or(delay, |board| board.stop() + BOARD_HOLD);
         let dial = exhibit.dial.map(|dial| View::new(dial, delay));
         let card = exhibit.card.map(|card| card::View::new(card, delay));
+        let pool = exhibit.pool.map(|pool| capsules::View::new(pool, delay));
         Self {
             reels,
             dial,
             card,
+            pool,
             dice,
             board,
             observing: false,
@@ -81,6 +87,9 @@ impl Scene {
     }
 
     pub fn stop(&self) -> f64 {
+        if let Some(pool) = &self.pool {
+            return pool.stop();
+        }
         if let Some(card) = &self.card {
             return card.stop();
         }
@@ -115,6 +124,7 @@ impl Scene {
         self.reels.len()
             + usize::from(self.dial.is_some())
             + usize::from(self.card.is_some())
+            + usize::from(self.pool.is_some())
             + usize::from(self.dice.is_some())
             + usize::from(self.board.is_some())
     }
@@ -132,7 +142,10 @@ impl Scene {
             && size.1 >= 12
             && !self.reels.is_empty()
             && self.dice.is_none()
-            && (self.card.is_some() || self.dial.is_some() || self.board.is_some())
+            && (self.card.is_some()
+                || self.pool.is_some()
+                || self.dial.is_some()
+                || self.board.is_some())
         {
             let left_width = size.0 / 2;
             let rows = size.1 - u16::from(!self.observing);
@@ -152,6 +165,7 @@ impl Scene {
                     .card
                     .as_ref()
                     .map(card::View::delay)
+                    .or_else(|| self.pool.as_ref().map(capsules::View::delay))
                     .or_else(|| self.dial.as_ref().map(View::delay));
                 match &self.board {
                     Some(board) if follower.is_none_or(|start| time < start) => {
@@ -164,14 +178,12 @@ impl Scene {
                         });
                         let reserved = if kept.is_some() { 3 } else { 0 };
                         let size = (right_size.0, right_size.1.saturating_sub(reserved));
-                        let follower = self.card.as_ref().map_or_else(
-                            || {
-                                self.dial
-                                    .as_ref()
-                                    .map(|dial| dial.frame(size, Some(time), palette, true))
-                            },
-                            |card| Some(card.frame(size, Some(time), palette, true)),
-                        );
+                        let follower = match (&self.card, &self.pool, &self.dial) {
+                            (Some(card), _, _) => Some(card.frame(size, Some(time), palette, true)),
+                            (_, Some(pool), _) => Some(pool.frame(size, Some(time), palette, true)),
+                            (_, _, Some(dial)) => Some(dial.frame(size, Some(time), palette, true)),
+                            _ => None,
+                        };
                         match (kept, follower) {
                             (Some(kept), Some(follower)) => Some(stacked(kept, 3, follower)),
                             (_, follower) => follower,
@@ -199,6 +211,7 @@ impl Scene {
                 .card
                 .as_ref()
                 .map(card::View::delay)
+                .or_else(|| self.pool.as_ref().map(capsules::View::delay))
                 .or_else(|| self.dial.as_ref().map(View::delay));
             let showing =
                 self.reels.is_empty() || elapsed.is_some_and(|time| time >= board.delay());
@@ -217,6 +230,11 @@ impl Scene {
             && (self.reels.is_empty() || elapsed.is_some_and(|time| time >= card.delay()))
         {
             return card.frame(size, elapsed, palette, self.observing);
+        }
+        if let Some(pool) = &self.pool
+            && (self.reels.is_empty() || elapsed.is_some_and(|time| time >= pool.delay()))
+        {
+            return pool.frame(size, elapsed, palette, self.observing);
         }
         if let Some(dial) = &self.dial
             && (self.reels.is_empty() || elapsed.is_some_and(|time| time >= dial.delay()))
@@ -239,6 +257,7 @@ impl Scene {
             .as_ref()
             .map(galton::View::delay)
             .or_else(|| self.card.as_ref().map(|card| card.delay()))
+            .or_else(|| self.pool.as_ref().map(capsules::View::delay))
             .or_else(|| self.dial.as_ref().map(|dial| dial.delay()))
             .unwrap_or(0.0)
     }
@@ -271,6 +290,9 @@ impl Scene {
         }
         if let Some(dice) = &self.dice {
             choices.push(format_choice(None, "DICE", &dice.selected_label(), false));
+        }
+        if let Some(pool) = &self.pool {
+            choices.push(format_choice(None, "POOL", &pool.selected_label(), false));
         }
         if let Some(board) = &self.board {
             choices.push(format_choice(

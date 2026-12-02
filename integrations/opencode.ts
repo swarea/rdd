@@ -3,7 +3,7 @@ import { performance } from "node:perf_hooks";
 
 const installation = { program: "", profile: "", automatic: true };
 
-type Activation = "on" | "off" | "once";
+type Activation = "on" | "off" | "once" | "restore";
 
 type ModelRef = { providerID: string; id: string; variant?: string };
 
@@ -18,6 +18,16 @@ type Decision = {
   dimensions?: unknown[];
   dealt?: string[];
   redraw_after_seconds?: number;
+};
+
+/** The sampler kept the model and effort and supplies the strategy. */
+type Kept = {
+  held: true;
+  strategy: string;
+  guidance: string;
+  seed?: string;
+  dimensions?: unknown[];
+  dealt?: string[];
 };
 
 // `requests` counts the independent requests that have used the draw.
@@ -93,6 +103,9 @@ export default {
     // Strategy cards dealt per session when the profile uses a deck.
     const dealt = new Map<string, string[]>();
 
+    // Settings before a one-request draw, restored when the session idles.
+    const restoring = new Map<string, ModelRef>();
+
     // Steps whose tool boundary already redrew, so parallel tools redraw once.
     const redrawn = new Map<string, Set<string>>();
     const defaultMode = installation.automatic ? "on" : "off";
@@ -102,8 +115,9 @@ export default {
         on: "Enable RDD for this session",
         off: "Disable RDD after the current request",
         once: "Use RDD on the next independent request only",
+        restore: "Use RDD on the next request, then restore the earlier settings",
       };
-      for (const mode of ["on", "off", "once"] as const) {
+      for (const mode of ["on", "off", "once", "restore"] as const) {
         commands.add({
           name: `rdd-${mode}`,
           description: descriptions[mode],
@@ -128,7 +142,9 @@ export default {
         instrument: "reels",
         dimensions: fresh ? decision?.dimensions ?? [] : [],
         selection: decision
-          ? { provider: decision.provider, model: decision.model, strategy: decision.strategy,
+          ? { provider: decision.provider, model: decision.model,
+            // Restored native settings carry no RDD guidance.
+            ...(state === "native" ? {} : { strategy: decision.strategy }),
             ...(decision.effort ? { effort: decision.effort } : {}) }
           : {},
         ...(fresh && decision?.seed ? { seed: decision.seed } : {}),
@@ -153,7 +169,7 @@ export default {
         dealt: dealt.get(sessionID) ?? [],
         ...request,
       }));
-      if (answer && answer !== "native") {
+      if (answer && answer !== "native" && !("held" in answer)) {
         const decision = answer as Decision;
         const target = models.find((model) =>
           model.providerID === decision.provider && model.id === decision.model);
@@ -162,7 +178,7 @@ export default {
           throw new Error("selected settings are outside OpenCode's catalog");
         }
       }
-      return answer as Decision | null | "native";
+      return answer as Decision | Kept | null | "native";
     };
 
     // Switch the session's settings and confirm what OpenCode stored.
@@ -232,17 +248,27 @@ export default {
         if (!enabled) return;
         managing = true;
         pending.add(sessionID);
-        if (!child && mode === "once") {
+        if (!child && (mode === "once" || mode === "restore")) {
           activation.set(sessionID, "off");
           changed.add(sessionID);
         }
+        // The settings to return to after a one-request draw.
+        const fallback = !child && mode === "restore"
+          ? session.model ?? (await ctx.model.default()).data : undefined;
+        const earlier: ModelRef | undefined = fallback && {
+          providerID: fallback.providerID, id: fallback.id,
+          ...(session.model?.variant ? { variant: session.model.variant } : {}),
+        };
 
         const held = commitments.get(sessionID);
         const answer = await sample(sessionID, session, {
           elapsed_seconds: held ? (performance.now() - held.time) / 1000 : null,
           requests_since: held ? held.requests : null,
           retained: held
-            ? { provider: held.decision.provider, model: held.decision.model, effort: held.decision.effort }
+            ? {
+              provider: held.decision.provider, model: held.decision.model,
+              effort: held.decision.effort, strategy: held.decision.strategy,
+            }
             : null,
           child,
         });
@@ -252,16 +278,30 @@ export default {
           dealt.delete(sessionID);
           return;
         }
-        if (answer === null) {
+        if (answer === null || "held" in answer) {
           if (!held) throw new Error("sampler held a draw that this session does not have");
           held.requests += 1;
+          const native = !same(session.model, held.decision);
+          // The model and effort stay; the strategy is the held card with its
+          // current guidance, or a new card for this request.
+          const card = answer?.dimensions !== undefined && !native;
+          if (answer) {
+            held.decision = { ...held.decision, strategy: answer.strategy, guidance: answer.guidance };
+            if (card && answer.dealt) dealt.set(sessionID, answer.dealt);
+          }
           active.set(sessionID, Symbol());
-          // A native model choice since the draw stays until the next draw.
-          record(sessionID, session, same(session.model, held.decision) ? "held" : "overridden", held.decision);
+          if (card) {
+            record(sessionID, session, "configured",
+              { ...held.decision, dimensions: answer!.dimensions, seed: answer!.seed }, true);
+          } else {
+            // A native model choice since the draw stays until the next draw.
+            record(sessionID, session, native ? "overridden" : "held", held.decision);
+          }
           return;
         }
         session = await apply(sessionID, session, answer);
         active.set(sessionID, Symbol());
+        if (earlier) restoring.set(sessionID, earlier);
         record(sessionID, session, "configured", answer as Decision, true);
       } catch {
         // Leave the request to OpenCode rather than keep an old draw.
@@ -309,7 +349,8 @@ export default {
           child: false,
           interval: true,
         });
-        if (!answer || answer === "native") return;
+        // A timed redraw retains nothing, so the sampler never keeps a draw here.
+        if (!answer || answer === "native" || "held" in answer) return;
         session = await apply(sessionID, session, answer, request);
         if (session && active.get(sessionID) === request) {
           record(sessionID, session, "configured", answer, true, true);
@@ -333,10 +374,40 @@ export default {
       }
     });
 
-    await ctx.session.hook("experimental.idle", (event: any) => {
-      pending.delete(event.sessionID);
-      active.delete(event.sessionID);
-      redrawn.delete(event.sessionID);
+    await ctx.session.hook("experimental.idle", async (event: any) => {
+      const sessionID: string = event.sessionID;
+      pending.delete(sessionID);
+      active.delete(sessionID);
+      redrawn.delete(sessionID);
+      const earlier = restoring.get(sessionID);
+      const held = commitments.get(sessionID);
+      restoring.delete(sessionID);
+      if (!earlier || !held) return;
+      let session: Session | undefined;
+      try {
+        session = await ctx.session.get({ sessionID });
+        // A model chosen during the request stays; restoring would undo it.
+        if (!same(session.model, held.decision)) {
+          record(sessionID, session, "overridden", held.decision);
+          return;
+        }
+        const models = (await ctx.model.list()).data.filter((model) => model.enabled !== false);
+        const target = models.find((model) =>
+          model.providerID === earlier.providerID && model.id === earlier.id);
+        const variants = (target?.variants ?? []).map((variant) => variant.id);
+        // Settings OpenCode no longer offers stay as drawn.
+        if (!target || (earlier.variant !== undefined && !variants.includes(earlier.variant))) return;
+        await ctx.session.switchModel({ sessionID, model: earlier });
+        session = await ctx.session.get({ sessionID });
+        if (!sameReference(session.model, earlier)) throw new Error("OpenCode reports different settings");
+        commitments.delete(sessionID);
+        record(sessionID, session, "native", {
+          ...held.decision, provider: earlier.providerID, model: earlier.id, effort: earlier.variant ?? null,
+        });
+      } catch {
+        commitments.delete(sessionID);
+        record(sessionID, session, "unmanaged");
+      }
     });
   },
 };

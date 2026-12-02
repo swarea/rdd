@@ -1,3 +1,4 @@
+mod capsules;
 mod card;
 mod dial;
 mod dice;
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 
 use crate::interrupt::Interrupts;
+pub use capsules::Pool;
 pub use card::Card;
 pub use dial::Dial;
 pub use dice::Roll;
