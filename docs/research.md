@@ -339,3 +339,34 @@ settings, elapsed time, native usage, and test outcomes. Use
 The fixture implements the same edits for every arm. Successful trials
 establish session continuity, fixture behavior, scoring, and recording.
 The effects on real development outcomes remain an open question.
+
+### Strategy sequences
+
+```sh
+python3 scripts/outcome-pilot.py --rdd target/debug/rdd --study strategies --plan
+python3 scripts/outcome-pilot.py --rdd target/debug/rdd --study strategies \
+  --replicates 5 --seed 7 --output strategies.jsonl
+```
+
+The strategies study holds one model and compares independent strategy
+draws with a dealt deck. Each trial installs the Claude Code request
+module in a scratch configuration and sends both of a task's requests to
+one native conversation, so the deck carries from the first request to
+the second. With the two cards Direct and Careful, a deck shows both in
+every trial and independent draws repeat one with probability 1/2. Each
+request records the card the journal reports, the card whose guidance
+reached the provider in the newest message, test results, duration, and
+native usage; each trial records its sequence and the number of distinct
+cards. In fixture runs with Claude Code 2.1.331, every provider-observed
+card matched the journal, every deck trial showed both cards, and
+independent trials sometimes repeated one.
+
+`--plan` prints the trial, request, and minimum model-call counts.
+`--provider anthropic` runs the same procedure against the Anthropic API
+with only the `ANTHROPIC_API_KEY` you export, and starts only when
+`--confirm-requests` matches the planned request count. Five replicates
+of both tasks and arms send 40 requests with at least 120 model calls;
+cost depends on the model and on how many calls each request takes. Such
+a run is small: it tests the procedure with a real model and can show
+large differences only. Fixture outcomes say nothing about development
+quality.

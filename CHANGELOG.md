@@ -8,6 +8,9 @@ links the pull requests that introduced it.
 
 ### Added
 
+- The outcome pilot's `--study strategies` compares independent strategy
+  draws with a dealt deck within native conversations, and `--plan` and
+  `--confirm-requests` state and bound a real-provider run.
 - `codex-live` supports Codex 0.173.0 alongside 0.172.0, and a control
   change is refused rather than sent to another bridge when the named
   conversation is open twice or a bridge does not answer.
