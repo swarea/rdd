@@ -91,7 +91,8 @@ function record(sessionId: () => Promise<string>, write: (input: string) => Prom
   void sessionId().then((session) => write(JSON.stringify({
       v: 1, time_ms: time, host: "claude", event: "request", session, state,
       instrument: "reels",
-      dimensions: state === "requested" ? dimensions : [],
+      // A held record carries only the renewal gate that kept it.
+      dimensions: state === "requested" || state === "held" ? dimensions : [],
       selection: decision ? {
         model: decision.model,
         ...(decision.effort ? { effort: decision.effort } : {}),
@@ -351,11 +352,16 @@ export const register: Register = (on) => {
     // If the host changes the input model mid-turn, leave that path to it.
     const native = overridden || e.model !== baseline.model;
     if (first || (native && !turn.overridden)) {
-      const state = native ? "overridden" : turn.fresh || turn.card ? "requested" : "held";
+      // A renewal gate alone kept the draw; nothing new was requested.
+      const gateOnly = !turn.fresh && turn.card === true && (decision.dimensions ?? [])
+        .every((dimension) => (dimension as { name?: string }).name === "renewal");
+      const state = native ? "overridden"
+        : turn.fresh || (turn.card && !gateOnly) ? "requested" : "held";
+      const shown = state === "held" && !gateOnly ? { ...decision, dimensions: undefined } : decision;
       $.ui.status(native ? "RDD · native override"
         : `RDD · ${turn.fresh ? "" : "held · "}${decision.model}${decision.effort ? ` · ${decision.effort}` : ""}`);
       record(() => $.session.id(), (stdin) =>
-        $.process.run([installation.program, "__record"], { timeoutMs: 3000, stdin }), state, decision,
+        $.process.run([installation.program, "__record"], { timeoutMs: 3000, stdin }), state, shown,
         // Guidance already sent stays with the request after a native override.
         turn.guided === true);
     }

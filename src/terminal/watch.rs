@@ -330,9 +330,12 @@ pub fn watch(interrupts: &Interrupts, view: &Watch) -> io::Result<i32> {
 }
 
 /// Only fresh stochastic outcomes animate. Held and overridden settings did
-/// not come from a new draw.
+/// not come from a new draw; a held record animates only the renewal gate
+/// that decided to keep it.
 fn presentable(record: &Record) -> bool {
-    record.state.drawn() && (!record.dimensions.is_empty() || record.roll.is_some())
+    let gated = record.dimensions.iter().any(|item| item.gate().is_some());
+    (record.state.drawn() || record.state == State::Held && gated)
+        && (!record.dimensions.is_empty() || record.roll.is_some())
 }
 
 /// The model a record kept rather than drew, to head its instruments.
@@ -369,6 +372,7 @@ pub fn exhibit(record: &Record) -> Exhibit {
     let mut exhibit = arrange(record);
     // A roll comes first: in recovery it decides whether the wheel turns.
     exhibit.dice = record.roll.as_ref().map(|roll| Roll {
+        context: None,
         verbs: None,
         title: if record.event == crate::journal::Event::Recovery {
             "RECOVERY"
@@ -422,6 +426,19 @@ fn arrange(record: &Record) -> Exhibit {
             // and a dimension with a consistent recorded path a Galton board.
             // A renewal gate comes first, as a percentile die; one that does
             // not add up is left as the plain reel it was.
+            // A gate that kept the draw names the settings it kept.
+            let kept = record.dimensions.len() == 1
+                && record.dimensions[0]
+                    .gate()
+                    .is_some_and(|(face, chance)| u16::from(chance) < face);
+            let kept = kept.then(|| {
+                [&record.selection.model, &record.selection.effort]
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(glyphs().separator)
+            });
             let gate = record.dimensions.iter().find_map(|item| {
                 let (face, chance) = item.gate()?;
                 Some(Roll {
@@ -432,6 +449,7 @@ fn arrange(record: &Record) -> Exhibit {
                     probability: None,
                     next: None,
                     verbs: Some(["redraws", "keeps"]),
+                    context: kept.clone().filter(|text| !text.is_empty()),
                 })
             });
             let (decks, reels): (Vec<_>, Vec<_>) = record
@@ -900,7 +918,11 @@ mod tests {
 
     #[test]
     fn a_renewal_gate_rolls_first_and_alone_when_it_keeps_the_draw() {
-        let mut record = Record::new("pi", Event::Request, State::Configured, Instrument::Reels);
+        // A gate that kept the draw is recorded as held, and still shown.
+        let mut record = Record::new("pi", Event::Request, State::Held, Instrument::Reels);
+        record.selection.model = Some("fixture/alpha".into());
+        record.selection.effort = Some("low".into());
+        assert!(presentable(&record) || record.dimensions.is_empty());
         record.dimensions.push(Reel {
             name: "renewal".into(),
             labels: vec!["keep".into(), "redraw".into()],
@@ -924,6 +946,11 @@ mod tests {
             .lines
             .join("\n");
         assert!(settled.contains("63 > 25 · keeps"), "{settled}");
+        assert!(settled.contains("fixture/alpha · low"), "{settled}");
+        // A held record without a gate is not a draw to animate.
+        let mut plain = record.clone();
+        plain.dimensions.clear();
+        assert!(!presentable(&plain));
         // A face that does not decide the recorded outcome is a plain reel.
         record.dimensions[0].roll = Some(10);
         let shown = exhibit(&record);

@@ -961,9 +961,12 @@ impl Relay {
                 }
             }
             if let Some(gate) = gate {
-                // The gate kept the draw: that is a decision worth showing.
+                // The gate kept the draw: show that decision. With nothing
+                // else drawn, the request keeps its held settings.
+                if record.dimensions.is_empty() {
+                    record.state = State::Held;
+                }
                 record.dimensions.insert(0, gate);
-                record.state = State::Requested;
             }
             apply(params, &model, effort.as_deref());
             record.selection.model = Some(model.clone());
