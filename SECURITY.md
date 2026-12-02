@@ -2,11 +2,17 @@
 
 ## Reporting
 
-This repository is private. Until it is public, follow the
-[organization's security policy](https://github.com/swarea/.github/blob/main/SECURITY.md)
-and ask for a private channel before sending details. Do not put a
-vulnerability in an issue or pull request. RDD is maintained by one
-person: there is no bounty and no guaranteed response time.
+Report a vulnerability privately, through GitHub's private vulnerability
+reporting for this repository:
+[Security → Report a vulnerability](https://github.com/swarea/rdd/security/advisories/new).
+Never put one in a public issue or pull request. Include the RDD commit,
+the operating system, the agent and its version, and the smallest profile
+that shows the problem.
+
+RDD is pre-release and maintained by one person. Expect a first reply
+within a week; there is no bounty and no guaranteed response time. Fixes
+land on `main`, which is the only supported version until there is a
+release.
 
 ## What RDD touches
 
