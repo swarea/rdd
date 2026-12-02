@@ -312,9 +312,16 @@ stochastic configuration helps or hurts development work.
   Windows 10 1803 and later, where Codex creates the socket's directory
   with an owner-only access list; a loopback WebSocket listener accepts
   any local user unless a capability token is configured. A Windows
-  bridge could therefore keep the current design with Unix sockets on
-  both legs, which needs an AF_UNIX implementation in RDD and has not been
-  built or verified. `turn/start` accepts `additionalContext`, injected as
+  bridge therefore keeps the same design with AF_UNIX sockets on both
+  legs. App Server and the remote TUI accept an existing socket directory
+  only when it is owned by the current user and carries exactly one
+  protected, inheritable full-access entry for that user, so RDD creates
+  its directory with that descriptor; a directory that inherits the
+  temporary folder's entries (which on one machine included Codex's
+  sandbox groups) is refused. Windows has no process group to signal,
+  and App Server stops gracefully only on a console Ctrl-C, so each
+  native process starts suspended in a kill-on-close job, which ends the
+  npm launcher's whole tree. `turn/start` accepts `additionalContext`, injected as
   a developer message, but it stays in the conversation: later turns,
   the saved session, and compaction keep it, and in 0.172.0 resending it
   records it again. It cannot carry guidance for one request, so live

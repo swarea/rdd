@@ -8,6 +8,11 @@ links the pull requests that introduced it.
 
 ### Added
 
+- `rdd codex-live` runs on Windows 10 1803 and later, over AF_UNIX
+  sockets in a directory with the owner-only access list Codex requires.
+  Each native process runs in a job that ends with the bridge, and the
+  printed resume command is quoted for PowerShell.
+
 - `rdd presentation --preview` plays every instrument and composition
   with the current presentation settings, without an agent.
 - The `headings` presentation setting shows titles such as `RDD / WATCH`

@@ -59,9 +59,15 @@ provider access at execution.
 of model and effort selection. Use the same strategy when replaying a preview.
 
 `codex-live` launches the ordinary Codex TUI and a private App Server
-connected over Unix sockets. The experimental transport requires Codex
-0.172.0 or 0.173.0 and Linux or macOS. It starts a new conversation, or resumes a
-saved conversation by UUID. Launch without `codex-live` for a native
+connected over local sockets in a directory only the current user can
+open: Unix domain sockets on Linux and macOS, and AF_UNIX sockets on
+Windows 10 1803 and later, where the directory carries the owner-only
+access list Codex itself requires. The experimental transport requires
+Codex 0.172.0 or 0.173.0. It starts a new conversation, or resumes a
+saved conversation by UUID. On Windows, App Server runs in a hidden
+console of its own and each native process runs in a job that
+ends with the bridge, including when the bridge is killed; the resume
+command RDD prints is quoted for PowerShell. Launch without `codex-live` for a native
 session without request sampling.
 
 RDD changes model and effort on new user turns in the default
@@ -318,7 +324,7 @@ mean the same reasoning budget, cost, or latency as `high` on another.
 
 | Agent | Setting | Where RDD gets the values | Documented requirement | Exercised |
 | --- | --- | --- | --- | --- |
-| Codex | Reasoning effort, per model | Discovered from the local app server (`model/list`) | — | 0.172.0 with a real provider: startup and saved-session requests. With a loopback provider: live TUI, tool continuation, approval, cancellation, resume, held draws, one-request restoration, and live control. 0.173.0 with a loopback provider: live TUI sampling, holds, restoration after completion and interruption, live control, Galton efforts, and a fork |
+| Codex | Reasoning effort, per model | Discovered from the local app server (`model/list`) | — | 0.172.0 with a real provider: startup and saved-session requests. With a loopback provider: live TUI, tool continuation, approval, cancellation, resume, held draws, one-request restoration, and live control. 0.173.0 with a loopback provider: live TUI sampling, holds, restoration after completion and interruption, live control, Galton efforts, and a fork. 0.173.0 on Windows 11 (npm package, ConPTY, loopback provider): live TUI sampling, one-request restoration, an approved command and its continuation, interruption, live control, exit, resume through the printed command, and cleanup after the bridge is killed |
 | Claude Code | Effort; models by alias or ID | The request module passes explicit candidates through `turn.step` and reads the effective effort cap. Startup passes model IDs to `--model`. The subagent hook accepts the Agent tool's aliases (`haiku`, `sonnet`, `opus`, `fable`) and efforts (`low` to `max`), maintained in `src/hook/delegation.rs` | Model forcing from 2.1.257; per-subagent effort from 2.1.292 | 2.1.330 with a real provider: startup, saved-session requests, recovery, and delegation. 2.1.333 with a real provider and 2.1.330 against a local fixture: request module and tool continuations. 2.1.331 with a loopback provider: session pause, outcome pilot, named profiles, and model pools |
 | OpenCode | Variant, provider-specific; it can carry more than reasoning effort | The host's available model list and model variants. Startup leaves the variant to OpenCode | The OpenCode 2 plugin API | 2.4.1 against a local fixture provider: headless, TUI, session controls via the native API, named profiles, and model pools |
 | Pi | Thinking level, per model | Pi's available model registry, session scope, and supported levels | — | 1.7.0 against a local fixture provider: TUI and RPC, including saved activation on resume, one-request restoration, named profiles, and model pools |

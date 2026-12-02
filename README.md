@@ -137,8 +137,8 @@ yourself is kept as an override. [Architecture](docs/architecture.md)
 ## Limitations
 
 - Codex continuous sampling requires an explicitly launched
-  `rdd codex-live` session on Linux or macOS with Codex 0.172.0 or
-  0.173.0, and draws model and effort only: Codex offers no way to send
+  `rdd codex-live` session with Codex 0.172.0 or 0.173.0, and draws
+  model and effort only: Codex offers no way to send
   guidance for a single request.
   [Experimental Codex sessions](docs/agents.md#experimental-codex-sessions)
 - The Claude Code subagent hook covers new `Agent` tool calls; forks,
