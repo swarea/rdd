@@ -107,8 +107,12 @@ From another terminal, `off` keeps a conversation's native settings,
 restores the earlier settings as `--once` does, and `default` returns to
 the launch options. A change applies from the conversation's next new
 request; a running request, its tools, and approvals continue as they
-are. Without `--thread`, a change applies only when one conversation is
-open. `--json` prints the bridge's answer. Each bridge listens on a
+are. Without `--thread`, a change applies only when one bridge with one
+conversation is running. A change is refused when the named conversation
+is open in two bridges, and a bridge that does not answer is reported
+rather than passed over. The launch option `--once` samples one request
+for the whole bridge; `control once` arms one request of one
+conversation. `--json` prints the bridge's answer. Each bridge listens on a
 socket in its private temporary directory and registers it in RDD's
 state directory (`RDD_STATE_DIR`) while it runs. Pausing leaves the
 settings Codex last adopted, which after a draw are the drawn ones.

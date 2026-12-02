@@ -350,6 +350,7 @@ pub fn control(thread: Option<String>, action: &str, machine: bool) -> io::Resul
         serde_json::from_str(&line).map_err(|_| io::Error::other("unreadable bridge reply"))
     };
     let mut bridges = Vec::new();
+    let mut silent = Vec::new();
     for entry in std::fs::read_dir(&live).into_iter().flatten().flatten() {
         let path = entry.path();
         let Ok(text) = std::fs::read_to_string(&path) else {
@@ -381,42 +382,21 @@ pub fn control(thread: Option<String>, action: &str, machine: bool) -> io::Resul
             {
                 let _ = std::fs::remove_file(&path);
             }
-            Err(_) => {}
+            // Alive but not answering: it may still own a conversation.
+            Err(_) => silent.push(pid),
         }
     }
-    if bridges.is_empty() {
+    if bridges.is_empty() && silent.is_empty() {
         return Err(invalid("no codex-live bridge is running"));
     }
-    let holds = |status: &Value, id: &str| {
-        status["threads"]
-            .as_array()
-            .is_some_and(|threads| threads.iter().any(|thread| thread["id"] == id))
-    };
+    if !silent.is_empty() {
+        let pids = silent.iter().map(i64::to_string).collect::<Vec<_>>();
+        eprintln!("rdd: no answer from codex-live bridge {}", pids.join(", "));
+    }
     let replies = if action == "status" && thread.is_none() {
         bridges.into_iter().map(|(_, status)| status).collect()
     } else {
-        let target = match &thread {
-            Some(id) => bridges.iter().find(|(_, status)| holds(status, id)),
-            None if bridges.len() == 1 => bridges.first(),
-            None => None,
-        };
-        let Some((socket, _)) = target else {
-            let ids: Vec<String> = bridges
-                .iter()
-                .flat_map(|(_, status)| status["threads"].as_array().cloned().unwrap_or_default())
-                .filter_map(|thread| thread["id"].as_str().map(str::to_owned))
-                .collect();
-            return Err(invalid(match thread {
-                Some(_) => format!(
-                    "no running bridge has that conversation; open: {}",
-                    ids.join(", ")
-                ),
-                None => format!(
-                    "several bridges are running; name one with --thread: {}",
-                    ids.join(", ")
-                ),
-            }));
-        };
+        let socket = target(&bridges, silent.len(), thread.as_deref()).map_err(invalid)?;
         vec![ask(
             Path::new(socket),
             &json!({"action": action, "thread": thread}),
@@ -473,6 +453,58 @@ pub fn control(thread: Option<String>, action: &str, machine: bool) -> io::Resul
         }
     }
     Ok(0)
+}
+
+/// The one bridge a control change addresses. A change never goes to a
+/// bridge only because another one did not answer.
+fn target<'a>(
+    bridges: &'a [(String, Value)],
+    silent: usize,
+    thread: Option<&str>,
+) -> Result<&'a str, String> {
+    let ids = |status: &Value| -> Vec<String> {
+        status["threads"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|thread| thread["id"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let open = bridges
+        .iter()
+        .flat_map(|(_, status)| ids(status))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let unanswered = if silent > 0 {
+        format!("; {silent} bridge(s) did not answer")
+    } else {
+        String::new()
+    };
+    match thread {
+        Some(id) => {
+            let owners: Vec<&str> = bridges
+                .iter()
+                .filter(|(_, status)| ids(status).iter().any(|known| known == id))
+                .map(|(socket, _)| socket.as_str())
+                .collect();
+            match owners.as_slice() {
+                [socket] => Ok(socket),
+                [] => Err(format!(
+                    "no responding bridge has that conversation{unanswered}; open: {open}"
+                )),
+                many => Err(format!(
+                    "that conversation is open in {} bridges; close all but one first",
+                    many.len()
+                )),
+            }
+        }
+        None => match bridges {
+            [(socket, _)] if silent == 0 => Ok(socket),
+            _ => Err(format!(
+                "several bridges are running; name one with --thread{unanswered}; open: {open}"
+            )),
+        },
+    }
 }
 
 enum Read {
@@ -931,6 +963,9 @@ impl Relay {
                     thread.native = None;
                     thread.selected = None;
                     thread.held = None;
+                    // Earlier settings belong to the previous provider.
+                    thread.baseline = None;
+                    thread.restoring = false;
                     self.refresh(outbound);
                 }
             }
@@ -1758,6 +1793,32 @@ mod tests {
                 .iter()
                 .all(|message| message["method"] != "thread/settings/update")
         );
+    }
+
+    #[test]
+    fn control_never_retargets_because_a_bridge_is_silent() {
+        let bridge = |socket: &str, ids: &[&str]| {
+            let threads: Vec<Value> = ids.iter().map(|id| json!({"id": id})).collect();
+            (socket.to_owned(), json!({"threads": threads}))
+        };
+        let one = [bridge("a.sock", &["t1", "t2"])];
+        assert_eq!(target(&one, 0, None), Ok("a.sock"));
+        assert_eq!(target(&one, 0, Some("t2")), Ok("a.sock"));
+        // Another bridge is alive but silent: an unnamed change is refused,
+        // a named one goes only to the bridge that reports it.
+        assert!(target(&one, 1, None).is_err());
+        assert_eq!(target(&one, 1, Some("t1")), Ok("a.sock"));
+        let missing = target(&one, 1, Some("t9")).unwrap_err();
+        assert!(missing.contains("did not answer"), "{missing}");
+        // One conversation resumed in two bridges is ambiguous.
+        let two = [bridge("a.sock", &["t1"]), bridge("b.sock", &["t1", "t3"])];
+        assert!(
+            target(&two, 0, Some("t1"))
+                .unwrap_err()
+                .contains("2 bridges")
+        );
+        assert_eq!(target(&two, 0, Some("t3")), Ok("b.sock"));
+        assert!(target(&two, 0, None).is_err());
     }
 
     #[test]
