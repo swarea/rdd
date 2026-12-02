@@ -139,6 +139,11 @@ pub struct Dimension {
     /// then holds the capsules left before the draw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capsules: Option<Vec<u32>>,
+    /// For a renewal gate: the percentile die's face, from 1 to 100. The
+    /// labels are `keep` and `redraw`, `weights` their chances in percent,
+    /// and the gate redraws when the face is at most the redraw chance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roll: Option<u16>,
 }
 
 impl Dimension {
@@ -165,6 +170,20 @@ impl Dimension {
 }
 
 impl Dimension {
+    /// The recorded renewal gate as (face, redraw chance), only when the
+    /// face decides the recorded outcome.
+    pub fn gate(&self) -> Option<(u16, u8)> {
+        let face = self.roll?;
+        let chance = *self.weights.as_ref()?.get(1)?;
+        let consistent = self.name == "renewal"
+            && self.labels == ["keep", "redraw"]
+            && self.weights.as_deref() == Some(&[100 - chance, chance][..])
+            && (1..=99).contains(&chance)
+            && (1..=100).contains(&face)
+            && self.selected == usize::from(u32::from(face) <= chance);
+        consistent.then_some((face, chance as u8))
+    }
+
     /// The recorded walk step, `true` upward, only when it leads from `from`
     /// to the selection, so a presentation never shows a move that did not
     /// decide this outcome.
@@ -331,6 +350,7 @@ pub fn dimensions(draw: &Draw<'_>) -> Vec<Dimension> {
     draw.selections()
         .into_iter()
         .map(|selection| Dimension {
+            roll: None,
             name: name(selection.dimension).to_owned(),
             labels: selection
                 .labels
@@ -566,6 +586,7 @@ mod tests {
     fn validation_rejects_out_of_range_presentations() {
         let mut record = Record::new("pi", Event::Request, State::Configured, Instrument::Wheel);
         record.dimensions.push(Dimension {
+            roll: None,
             name: "recovery".into(),
             labels: vec!["a".into(), "b".into()],
             selected: 1,

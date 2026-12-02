@@ -147,9 +147,15 @@ pub struct Exhibit {
     pub pool: Option<Pool>,
     /// An instrument that settles before everything else starts.
     pub lead: Option<Lead>,
+    /// A renewal gate: whether a held draw is kept or redrawn. It settles
+    /// before the lead, and alone when the draw was kept.
+    pub gate: Option<Roll>,
 }
 
 pub struct Scene {
+    gate: Option<dice::View>,
+    /// When the settled gate gives way to the rest.
+    gate_end: f64,
     lead: Option<LeadView>,
     /// When the settled lead gives way to the rest.
     lead_end: f64,
@@ -214,7 +220,11 @@ impl Scene {
         let card = exhibit.card.map(|card| card::View::new(card, delay));
         let pool = exhibit.pool.map(|pool| capsules::View::new(pool, delay));
         let strategy_reel = strategy.map(|strip| Reel::new(strip, 0, None));
+        let gate = exhibit.gate.map(|roll| dice::View::new(roll, 0.0));
+        let gate_end = gate.as_ref().map_or(0.0, |gate| gate.stop() + DICE_HOLD);
         Self {
+            gate,
+            gate_end,
             lead,
             lead_end,
             reels,
@@ -237,9 +247,22 @@ impl Scene {
     }
 
     pub fn stop(&self) -> f64 {
+        match &self.gate {
+            Some(gate) if self.len() == 1 => gate.stop(),
+            Some(_) => self.gate_end + self.stop_after_gate(),
+            None => self.stop_after_gate(),
+        }
+    }
+
+    /// Instruments other than the gate.
+    fn rest(&self) -> usize {
+        self.len() - usize::from(self.gate.is_some())
+    }
+
+    fn stop_after_gate(&self) -> f64 {
         let rest = self.stop_after_lead();
         match &self.lead {
-            Some(lead) if self.len() == 1 => lead.stop(),
+            Some(lead) if self.rest() == 1 => lead.stop(),
             Some(_) => self.lead_end + rest,
             None => rest,
         }
@@ -287,7 +310,8 @@ impl Scene {
     }
 
     pub fn len(&self) -> usize {
-        usize::from(self.lead.is_some())
+        usize::from(self.gate.is_some())
+            + usize::from(self.lead.is_some())
             + self.reels.len()
             + usize::from(self.dial.is_some())
             + usize::from(self.card.is_some())
@@ -305,8 +329,14 @@ impl Scene {
         layout: Layout,
         palette: Palette,
     ) -> Frame {
+        if let Some(gate) = &self.gate
+            && (self.len() == 1 || elapsed.is_none_or(|time| time < self.gate_end))
+        {
+            return gate.frame(size, elapsed, palette, self.observing);
+        }
+        let elapsed = elapsed.map(|time| time - self.gate_end);
         if let Some(lead) = &self.lead
-            && (self.len() == 1 || elapsed.is_none_or(|time| time < self.lead_end))
+            && (self.rest() == 1 || elapsed.is_none_or(|time| time < self.lead_end))
         {
             return lead.frame(size, elapsed, palette, self.observing);
         }
@@ -729,6 +759,7 @@ mod tests {
     fn a_following_wheel_starts_turning_when_it_first_appears() {
         let scene = Scene::new(Exhibit {
             dice: Some(Roll {
+                verbs: None,
                 title: "RECOVERY",
                 faces: 100,
                 values: vec![12],

@@ -84,6 +84,18 @@ pub fn examples() -> Vec<(&'static str, Exhibit)> {
             ),
         ),
         (
+            "PREVIEW / RENEWAL",
+            base(
+                json!([
+                    {"name": "renewal", "labels": ["keep", "redraw"], "selected": 1,
+                     "weights": [75, 25], "roll": 18},
+                    {"name": "model", "labels": models, "selected": 0},
+                    {"name": "effort", "labels": efforts, "selected": 1, "path": "L", "from": 2},
+                ]),
+                json!({"model": "Kestrel", "effort": "Medium"}),
+            ),
+        ),
+        (
             "PREVIEW / DECK",
             base(
                 json!([

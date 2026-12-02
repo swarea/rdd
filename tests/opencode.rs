@@ -776,3 +776,71 @@ fn a_walk_steps_one_level_from_the_retained_effort_held_or_not() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("effort_policy walk"));
 }
+
+#[test]
+fn a_renewal_gate_keeps_or_redraws_a_lapsed_draw_and_records_its_face() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    let models =
+        r#""models":[{"provider":"fixture","model":"m1","efforts":["max","low","thinking"]}]"#;
+    let mut catalog = snapshot(false, Value::Null);
+    catalog["requests_since"] = json!(1);
+    catalog["retained"] = json!({"provider":"fixture","model":"m1","effort":"low","strategy":null});
+    for host in ["pi", "opencode"] {
+        std::fs::write(&profile, format!(r#"{{"redraw_chance":40,{models}}}"#)).unwrap();
+        let (mut kept, mut redrawn) = (0, 0);
+        for _ in 0..80 {
+            let value = decision(&draw(host, &profile, catalog.clone()));
+            let gate = &value["dimensions"][0];
+            assert_eq!(gate["name"], "renewal", "{host}: {value}");
+            assert_eq!(gate["labels"], json!(["keep", "redraw"]));
+            assert_eq!(gate["weights"], json!([60, 40]));
+            let face = gate["roll"].as_u64().unwrap();
+            assert!((1..=100).contains(&face));
+            // The face decides: at most 40 redraws.
+            assert_eq!(gate["selected"], json!(u64::from(face <= 40)));
+            if face <= 40 {
+                assert!(
+                    value.get("held").is_none() && value["model"] == "m1",
+                    "{value}"
+                );
+                redrawn += 1;
+            } else {
+                assert_eq!(value["held"], true, "{value}");
+                kept += 1;
+            }
+        }
+        assert!(
+            kept > 20 && redrawn > 10,
+            "{host}: kept {kept}, redrawn {redrawn}"
+        );
+        // A first draw and a draw still within its fixed hold meet no gate.
+        let first = decision(&draw(host, &profile, snapshot(false, Value::Null)));
+        assert!(
+            first["dimensions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|d| d["name"] != "renewal")
+        );
+        std::fs::write(
+            &profile,
+            format!(r#"{{"redraw_chance":40,"draw_every_requests":3,{models}}}"#),
+        )
+        .unwrap();
+        assert!(decision(&draw(host, &profile, catalog.clone())).is_null());
+    }
+    for bad in [
+        r#"{"redraw_chance":0}"#,
+        r#"{"redraw_chance":100}"#,
+        r#"{"redraw_chance":30,"draw_every_requests":0}"#,
+    ] {
+        std::fs::write(&profile, bad).unwrap();
+        assert!(
+            !draw("pi", &profile, snapshot(false, Value::Null))
+                .status
+                .success(),
+            "{bad}"
+        );
+    }
+}

@@ -247,6 +247,7 @@ fn receive(
     record.session = Some(session_id);
     record.roll = Some(percentile);
     record.dimensions.push(Dimension {
+        roll: None,
         name: "recovery".into(),
         labels: wheel
             .sectors()

@@ -863,16 +863,25 @@ impl Relay {
         }
         let catalog = inventory.and_then(|inventory| inventory.catalog.as_ref());
         // A held draw stays while the policy holds it and the current
-        // catalog still authorizes it.
+        // catalog still authorizes it. Past its fixed hold, the renewal gate,
+        // if any, decides; an unauthorized draw is replaced without one.
+        let mut gate = None;
         if let (Some(held), Some(catalog)) = (&thread.held, catalog)
-            && crate::integrate::holds(
+            && authorizes_model(catalog, &held.settings.0, self.policy.effort_each)
+            && (self.policy.effort_each || authorizes(catalog, &held.settings))
+            && (crate::integrate::holds(
                 self.policy.every,
                 self.policy.interval,
                 Some(held.requests),
                 Some(held.time.elapsed().as_secs_f64()),
-            )
-            && authorizes_model(catalog, &held.settings.0, self.policy.effort_each)
-            && (self.policy.effort_each || authorizes(catalog, &held.settings))
+            ) || self
+                .policy
+                .redraw_chance
+                .and_then(|chance| crate::integrate::renewal(chance).ok())
+                .is_some_and(|(redraw, dimension)| {
+                    gate = Some(dimension);
+                    !redraw
+                }))
         {
             let (model, mut effort) = held.settings.clone();
             record.state = State::Held;
@@ -908,6 +917,7 @@ impl Relay {
                 if candidate.efforts.len() > 1 {
                     record.state = State::Requested;
                     record.dimensions.push(journal::Dimension {
+                        roll: None,
                         name: "effort".into(),
                         labels: candidate
                             .efforts
@@ -922,6 +932,11 @@ impl Relay {
                         capsules: None,
                     });
                 }
+            }
+            if let Some(gate) = gate {
+                // The gate kept the draw: that is a decision worth showing.
+                record.dimensions.insert(0, gate);
+                record.state = State::Requested;
             }
             apply(params, &model, effort.as_deref());
             record.selection.model = Some(model.clone());
@@ -972,6 +987,10 @@ impl Relay {
         record
             .dimensions
             .retain(|dimension| dimension.name != "strategy");
+        // The gate that ended the previous draw leads the new one.
+        if let Some(gate) = gate {
+            record.dimensions.insert(0, gate);
+        }
         let pending = self.pending.get_mut(&id)?;
         pending.record = Some(record);
         pending.fresh = Some(settings.clone());
@@ -1474,6 +1493,9 @@ fn resume_command(
             "--effort-policy".to_owned(),
             policy.effort_policy.name().to_owned(),
         ]);
+    }
+    if let Some(chance) = policy.redraw_chance {
+        words.extend(["--redraw-chance".to_owned(), chance.to_string()]);
     }
     if policy.effort_each {
         words.extend(["--effort-draws".to_owned(), "every_request".to_owned()]);
@@ -2059,6 +2081,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_renewal_gate_decides_each_request_after_the_first() {
+        let policy = Policy {
+            redraw_chance: Some(50),
+            ..Policy::default()
+        };
+        let (mut bridge, receive) = ready(policy);
+        let first = submit(&mut bridge, 10, ("native", "high"), true);
+        let record = receive.try_recv().unwrap();
+        assert!(
+            record
+                .dimensions
+                .iter()
+                .all(|dimension| dimension.name != "renewal")
+        );
+        let (mut kept, mut redrawn) = (0, 0);
+        let mut held = first;
+        for id in 11..70 {
+            let sent = submit(&mut bridge, id, (&held.0, &held.1), true);
+            let record = receive.try_recv().unwrap();
+            let gate = record.dimensions[0].clone();
+            let (face, chance) = gate.gate().expect("a consistent gate");
+            assert_eq!(chance, 50);
+            if face <= 50 {
+                redrawn += 1;
+            } else {
+                // Kept: the same settings, recorded as the gate's decision.
+                assert_eq!(sent, held);
+                assert_eq!(record.dimensions.len(), 1);
+                kept += 1;
+            }
+            held = sent;
+        }
+        assert!(kept > 10 && redrawn > 10, "kept {kept}, redrawn {redrawn}");
     }
 
     #[test]

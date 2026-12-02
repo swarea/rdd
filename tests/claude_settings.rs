@@ -866,3 +866,48 @@ fn claude_requests_walk_from_the_retained_effort_in_claude_order() {
         assert_eq!(seen.len(), 2);
     }
 }
+
+#[test]
+fn claude_requests_meet_a_renewal_gate_once_their_hold_lapses() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    std::fs::write(
+        &profile,
+        r#"{"requests":"sample","redraw_chance":50,
+            "models":[{"model":"sonnet","efforts":["low","high"]},{"model":"opus","efforts":["high"]}]}"#,
+    )
+    .unwrap();
+    let draw = |request: Value| {
+        let mut child = rdd()
+            .arg("__claude-draw")
+            .arg(&profile)
+            .arg("--session-policy")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), &request).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let (mut kept, mut redrawn) = (0, 0);
+    for _ in 0..60 {
+        let value = draw(json!({
+            "force": false, "requests_since": 1,
+            "retained": {"model": "sonnet", "effort": "low", "strategy": null}
+        }));
+        let gate = &value["dimensions"][0];
+        assert_eq!(gate["name"], "renewal", "{value}");
+        let face = gate["roll"].as_u64().unwrap();
+        assert_eq!(gate["selected"], json!(u64::from(face <= 50)));
+        if face <= 50 {
+            assert!(value["model"].is_string() && value.get("held").is_none());
+            redrawn += 1;
+        } else {
+            assert_eq!(value["held"], true);
+            kept += 1;
+        }
+    }
+    assert!(kept > 10 && redrawn > 10, "kept {kept}, redrawn {redrawn}");
+}

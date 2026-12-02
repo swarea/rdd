@@ -72,6 +72,9 @@ pub struct Profile {
     strategy_draws: Lifetime,
     /// Whether a held model also keeps its effort.
     effort_draws: Lifetime,
+    /// Once a draw's fixed hold has lapsed, the chance in percent that each
+    /// later request redraws it rather than keeping it.
+    redraw_chance: Option<u8>,
 }
 
 impl Profile {
@@ -104,6 +107,7 @@ impl Profile {
 
     fn checked(self) -> io::Result<Self> {
         let profile = self;
+        crate::integrate::check_renewal(profile.redraw_chance, profile.draw_every_requests)?;
         if profile.recovery_chance > 100 {
             return Err(invalid("recovery_chance must be from 0 to 100"));
         }
@@ -240,6 +244,14 @@ impl Profile {
             (_, seconds) if seconds > 0 => format!("A draw holds for at least {seconds} s. "),
             _ => String::new(),
         };
+        if let Some(chance) = self.redraw_chance {
+            let text = crate::integrate::renewal_summary(
+                chance,
+                self.draw_every_requests,
+                self.min_interval_seconds,
+            );
+            holds.push_str(&format!("{}. ", text.trim_start_matches(". ")));
+        }
         if !holds.is_empty() && self.effort_draws == Lifetime::EveryRequest {
             holds.push_str("Its effort is drawn again for every request. ");
         }
@@ -576,22 +588,36 @@ pub fn draw_request(profile: &Path, session_policy: bool, named: bool) -> io::Re
     }
     let wants_strategy = request.strategy && profile.request_strategies;
     let effort_each = profile.effort_draws == Lifetime::EveryRequest;
-    if crate::integrate::holds(
-        profile.draw_every_requests,
-        profile.min_interval_seconds,
-        request.requests_since,
-        request.elapsed_seconds,
-    ) && request.retained.as_ref().is_some_and(|held| {
-        // A per-request effort needs only the model to stay authorized.
+    // A per-request effort needs only the model to stay authorized.
+    let authorized = request.retained.as_ref().is_some_and(|held| {
         if effort_each {
             pool.offers(&held.model)
         } else {
             pool.authorizes(&held.model, &held.effort)
         }
-    }) {
+    });
+    let fixed = crate::integrate::holds(
+        profile.draw_every_requests,
+        profile.min_interval_seconds,
+        request.requests_since,
+        request.elapsed_seconds,
+    );
+    // Past its fixed hold, an authorized draw meets the renewal gate, if any.
+    let mut gate = None;
+    let keep = authorized
+        && (fixed
+            || match profile.redraw_chance {
+                Some(chance) if request.requests_since.is_some() => {
+                    let (redraw, dimension) = crate::integrate::renewal(chance)?;
+                    gate = Some(dimension);
+                    !redraw
+                }
+                _ => false,
+            });
+    if keep {
         let held = request.retained.as_ref().expect("checked above");
         let mut answer = json!({ "held": true });
-        let mut dimensions = Vec::new();
+        let mut dimensions: Vec<crate::journal::Dimension> = gate.take().into_iter().collect();
         // The model stays; its effort is drawn again among those it offers.
         if effort_each
             && let Some((effort, dimension)) = pool.draw_effort(
@@ -646,6 +672,10 @@ pub fn draw_request(profile: &Path, session_policy: bool, named: bool) -> io::Re
         profile.model_deck.then_some(&request.models_used[..]),
         prior,
     );
+    // The gate that ended the previous draw leads the new one.
+    if let Some(gate) = gate {
+        dimensions.insert(0, gate);
+    }
     let mut answer = json!({
         "model": model, "effort": effort, "seed": seed.to_string(),
     });

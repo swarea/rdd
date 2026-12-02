@@ -227,6 +227,7 @@ impl Pool {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
         let (effort, fall, from) = choose_effort(self.policy, &mut rng, &mut efforts, previous);
         let dimension = (efforts.len() > 1).then(|| Dimension {
+            roll: None,
             name: "effort".into(),
             labels: efforts
                 .iter()
@@ -303,6 +304,7 @@ impl Pool {
         let mut dimensions = Vec::new();
         if self.models.len() > 1 {
             dimensions.push(Dimension {
+                roll: None,
                 name: "model".into(),
                 labels: self.models.keys().cloned().collect(),
                 selected: model,
@@ -316,6 +318,7 @@ impl Pool {
         let efforts = &picked.efforts;
         if efforts.len() > 1 {
             dimensions.push(Dimension {
+                roll: None,
                 name: "effort".into(),
                 labels: efforts
                     .iter()

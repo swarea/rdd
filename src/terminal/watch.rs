@@ -369,6 +369,7 @@ pub fn exhibit(record: &Record) -> Exhibit {
     let mut exhibit = arrange(record);
     // A roll comes first: in recovery it decides whether the wheel turns.
     exhibit.dice = record.roll.as_ref().map(|roll| Roll {
+        verbs: None,
         title: if record.event == crate::journal::Event::Recovery {
             "RECOVERY"
         } else {
@@ -395,6 +396,7 @@ fn arrange(record: &Record) -> Exhibit {
         Instrument::Wheel => {
             let wheel = &record.dimensions[0];
             Exhibit {
+                gate: None,
                 lead: None,
                 strips: Vec::new(),
                 card: None,
@@ -418,9 +420,24 @@ fn arrange(record: &Record) -> Exhibit {
         Instrument::Reels => {
             // A deck dimension becomes a card dealt after the reels settle,
             // and a dimension with a consistent recorded path a Galton board.
+            // A renewal gate comes first, as a percentile die; one that does
+            // not add up is left as the plain reel it was.
+            let gate = record.dimensions.iter().find_map(|item| {
+                let (face, chance) = item.gate()?;
+                Some(Roll {
+                    title: "RENEWAL",
+                    faces: 100,
+                    values: vec![face],
+                    threshold: Some(u32::from(chance)),
+                    probability: None,
+                    next: None,
+                    verbs: Some(["redraws", "keeps"]),
+                })
+            });
             let (decks, reels): (Vec<_>, Vec<_>) = record
                 .dimensions
                 .iter()
+                .filter(|item| item.gate().is_none())
                 .partition(|item| item.name == "deck");
             // A weighted or pooled model draw leads: the effort depends on it.
             // A pool replays only a draw its recorded capsules allow; a pool
@@ -610,6 +627,7 @@ fn arrange(record: &Record) -> Exhibit {
                 context: card_context.clone(),
             });
             Exhibit {
+                gate,
                 lead,
                 strips,
                 dial: strategy_dial,
@@ -881,6 +899,38 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
 
     #[test]
+    fn a_renewal_gate_rolls_first_and_alone_when_it_keeps_the_draw() {
+        let mut record = Record::new("pi", Event::Request, State::Configured, Instrument::Reels);
+        record.dimensions.push(Reel {
+            name: "renewal".into(),
+            labels: vec!["keep".into(), "redraw".into()],
+            selected: 0,
+            weights: Some(vec![75, 25]),
+            roll: Some(63),
+            ..Reel::default()
+        });
+        let shown = exhibit(&record);
+        assert!(shown.gate.is_some() && shown.strips.is_empty());
+        let scene = Scene::observed(shown);
+        assert_eq!(scene.len(), 1);
+        let settled = scene
+            .frame(
+                (100, 30),
+                Some(scene.stop()),
+                "",
+                Layout::Auto,
+                Palette::plain(),
+            )
+            .lines
+            .join("\n");
+        assert!(settled.contains("63 > 25 · keeps"), "{settled}");
+        // A face that does not decide the recorded outcome is a plain reel.
+        record.dimensions[0].roll = Some(10);
+        let shown = exhibit(&record);
+        assert!(shown.gate.is_none() && shown.strips.len() == 1);
+    }
+
+    #[test]
     fn a_recorded_walk_step_is_shown_only_when_it_led_to_the_selection() {
         let mut record = Record::new("pi", Event::Request, State::Requested, Instrument::Reels);
         record.selection.model = Some("fixture/m1".into());
@@ -951,6 +1001,7 @@ mod tests {
     fn a_recorded_galton_path_is_shown_only_when_it_decided_the_selection() {
         let mut record = Record::new("codex", Event::Request, State::Requested, Instrument::Reels);
         record.dimensions.push(Reel {
+            roll: None,
             name: "effort".into(),
             labels: ["low", "medium", "high", "xhigh"].map(String::from).into(),
             selected: 2,
@@ -989,6 +1040,7 @@ mod tests {
     fn a_model_pool_leads_and_stays_in_view_without_drawing_again() {
         let mut record = Record::new("pi", Event::Request, State::Configured, Instrument::Reels);
         let model = |weights: Option<Vec<u32>>, capsules: Option<Vec<u32>>| Reel {
+            roll: None,
             name: "model".into(),
             labels: ["A", "B", "C"].map(String::from).into(),
             selected: 1,
@@ -1002,6 +1054,7 @@ mod tests {
             .dimensions
             .push(model(Some(vec![3, 1, 1]), Some(vec![3, 2, 1])));
         record.dimensions.push(Reel {
+            roll: None,
             name: "effort".into(),
             labels: ["low", "high"].map(String::from).into(),
             selected: 0,
@@ -1051,6 +1104,7 @@ mod tests {
         first.time_ms = 99;
         first.session = Some("one".into());
         first.dimensions.push(Reel {
+            roll: None,
             name: "model".into(),
             labels: vec!["A".into(), "B".into()],
             selected: 0,
@@ -1083,6 +1137,7 @@ mod tests {
         reels.selection.model = Some("provider/a-very-long-model-identifier-界".into());
         reels.dimensions = vec![
             Reel {
+                roll: None,
                 name: "model".into(),
                 labels: vec!["alpha".into(), "a-very-long-model-identifier-界".into()],
                 selected: 1,
@@ -1093,6 +1148,7 @@ mod tests {
                 capsules: None,
             },
             Reel {
+                roll: None,
                 name: "effort".into(),
                 labels: vec!["low".into(), "high".into()],
                 selected: 0,
@@ -1105,6 +1161,7 @@ mod tests {
         ];
         let mut wheel = Record::new("claude", Event::Recovery, State::Advised, Instrument::Wheel);
         wheel.dimensions = vec![Reel {
+            roll: None,
             name: "recovery".into(),
             labels: vec!["Continue".into(), "Isolate".into(), "Rethink".into()],
             selected: 2,
