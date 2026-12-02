@@ -118,8 +118,9 @@ root sampling and delegation require an explicit pool.
 | `models` | yes | yes | yes | Authorized models and optional efforts (Claude Code: no `provider`, Agent tool aliases for recursive delegation) |
 | `min_interval_seconds` | yes | yes | yes | Hold a draw across requests for this long |
 | `draw_every_requests` | yes | yes | yes | Draw at every Nth request, or once per session with `0` |
-| `strategies` | yes | yes | — | Your own strategy cards, drawn independently |
-| `strategy_deck` | yes | yes | — | Deal the strategy cards without repeats |
+| `strategies` | yes | yes | yes | Your own strategy cards, drawn independently |
+| `strategy_deck` | yes | yes | yes | Deal the strategy cards without repeats |
+| `request_strategies` | — | — | yes | Draw a strategy for each sampled root request |
 | `requests` | — | — | yes | `sample` draws before each request you submit |
 | `delegation` | — | yes | yes | `recursive` draws for each new subagent |
 | `redraw_after_seconds` | — | yes | — | Redraw a long request at the next tool boundary |

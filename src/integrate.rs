@@ -302,27 +302,7 @@ impl Profile {
             return Err(invalid("Pi profiles do not support redraw_after_seconds"));
         }
         if let Some(strategies) = &self.strategies {
-            if strategies.is_empty() || strategies.len() > 24 {
-                return Err(invalid("list 1 to 24 strategies"));
-            }
-            for (index, strategy) in strategies.iter().enumerate() {
-                let text = |value: &str, limit: usize| {
-                    !value.trim().is_empty()
-                        && value.chars().count() <= limit
-                        && !value.chars().any(char::is_control)
-                };
-                if !text(&strategy.name, 24) || !text(&strategy.guidance, 400) {
-                    return Err(invalid(
-                        "each strategy needs a name of up to 24 characters and guidance of up to 400",
-                    ));
-                }
-                if strategies[..index]
-                    .iter()
-                    .any(|other| other.name == strategy.name)
-                {
-                    return Err(invalid(format!("duplicate strategy {}", strategy.name)));
-                }
-            }
+            check_strategies(strategies)?;
         }
         Ok(())
     }
@@ -365,6 +345,32 @@ impl Profile {
         }
         summary
     }
+}
+
+/// Validate a profile's custom strategy cards.
+pub(crate) fn check_strategies(strategies: &[Strategy]) -> io::Result<()> {
+    if strategies.is_empty() || strategies.len() > 24 {
+        return Err(invalid("list 1 to 24 strategies"));
+    }
+    for (index, strategy) in strategies.iter().enumerate() {
+        let text = |value: &str, limit: usize| {
+            !value.trim().is_empty()
+                && value.chars().count() <= limit
+                && !value.chars().any(char::is_control)
+        };
+        if !text(&strategy.name, 24) || !text(&strategy.guidance, 400) {
+            return Err(invalid(
+                "each strategy needs a name of up to 24 characters and guidance of up to 400",
+            ));
+        }
+        if strategies[..index]
+            .iter()
+            .any(|other| other.name == strategy.name)
+        {
+            return Err(invalid(format!("duplicate strategy {}", strategy.name)));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -579,7 +585,7 @@ pub fn draw(host: Host, path: &Path) -> io::Result<i32> {
 
 /// The cards that were in the deck for this draw, and the session's dealt
 /// cards after it. Dealing the last card reshuffles for the next draw.
-fn deck(
+pub(crate) fn deck(
     catalog: &Catalog,
     dealt: &[String],
     drawn: &str,

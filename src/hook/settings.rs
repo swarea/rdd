@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 use super::delegation::Pool;
 use crate::agent::invalid;
 use crate::integrate::Action;
+use crate::sample::{Agent, Catalog, Model, Strategy, builtin_strategies};
 
 const DELEGATE: &str = " hook claude-delegate --profile ";
 const RECOVER: &str = " hook claude --profile ";
@@ -52,6 +53,10 @@ pub struct Profile {
     recovery_chance: u8,
     draw_every_requests: Option<u32>,
     min_interval_seconds: u32,
+    /// Draw a strategy for each sampled main-loop request.
+    request_strategies: bool,
+    strategies: Option<Vec<Strategy>>,
+    strategy_deck: bool,
 }
 
 impl Profile {
@@ -76,6 +81,14 @@ impl Profile {
         }
         if profile.requests == Requests::Sample {
             profile.request_pool()?;
+        }
+        if let Some(strategies) = &profile.strategies {
+            crate::integrate::check_strategies(strategies)?;
+        }
+        if !profile.request_strategies && (profile.strategies.is_some() || profile.strategy_deck) {
+            return Err(invalid(
+                "set request_strategies to true to draw strategies for requests",
+            ));
         }
         Ok(profile)
     }
@@ -148,7 +161,18 @@ impl Profile {
             0 => "recovery is off".to_owned(),
             chance => format!("recovery activates on {chance}% of eligible failures"),
         };
-        format!("{requests}{delegation}, and {recovery}")
+        let strategies = if self.request_strategies {
+            let count = self.strategies.as_ref().map_or(6, Vec::len);
+            let deck = if self.strategy_deck {
+                " dealt from a deck"
+            } else {
+                ""
+            };
+            format!("Requests draw one of {count} strategies{deck}. ")
+        } else {
+            String::new()
+        };
+        format!("{requests}{strategies}{delegation}, and {recovery}")
     }
 }
 
@@ -405,12 +429,20 @@ struct Request {
     requests_since: Option<u32>,
     elapsed_seconds: Option<f64>,
     retained: Option<Retained>,
+    /// The module can send guidance with this request.
+    #[serde(default)]
+    strategy: bool,
+    /// Strategy cards already dealt in this conversation's deck.
+    #[serde(default)]
+    dealt: Vec<String>,
 }
 
 #[derive(Deserialize)]
 struct Retained {
     model: String,
     effort: Option<String>,
+    #[serde(default)]
+    strategy: Option<String>,
 }
 
 /// Answer the request module: `"native"`, `null` to hold, or a fresh draw.
@@ -435,24 +467,70 @@ pub fn draw_request(profile: &Path, session_policy: bool) -> io::Result<i32> {
         profile.min_interval_seconds,
         request.requests_since,
         request.elapsed_seconds,
-    ) && request
-        .retained
-        .is_some_and(|held| pool.authorizes(&held.model, &held.effort))
-    {
+    ) && request.retained.as_ref().is_some_and(|held| {
+        pool.authorizes(&held.model, &held.effort)
+            && held.strategy.as_ref().is_none_or(|name| {
+                profile.request_strategies
+                    && profile.strategies().iter().any(|card| &card.name == name)
+            })
+    }) {
         writeln!(output, "null")?;
         return output.flush().map(|()| 0);
     }
     let seed = crate::entropy::random_seed()?;
-    let (model, effort, dimensions) = pool.draw(seed);
-    serde_json::to_writer(
-        &mut output,
-        &json!({
-            "model": model, "effort": effort, "dimensions": dimensions,
-            "seed": seed.to_string(),
-        }),
-    )?;
+    let (model, effort, mut dimensions) = pool.draw(seed);
+    let mut answer = json!({
+        "model": model, "effort": effort, "seed": seed.to_string(),
+    });
+    if request.strategy && profile.request_strategies {
+        // Strategy is an independent factor with its own stream, so adding
+        // it leaves the model and effort a seed selects unchanged.
+        let catalog = Catalog {
+            source: "configured",
+            agents: vec![Agent {
+                harness: None,
+                source: "configured",
+                models: vec![Model::inherited()],
+            }],
+            strategies: profile.strategies(),
+        };
+        let dealt = if profile.strategy_deck {
+            request.dealt
+        } else {
+            Vec::new()
+        };
+        let draw = catalog
+            .deal(strategy_seed(seed), &dealt)
+            .ok_or_else(|| invalid("no strategy to draw"))?;
+        let (name, guidance) = draw.strategy();
+        answer["strategy"] = json!({ "name": name, "guidance": guidance });
+        if profile.strategy_deck {
+            let (dimension, after) = crate::integrate::deck(&catalog, &dealt, name);
+            dimensions.push(dimension);
+            answer["dealt"] = json!(after);
+        } else {
+            dimensions.extend(
+                crate::journal::dimensions(&draw)
+                    .into_iter()
+                    .filter(|dimension| dimension.name == "strategy"),
+            );
+        }
+    }
+    answer["dimensions"] = json!(dimensions);
+    serde_json::to_writer(&mut output, &answer)?;
     writeln!(output)?;
     output.flush().map(|()| 0)
+}
+
+/// The seed of a request's strategy, derived from the request seed.
+fn strategy_seed(seed: u64) -> u64 {
+    seed ^ 0x5354_5241_5445_4759
+}
+
+impl Profile {
+    fn strategies(&self) -> Vec<Strategy> {
+        self.strategies.clone().unwrap_or_else(builtin_strategies)
+    }
 }
 
 const MARKER: &str = "// Managed by rdd integrate claude\n";

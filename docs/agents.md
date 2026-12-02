@@ -189,8 +189,24 @@ Recursive delegation uses only the Agent tool's aliases (see
 `maxEffortLevel` and excludes explicit root efforts above a recognized
 limit. A model without `efforts` keeps native effort resolution. Claude
 Code resolves aliases, model access, and model-specific effort limits at
-execution. The module draws model and effort only because the system
-prompt event provides no reliable root-loop identity for strategy guidance.
+execution.
+
+Set `"request_strategies": true` to draw a strategy for each sampled root
+request as well. The module draws when an idle conversation accepts a
+prompt and sends the strategy's guidance with that prompt as context the
+transcript does not show. The same draw then sets the turn's model and
+effort. Subagents receive their prompts through the Agent tool, so the
+guidance stays with the root request. A prompt delivered into a running
+turn keeps that turn's draw and adds no guidance. Guidance follows
+prompts you submit at the terminal, through Remote Control, or through
+the SDK. A turn started by a background-task notification, a scheduled
+task, or another session draws model and effort only and leaves the deck
+as it was. A held draw sends its
+strategy again with each request it covers. `strategies` replaces the
+built-in cards and `strategy_deck` deals them without repeats within a
+conversation, as for Pi and OpenCode. A root turn whose prompt the
+module did not see at submission draws model and effort only, and the
+journal records a strategy only for a request that carried its guidance.
 `recovery_chance` enables the
 [recovery hook](interaction.md#claude-code-recovery-hook) for that share of
 eligible failures and defaults to 0.
