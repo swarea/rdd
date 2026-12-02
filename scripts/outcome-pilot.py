@@ -356,6 +356,11 @@ def converse(args, provider, task, arm, row):
                         result = event_row
                 turn["duration_ms"] = round((time.monotonic() - started) * 1000)
                 turn["host_models"] = sorted(model for model in models if model)
+                # An exact model ID is a claim about the version that ran:
+                # every response must report it. An alias makes no claim.
+                if exact_model(args.model):
+                    turn["model_verified"] = bool(turn["host_models"]) and all(
+                        model == args.model for model in turn["host_models"])
                 if args.provider == "loopback":
                     turn["observed"] = provider.calls[start_call:]
                 # The module's record for this request: written between the
@@ -416,6 +421,11 @@ def trial(args, task, arm, seeds, row, fail):
             worker.join()
 
 
+def exact_model(model):
+    """Whether a model name is an exact ID rather than a Claude Code alias."""
+    return model not in ("haiku", "sonnet", "opus", "fable") and any(c.isdigit() for c in model)
+
+
 def plan(args):
     arms = STRATEGY_ARMS if args.study == "strategies" else ARMS
     trials = args.replicates * len(TASKS) * len(arms)
@@ -424,6 +434,10 @@ def plan(args):
           f" = {trials} trials, {requests} user requests")
     if args.study == "strategies":
         print(f"model {args.model}, effort {args.effort}, cards {', '.join(card['name'] for card in CARDS)}")
+        if exact_model(args.model):
+            print(f"each response must report {args.model}; others mark the request unverified")
+        else:
+            print(f"{args.model} is an alias Claude Code resolves; pass an exact ID to pin the version")
     else:
         print(f"models {', '.join(MODELS)}, fixed Direct strategy")
     # The fixture answers each request in three model calls: read, write,
@@ -450,6 +464,7 @@ def run(args):
     rng = random.Random(args.seed)
     rdd_version, claude_version = version(args.rdd), version("claude")
     results = Counter()
+    unverified = 0
     with args.output.open("x", encoding="utf-8") as evidence:
         for replicate in range(args.replicates):
             for task in TASKS:
@@ -485,8 +500,11 @@ def run(args):
                     if outcome == "completed":
                         outcome = "passed" if row["passed"] else "failed_tests"
                     results[arm, outcome] += 1
+                    unverified += sum(1 for turn in row["requests"] if turn.get("model_verified") is False)
     for (arm, outcome), count in sorted(results.items()):
         print(f"{arm:14} {outcome:14} {count}")
+    if unverified:
+        print(f"{unverified} requests reported a model other than {args.model}")
 
 
 if __name__ == "__main__":

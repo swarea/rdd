@@ -474,7 +474,11 @@ The profile fixes the model (`--model`, an alias or an exact ID) and the
 effort (`--effort`), so only the strategy is drawn. Each request records
 the journal record written after its submission, the strategy draw's
 seed, and the models Claude Code reports in its stream; the order seed
-only randomizes trial order. With two cards over two requests,
+only randomizes trial order. An alias such as `sonnet` lets Claude Code
+choose the version, so a study that claims a version passes its exact
+ID, such as `--model claude-sonnet-5-5`: each request then records
+whether every response reported that ID, and the run counts those that
+did not. With two cards over two requests,
 independent draws repeat a card with probability 1/2, so a few fixture
 trials can show any proportion of repeats.
 
