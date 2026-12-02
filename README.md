@@ -29,7 +29,7 @@ when a session starts, before each request you submit, when an agent
 starts a subagent, or after a build fails. RDD makes each draw, applies
 it through the agent's own settings, keeps it until the next boundary,
 and can show it on a terminal instrument: reels, a weighted wheel, dice,
-or a deck of strategy cards.
+a Galton board, a deck of strategy cards, or a pool of capsules.
 
 The randomness is the point. RDD does not look for the best model or the
 cheapest run; it treats the configuration as an experimental variable.
@@ -56,6 +56,9 @@ rdd                    # reels: model, effort, strategy from a sample catalog
 rdd spin --manual      # hold, redraw, and accept
 rdd wheel              # a weighted recovery wheel
 rdd dice 2d6           # dice, with the exact chance of the total
+rdd galton --labels low,medium,high   # a Galton board over an ordered choice
+rdd capsules A:3,B:2,C --draws 3      # a finite pool, drawn without replacement
+rdd spin --effort-policy galton       # efforts that favor the middle
 rdd --json --seed 42   # the same draw as JSON, reproducibly
 ```
 
@@ -89,7 +92,11 @@ rdd integrate claude install    # add model candidates to rdd.json, then use /rd
 Fresh installs leave request sampling off. Once enabled, Pi and OpenCode
 draw from the current model by default. Claude Code uses an explicit
 pool and offers separate profile switches for subagents and recovery.
-Use `rdd.json` for a model pool, custom strategy cards, decks, or timing.
+`rdd configure <claude|pi|opencode>` sets up the profile, `rdd.json`,
+through a few questions: the model pool, how efforts are chosen, how
+long a draw holds, whether effort and strategy are drawn again while the
+model is held, and strategy decks or capsule pools. `rdd codex-live
+control` changes sampling in a running Codex session.
 [Getting started](docs/getting-started.md) walks through each step.
 
 ## Watch
@@ -99,25 +106,38 @@ rdd watch
 ```
 
 Keep a spare pane open and every draw from your integrated agents appears
-on its instrument: reels for model and effort, a dealt card for the
-strategy, a percentile die and then the wheel for recovery. Agent sessions get their own lanes. The pane
-replays committed decisions and never draws, so closing it affects
+on its instrument: reels for the model, a Galton board or reel for the
+effort, a dealt card or a capsule pool for the strategy, a percentile die
+and then the wheel for recovery. A setting that was held rather than
+drawn again is named, not spun. Agent sessions get their own lanes. The
+pane replays committed decisions and never draws, so closing it affects
 nothing. [Observer](docs/observe.md)
+
+<img src="docs/assets/effort.gif" alt="rdd watch: model and strategy reels settle, then a ball falls through two rows of pegs to the high effort. Later requests keep the model and drop only a new effort." width="820">
+
+*`rdd watch` replaying a Pi session recorded against a local fixture
+provider. The first request draws the model, the strategy, and the effort
+on a Galton board; later requests keep the model and draw only the effort.*
 
 ## How a draw works
 
 RDD picks an agent uniformly, then a model within it, then an effort
-that model supports. The strategy is drawn independently, or dealt from
-a deck without repeats. An agent with more models is not more likely to
-be picked. A draw stays binding until the next boundary: tool calls,
+that model supports, evenly or on a Galton board that favors the middle
+of the agent's own effort order. The strategy is drawn independently,
+dealt from a deck without repeats, or drawn from a finite pool of
+capsules. An agent with more models is not more likely to be picked.
+A draw can hold the model for several requests or the whole session
+while the effort and the strategy are drawn again at every request. A draw stays binding until the next boundary: tool calls,
 retries, and queued input inside a request keep it, and a model you pick
 yourself is kept as an override. [Architecture](docs/architecture.md)
 
 ## Limitations
 
 - Codex continuous sampling requires an explicitly launched
-  `rdd codex-live` session on Linux or macOS with the supported Codex
-  version. [Experimental Codex sessions](docs/agents.md#experimental-codex-sessions)
+  `rdd codex-live` session on Linux or macOS with Codex 0.172.0 or
+  0.173.0, and draws model and effort only: Codex offers no way to send
+  guidance for a single request.
+  [Experimental Codex sessions](docs/agents.md#experimental-codex-sessions)
 - The Claude Code subagent hook covers new `Agent` tool calls; forks,
   agent teams, and resumed subagents keep their native settings.
 - Release archives are built for Linux, macOS, and Windows, but none has
