@@ -1,4 +1,5 @@
-//! Opt-in relay for the native Codex 0.172.0 TUI and a private App Server.
+//! Opt-in relay for the native Codex TUI and a private App Server, for the
+//! Codex versions it was verified against.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -21,7 +22,9 @@ use crate::sample::{Agent, Catalog, Harness, Model, builtin_strategies};
 
 use super::{Forwarded, LivePolicy as Policy, codex::Page, invalid};
 
-const VERSION: &str = "codex-cli 0.172.0";
+/// Codex versions whose App Server protocol and remote TUI the relay was
+/// verified against. Others are refused rather than relayed on trust.
+const VERSIONS: &[&str] = &["0.172.0", "0.173.0"];
 const SETUP: Duration = Duration::from_secs(8);
 /// A first App Server start can migrate its state before it listens.
 const STARTUP: Duration = Duration::from_secs(30);
@@ -40,9 +43,16 @@ pub fn run(
     }
     let forwarded = Forwarded::parse(Harness::Codex, false, resume.is_some(), &native)?;
     let program = which::which("codex").map_err(|_| invalid("codex is unavailable on PATH"))?;
-    let version = Command::new(&program).arg("--version").output()?;
-    if !version.status.success() || String::from_utf8_lossy(&version.stdout).trim() != VERSION {
-        return Err(invalid(format!("codex-live requires {VERSION}")));
+    let reported = version(&program)?;
+    let supported = reported
+        .trim()
+        .strip_prefix("codex-cli ")
+        .is_some_and(|number| VERSIONS.contains(&number));
+    if !supported {
+        return Err(invalid(format!(
+            "codex-live supports Codex {}",
+            VERSIONS.join(" and ")
+        )));
     }
     let directory = tempfile::Builder::new().prefix("rdd-").tempdir()?;
     let server_path = directory.path().join("server.sock");
@@ -166,6 +176,36 @@ pub fn run(
     relayed.and(Err(io::Error::other(
         "Codex TUI did not exit after disconnecting",
     )))
+}
+
+/// `codex --version`, refusing to wait past the start-up allowance.
+fn version(program: &Path) -> io::Result<String> {
+    let mut child = Command::new(program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let deadline = Instant::now() + STARTUP;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            let mut text = String::new();
+            if let Some(mut stdout) = child.stdout.take() {
+                std::io::Read::read_to_string(&mut stdout, &mut text)?;
+            }
+            return Ok(if status.success() {
+                text
+            } else {
+                String::new()
+            });
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::other("codex --version did not answer"));
+        }
+        std::thread::sleep(POLL);
+    }
 }
 
 fn wait_socket(

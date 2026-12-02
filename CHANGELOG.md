@@ -8,6 +8,9 @@ links the pull requests that introduced it.
 
 ### Added
 
+- `codex-live` supports Codex 0.173.0 alongside 0.172.0, and a control
+  change is refused rather than sent to another bridge when the named
+  conversation is open twice or a bridge does not answer.
 - Presentation themes (`classic`, `mark`, `terminal`, `mono`) color
   settled results, motion, held settings, and warnings; `rdd watch`
   marks held and overridden lanes.
