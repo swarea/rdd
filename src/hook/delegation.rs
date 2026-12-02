@@ -24,6 +24,8 @@ pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 pub struct Pool {
     models: BTreeMap<String, Vec<Option<String>>>,
+    /// Each model's capsules; a model not listed holds one.
+    capsules: BTreeMap<String, u32>,
     policy: EffortPolicy,
 }
 
@@ -91,8 +93,27 @@ impl Pool {
         }
         Ok(Self {
             models,
+            capsules: BTreeMap::new(),
             policy: EffortPolicy::Uniform,
         })
+    }
+
+    pub fn with_capsules(mut self, capsules: BTreeMap<String, u32>) -> Self {
+        self.capsules = capsules;
+        self
+    }
+
+    fn full(&self) -> Vec<u32> {
+        self.models
+            .keys()
+            .map(|model| self.capsules.get(model).copied().unwrap_or(1))
+            .collect()
+    }
+
+    /// The capsules each model has left after `used`, in pool order.
+    fn left(&self, used: &[String]) -> Vec<u32> {
+        let names: Vec<&str> = self.models.keys().map(String::as_str).collect();
+        crate::sample::capsules_left(&names, &self.full(), used)
     }
 
     pub fn offers(&self, model: &str) -> bool {
@@ -132,9 +153,15 @@ impl Pool {
 
     /// Select a model uniformly, then an effort within that model. A Galton
     /// board takes the efforts in Claude Code's order, from low to max.
-    fn select(&self, seed: u64) -> Picked {
+    fn select(&self, seed: u64, used: &[String]) -> Picked {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        let model = rng.random_range(0..self.models.len());
+        // Without capsules or a pool in use, the even draw of earlier
+        // versions, seed for seed.
+        let model = if used.is_empty() && self.capsules.values().all(|&count| count == 1) {
+            rng.random_range(0..self.models.len())
+        } else {
+            crate::sample::draw_capsule(&mut rng, &self.left(used))
+        };
         let mut efforts = self.models.values().nth(model).unwrap().clone();
         if self.policy == EffortPolicy::Galton && efforts.len() > 1 {
             efforts.sort_by_key(|effort| {
@@ -197,12 +224,44 @@ impl Pool {
     /// Draw a model alias and an optional effort, with the reels that
     /// present the draw.
     pub fn draw(&self, seed: u64) -> (String, Option<String>, Vec<Dimension>) {
-        let picked = self.select(seed);
+        let (model, effort, dimensions, _) = self.deal(seed, None);
+        (model, effort, dimensions)
+    }
+
+    /// Draw like `draw`, taking the model from a finite pool after the
+    /// models already `used` when there is one. Also returns the models
+    /// used once this draw is in effect.
+    pub fn deal(
+        &self,
+        seed: u64,
+        used: Option<&[String]>,
+    ) -> (String, Option<String>, Vec<Dimension>, Option<Vec<String>>) {
+        let left = self.left(used.unwrap_or_default());
+        let picked = self.select(seed, used.unwrap_or_default());
         let model = self.models.keys().nth(picked.model).unwrap();
+        let mut dimensions = self.dimensions(&picked);
+        let full = self.full();
+        if let Some(pool) = crate::integrate::model_dimension(
+            self.models.keys().cloned().collect(),
+            full.clone(),
+            left.clone(),
+            picked.model,
+            used.is_some(),
+        ) {
+            match dimensions.iter_mut().find(|item| item.name == "model") {
+                Some(slot) => *slot = pool,
+                None => dimensions.insert(0, pool),
+            }
+        }
+        let after = used.map(|_| {
+            let names: Vec<&str> = self.models.keys().map(String::as_str).collect();
+            crate::sample::capsules_used(&names, &full, &left, picked.model)
+        });
         (
             model.clone(),
             picked.efforts[picked.effort].clone(),
-            self.dimensions(&picked),
+            dimensions,
+            after,
         )
     }
 

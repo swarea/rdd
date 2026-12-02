@@ -10,6 +10,53 @@ use super::view::{Frame, Palette, Reel, clean_label, clip, place, visible};
 const DICE_HOLD: f64 = 0.8;
 /// How long a landed ball stays in view before a following instrument.
 const BOARD_HOLD: f64 = 0.6;
+/// How long a settled leading instrument stays before what depends on it.
+const LEAD_HOLD: f64 = 0.6;
+
+/// An instrument that decides a dimension the others depend on, such as
+/// the model before its effort: it moves first, alone.
+pub enum Lead {
+    /// A finite pool, whose capsules deplete.
+    Pool(Pool),
+    /// An independent weighted draw, with sectors in proportion.
+    Dial(Dial),
+}
+
+enum LeadView {
+    Pool(capsules::View),
+    Dial(View),
+}
+
+impl LeadView {
+    fn stop(&self) -> f64 {
+        match self {
+            Self::Pool(pool) => pool.stop(),
+            Self::Dial(dial) => dial.stop(),
+        }
+    }
+
+    fn frame(
+        &self,
+        size: (u16, u16),
+        elapsed: Option<f64>,
+        palette: Palette,
+        observing: bool,
+    ) -> Frame {
+        match self {
+            Self::Pool(pool) => pool.frame(size, elapsed, palette, observing),
+            Self::Dial(dial) => dial.frame(size, elapsed, palette, observing),
+        }
+    }
+
+    fn choice(&self) -> String {
+        match self {
+            Self::Pool(pool) => format_choice(None, "MODEL", &pool.selected_label(), false),
+            Self::Dial(dial) => {
+                format_choice(dial.key(), dial.title(), dial.selected_label(), dial.held())
+            }
+        }
+    }
+}
 
 pub struct Strip {
     pub key: u8,
@@ -31,9 +78,14 @@ pub struct Exhibit {
     pub board: Option<Fall>,
     /// A capsule pool, in place of a card for a pooled strategy.
     pub pool: Option<Pool>,
+    /// An instrument that settles before everything else starts.
+    pub lead: Option<Lead>,
 }
 
 pub struct Scene {
+    lead: Option<LeadView>,
+    /// When the settled lead gives way to the rest.
+    lead_end: f64,
     reels: Vec<Reel>,
     dial: Option<View>,
     card: Option<card::View>,
@@ -45,9 +97,19 @@ pub struct Scene {
 
 impl Scene {
     pub fn new(exhibit: Exhibit) -> Self {
+        let lead = exhibit.lead.map(|lead| match lead {
+            Lead::Pool(pool) => LeadView::Pool(capsules::View::new(pool, 0.0)),
+            Lead::Dial(dial) => LeadView::Dial(View::new(dial, 0.0)),
+        });
+        // Everything else depends on the lead, so it starts once the lead
+        // has settled and been seen.
+        let lead_end = lead.as_ref().map_or(0.0, |lead| lead.stop() + LEAD_HOLD);
         let mut reels: Vec<Reel> = Vec::with_capacity(exhibit.strips.len());
         for (index, strip) in exhibit.strips.into_iter().enumerate() {
-            let opens_after = strip.follows.map(|prior| reels[prior].motion.stop());
+            let opens_after = strip
+                .follows
+                .map(|prior| reels[prior].motion.stop())
+                .or(lead.as_ref().map(|_| lead_end));
             reels.push(Reel::new(strip, index, opens_after));
         }
         let dice = exhibit.dice.map(|roll| dice::View::new(roll, 0.0));
@@ -57,7 +119,7 @@ impl Scene {
             // The next instrument starts when the settled dice give way to it,
             // so it never turns unseen.
             .chain(dice.as_ref().map(|dice| dice.stop() + DICE_HOLD))
-            .fold(0.0, f64::max);
+            .fold(lead_end, f64::max);
         // A board decides a dimension that depends on the reels, so its ball
         // drops once they settle, and what follows waits for its landing.
         let board = exhibit.board.map(|fall| galton::View::new(fall, delay));
@@ -68,6 +130,8 @@ impl Scene {
         let card = exhibit.card.map(|card| card::View::new(card, delay));
         let pool = exhibit.pool.map(|pool| capsules::View::new(pool, delay));
         Self {
+            lead,
+            lead_end,
             reels,
             dial,
             card,
@@ -87,6 +151,15 @@ impl Scene {
     }
 
     pub fn stop(&self) -> f64 {
+        let rest = self.stop_after_lead();
+        match &self.lead {
+            Some(lead) if self.len() == 1 => lead.stop(),
+            Some(_) => rest.max(self.lead_end),
+            None => rest,
+        }
+    }
+
+    fn stop_after_lead(&self) -> f64 {
         if let Some(pool) = &self.pool {
             return pool.stop();
         }
@@ -121,7 +194,8 @@ impl Scene {
     }
 
     pub fn len(&self) -> usize {
-        self.reels.len()
+        usize::from(self.lead.is_some())
+            + self.reels.len()
             + usize::from(self.dial.is_some())
             + usize::from(self.card.is_some())
             + usize::from(self.pool.is_some())
@@ -137,6 +211,11 @@ impl Scene {
         layout: Layout,
         palette: Palette,
     ) -> Frame {
+        if let Some(lead) = &self.lead
+            && (self.len() == 1 || elapsed.is_none_or(|time| time < self.lead_end))
+        {
+            return lead.frame(size, elapsed, palette, self.observing);
+        }
         if layout == Layout::Auto
             && size.0 >= 104
             && size.1 >= 12
@@ -273,9 +352,14 @@ impl Scene {
     ) -> Frame {
         let width = usize::from(size.0.saturating_sub(1)).min(53);
         let mut choices = self
-            .reels
+            .lead
             .iter()
-            .map(|r| format_choice(Some(r.key), r.title, r.selected_label(), r.held))
+            .map(LeadView::choice)
+            .chain(
+                self.reels
+                    .iter()
+                    .map(|r| format_choice(Some(r.key), r.title, r.selected_label(), r.held)),
+            )
             .collect::<Vec<_>>();
         if let Some(dial) = &self.dial {
             choices.push(format_choice(

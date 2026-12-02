@@ -116,6 +116,56 @@ chance of any single card, and one that attributes outcomes to
 individual cards must account for the unequal exposure that independent
 draws produce.
 
+### Model pools
+
+A model with $c_i$ of $N$ capsules is drawn with probability $c_i/N$ at
+every new draw when drawn independently by weight. A finite pool
+(`model_deck`) takes one capsule per new draw without replacement and
+refills when empty, so within a cycle the sequence is a uniformly random
+arrangement of the multiset, with probability
+
+```math
+P(m_1, \ldots, m_N) = \frac{\prod_i c_i!}{N!}
+```
+
+for each complete cycle, and the probability of a partial sequence is
+the product of the capsules left for each model at its draw. The first
+draw has the same distribution in both. Within a cycle the next model
+equals the previous one with probability $\sum_i c_i(c_i - 1)/(N(N-1))$
+instead of $\sum_i c_i^2/N^2$; over $m$ draws from a fresh pool, a
+model's count is a whole number of cycles plus a hypergeometric part with
+variance $r \frac{c_i}{N}\frac{N - c_i}{N}\frac{N - r}{N - 1}$ for the
+$r = m \bmod N$ draws of the unfinished cycle, against the binomial
+$m \frac{c_i}{N}(1 - \frac{c_i}{N})$ of independent draws. With
+capsules 3:2:1:
+
+| | 12 independent | 12 pooled | 8 independent | 8 pooled |
+| --- | --- | --- | --- | --- |
+| Expected distinct models | 2.880 | 3 | 2.725 | 3 |
+| All models seen | 0.880 | 1 | 0.729 | 1 |
+| Expected immediate repeats | 4.278 | 3.056 | 2.722 | 1.989 |
+| Variance of the 3-capsule model's count | 3 | 0 | 2 | 0.4 |
+
+`scripts/pool-sequences.py` computes these exactly by enumerating every
+reachable pool state with rational arithmetic, and, given an `rdd`
+executable, measures them from the Pi sampler as its extension calls it.
+Over 300 simulated sessions the pool's measurements equaled the exact
+values; for independent draws, 1500 sessions gave 4.274 repeats and a
+variance of 2.88 against 4.278 and 3.
+
+These are distributions over new draws. The share of requests that run
+on each model also depends on how long each draw holds. When a model $i$
+is drawn with probability $p_i$ and then holds for $L_i$ requests, the
+long-run share of requests on it is $p_i \mathbb{E}[L_i] / \sum_j p_j
+\mathbb{E}[L_j]$. A fixed `draw_every_requests` gives every model the same
+hold, so the request shares equal the draw shares. A hold measured in
+seconds (`min_interval_seconds`) holds more requests for a model that
+answers faster, and a native override ends or replaces holds unevenly,
+so their request shares differ from the draw distribution. Pool state
+advances only when a drawn model is applied, so draws that fail to apply
+are not part of either distribution; manual review (`rdd run --manual`)
+does not use model pools.
+
 ### Weighted wheel and recovery
 
 The wheel draws sector i with probability w_i / Σw. The recovery hook

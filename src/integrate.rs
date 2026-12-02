@@ -290,6 +290,9 @@ struct Profile {
     delegation: Delegation,
     strategies: Option<Vec<Strategy>>,
     strategy_deck: bool,
+    /// Deal models from a finite pool of their capsules instead of drawing
+    /// each one independently by weight.
+    model_deck: bool,
     redraw_after_seconds: u32,
     /// `galton` favors the middle of each model's ordered efforts.
     effort_policy: crate::sample::EffortPolicy,
@@ -321,6 +324,14 @@ impl Profile {
         if let Some(strategies) = &self.strategies {
             check_strategies(strategies)?;
         }
+        check_capsules(
+            self.models
+                .iter()
+                .map(|model| (&model.model, model.capsules)),
+        )?;
+        if self.model_deck && self.models.len() < 2 {
+            return Err(invalid("model_deck needs at least two models"));
+        }
         // OpenCode variants are provider-defined names with no common order,
         // so the profile supplies the order a Galton board uses.
         if host == Host::OpenCode
@@ -351,6 +362,10 @@ impl Profile {
         if self.delegation == Delegation::Recursive {
             summary.push_str(" and draws for new subagents");
         }
+        summary.push_str(&model_capsules(
+            self.models.iter().map(|model| model.capsules),
+            self.model_deck,
+        ));
         if let Some(strategies) = &self.strategies {
             summary.push_str(&format!(". {} custom strategies", strategies.len()));
         }
@@ -433,6 +448,92 @@ pub(crate) fn review(host: Host, value: &serde_json::Value) -> io::Result<String
     Ok(profile.summary())
 }
 
+/// Each model holds 1 to 12 capsules.
+pub(crate) fn check_capsules<'a>(
+    models: impl Iterator<Item = (&'a String, u32)>,
+) -> io::Result<()> {
+    for (model, capsules) in models {
+        if !(1..=12).contains(&capsules) {
+            return Err(invalid(format!("{model} needs 1 to 12 capsules")));
+        }
+    }
+    Ok(())
+}
+
+/// How a profile's model capsules shape its draws, for a summary.
+pub(crate) fn model_capsules(capsules: impl Iterator<Item = u32>, deck: bool) -> String {
+    let counts: Vec<String> = capsules.map(|count| count.to_string()).collect();
+    if deck {
+        format!(
+            ". Models are dealt from a pool of {} capsules ({}), refilled when empty",
+            counts
+                .iter()
+                .map(|count| count.parse::<u32>().unwrap_or(1))
+                .sum::<u32>(),
+            counts.join(":")
+        )
+    } else if counts.iter().any(|count| count != "1") {
+        format!(
+            ". Models are drawn independently by weight {}",
+            counts.join(":")
+        )
+    } else {
+        String::new()
+    }
+}
+
+/// A model draw's dimension: a finite pool with the capsules each model had
+/// left, or the weights of an independent draw. `None` for an even draw.
+pub(crate) fn model_dimension(
+    labels: Vec<String>,
+    full: Vec<u32>,
+    left: Vec<u32>,
+    selected: usize,
+    deck: bool,
+) -> Option<crate::journal::Dimension> {
+    let total = full.iter().sum::<u32>() as usize;
+    if deck {
+        Some(crate::journal::Dimension {
+            name: "model".into(),
+            labels,
+            selected,
+            weights: Some(left),
+            total: Some(total),
+            path: None,
+            capsules: Some(full),
+        })
+    } else if full.iter().any(|&count| count != 1) {
+        Some(crate::journal::Dimension {
+            name: "model".into(),
+            labels,
+            selected,
+            weights: Some(full),
+            total: Some(total),
+            path: None,
+            capsules: None,
+        })
+    } else {
+        None
+    }
+}
+
+/// A strategy drawn independently by capsule weight records those weights,
+/// so the observer turns it on a wheel in proportion.
+pub(crate) fn weigh_strategies(catalog: &Catalog, dimensions: &mut [crate::journal::Dimension]) {
+    if !catalog.pooled() {
+        return;
+    }
+    if let Some(item) = dimensions.iter_mut().find(|item| item.name == "strategy") {
+        let weights: Vec<u32> = catalog
+            .strategies
+            .iter()
+            .map(|card| card.capsules)
+            .collect();
+        item.total = Some(weights.iter().sum::<u32>() as usize);
+        item.weights = Some(weights);
+    }
+}
+
 /// Validate a profile's custom strategy cards.
 pub(crate) fn check_strategies(strategies: &[Strategy]) -> io::Result<()> {
     if strategies.is_empty() || strategies.len() > 24 {
@@ -468,6 +569,12 @@ struct Preference {
     provider: String,
     model: String,
     efforts: Option<Vec<String>>,
+    #[serde(default = "one")]
+    capsules: u32,
+}
+
+fn one() -> u32 {
+    1
 }
 
 #[derive(Deserialize)]
@@ -486,6 +593,9 @@ struct Snapshot {
     /// Strategy cards already dealt in this session's deck.
     #[serde(default)]
     dealt: Vec<String>,
+    /// Model capsules already taken from this session's finite pool.
+    #[serde(default)]
+    models_used: Vec<String>,
 }
 
 /// The settings of the draw that the extension currently holds.
@@ -551,6 +661,7 @@ impl Candidate {
             provider: Some(self.provider),
             choice: Some(Choice::named(&self.model)),
             default_effort: None,
+            capsules: 1,
             efforts: levels,
         })
     }
@@ -586,12 +697,14 @@ impl Snapshot {
                             candidate.model
                         ))
                     })?;
-                models.push(available.swap_remove(index).model(
+                let mut model = available.swap_remove(index).model(
                     host,
                     candidate.efforts.as_deref(),
                     host == Host::OpenCode
                         && profile.effort_policy == crate::sample::EffortPolicy::Galton,
-                )?);
+                )?;
+                model.capsules = candidate.capsules;
+                models.push(model);
             }
             models.sort_unstable_by(|left, right| {
                 (&left.provider, &left.choice.as_ref().unwrap().id)
@@ -645,6 +758,7 @@ pub fn draw(host: Host, path: &Path, named: bool) -> io::Result<i32> {
     let snapshot_requests = snapshot.requests_since;
     let retained = snapshot.retained.take();
     let dealt = std::mem::take(&mut snapshot.dealt);
+    let models_used = std::mem::take(&mut snapshot.models_used);
     // Validate the profile and scope before honoring the interval. A held
     // draw survives only while the current catalog still authorizes it.
     let catalog = snapshot.catalog(host, &profile)?;
@@ -737,6 +851,7 @@ pub fn draw(host: Host, path: &Path, named: bool) -> io::Result<i32> {
                             .into_iter()
                             .filter(|dimension| dimension.name == "strategy"),
                     );
+                    weigh_strategies(&catalog, &mut dimensions);
                 }
             }
         }
@@ -755,12 +870,51 @@ pub fn draw(host: Host, path: &Path, named: bool) -> io::Result<i32> {
         } else {
             Vec::new()
         };
+        let used: &[String] = if profile.model_deck {
+            &models_used
+        } else {
+            &[]
+        };
+        let left = catalog.models_left(0, used);
         let draw = catalog
-            .deal(crate::entropy::random_seed()?, &dealt)
+            .deal_models(crate::entropy::random_seed()?, &dealt, used)
             .ok_or_else(|| invalid(format!("no eligible {} configurations", host.label())))?;
         // The extension reports the applied state with these reels.
         let mut dimensions = crate::journal::dimensions(&draw);
         let mut record = serde_json::to_value(draw.record())?;
+        let models = &catalog.agents[0].models;
+        let keys: Vec<String> = models.iter().map(crate::sample::Model::key).collect();
+        let full: Vec<u32> = models.iter().map(|model| model.capsules).collect();
+        let drawn = draw.model_index();
+        if let Some(pool) = model_dimension(
+            models
+                .iter()
+                .map(|model| {
+                    model
+                        .choice
+                        .as_ref()
+                        .map_or_else(String::new, |choice| choice.label.clone())
+                })
+                .collect(),
+            full.clone(),
+            left.clone(),
+            drawn,
+            profile.model_deck,
+        ) {
+            match dimensions.iter_mut().find(|item| item.name == "model") {
+                Some(slot) => *slot = pool,
+                None => dimensions.insert(0, pool),
+            }
+        }
+        if profile.model_deck {
+            // The extension keeps these once the drawn model is in effect.
+            let names: Vec<&str> = keys.iter().map(String::as_str).collect();
+            record["models_used"] =
+                serde_json::to_value(crate::sample::capsules_used(&names, &full, &left, drawn))?;
+        }
+        if !profile.strategy_deck {
+            weigh_strategies(&catalog, &mut dimensions);
+        }
         if profile.strategy_deck {
             let deck = deck(&catalog, &dealt, draw.strategy().0);
             record["dealt"] = serde_json::to_value(&deck.1)?;

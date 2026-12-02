@@ -19,6 +19,8 @@ type Decision = {
   fingerprint?: string;
   dimensions?: unknown[];
   dealt?: string[];
+  /** Model capsules taken from a finite pool once this draw is in effect. */
+  models_used?: string[];
   redraw_after_seconds?: number;
 };
 
@@ -119,6 +121,8 @@ export default {
     const admitting = new Map<string, Promise<void>>();
     // Strategy cards dealt per session when the profile uses a deck.
     const dealt = new Map<string, string[]>();
+    // Model capsules taken per session when the profile deals models.
+    const modelsUsed = new Map<string, string[]>();
     // Profiles chosen per session. Others use the one OpenCode was launched
     // with through RDD_PROFILE, or the default. Subagents follow their parent.
     const profiles = new Map<string, string>();
@@ -208,6 +212,7 @@ export default {
         current: current ? entry(current) : null,
         models: models.map(entry),
         dealt: dealt.get(sessionID) ?? [],
+        models_used: modelsUsed.get(sessionID) ?? [],
         ...request,
       }));
       if (answer && answer !== "native" && !("held" in answer)) {
@@ -239,8 +244,10 @@ export default {
       if (request !== undefined && active.get(sessionID) !== request) return;
       if (!same(session.model, decision)) throw new Error("OpenCode reports different settings");
       commitments.set(sessionID, { decision, time: performance.now(), requests: 1 });
-      // A card counts as dealt only once its draw is in effect.
+      // A card counts as dealt, and a model capsule as taken, only once
+      // OpenCode confirms the drawn settings.
       dealt.set(sessionID, decision.dealt ?? []);
+      modelsUsed.set(sessionID, decision.models_used ?? []);
       return session;
     };
 
@@ -268,6 +275,7 @@ export default {
         if ((activation.get(sessionID) ?? defaultMode) === "off" && active.size === 0) {
           commitments.delete(sessionID);
           dealt.delete(sessionID);
+          modelsUsed.delete(sessionID);
           return;
         }
         session = await ctx.session.get({ sessionID });
@@ -284,6 +292,7 @@ export default {
         if (changed.delete(sessionID) || !enabled) {
           commitments.delete(sessionID);
           dealt.delete(sessionID);
+          modelsUsed.delete(sessionID);
         }
         active.delete(sessionID);
         if (!enabled) return;
@@ -317,6 +326,7 @@ export default {
           pending.delete(sessionID);
           commitments.delete(sessionID);
           dealt.delete(sessionID);
+          modelsUsed.delete(sessionID);
           return;
         }
         if (answer === null || "held" in answer) {

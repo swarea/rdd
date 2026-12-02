@@ -8,6 +8,13 @@ links the pull requests that introduced it.
 
 ### Added
 
+- Models take `capsules`, which weight independent model draws, and
+  `model_deck` deals them from a finite pool that refills when empty, in
+  Pi, OpenCode, and Claude Code requests. A capsule is taken only once
+  the drawn model is applied. `rdd watch` shows a pooled model as its
+  pool and a weighted model or strategy on a proportional wheel, before
+  the settings drawn for it, and `scripts/pool-sequences.py` computes
+  how the two policies differ over a session exactly.
 - Named profiles, `rdd.<name>.json` beside `rdd.json`, are created,
   copied, listed, and edited with `rdd configure --profile NAME`,
   `--from`, and `--list`. A Pi, OpenCode, or Claude Code conversation

@@ -680,3 +680,76 @@ fn hooks_use_the_profile_their_conversation_chose() {
     let output = hook_process(escape, &["claude-delegate"], &profile, &spawn("a"));
     assert!(output.stdout.is_empty() && !output.stderr.is_empty());
 }
+
+#[test]
+fn claude_code_requests_deal_models_from_a_pool_and_subagents_draw_by_weight() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    let request = |input: Value| {
+        let mut child = rdd()
+            .arg("__claude-draw")
+            .arg(&profile)
+            .arg("--session-policy")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), &input).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    fs::write(
+        &profile,
+        r#"{"requests":"sample","delegation":"recursive","model_deck":true,
+            "models":[{"model":"haiku","capsules":1},{"model":"sonnet","capsules":3}]}"#,
+    )
+    .unwrap();
+    for _ in 0..10 {
+        let mut used = json!([]);
+        let mut drawn = Vec::new();
+        for _ in 0..4 {
+            let answer = request(json!({"force": false, "models_used": used}));
+            drawn.push(answer["model"].as_str().unwrap().to_owned());
+            let pool = answer["dimensions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["name"] == "model")
+                .unwrap()
+                .clone();
+            assert_eq!(pool["capsules"], json!([1, 3]));
+            used = answer["models_used"].clone();
+        }
+        drawn.sort();
+        assert_eq!(drawn, ["haiku", "sonnet", "sonnet", "sonnet"]);
+    }
+    // A held model takes no capsule and leaves the pool state alone.
+    fs::write(
+        &profile,
+        r#"{"requests":"sample","delegation":"recursive","model_deck":true,"draw_every_requests":0,
+            "models":[{"model":"haiku","capsules":1},{"model":"sonnet","capsules":3}]}"#,
+    )
+    .unwrap();
+    let held = request(json!({"force": false, "requests_since": 1,
+        "retained": {"model": "haiku", "effort": null}, "models_used": ["haiku"]}));
+    assert!(
+        held.is_null() || held.get("models_used").is_none(),
+        "{held}"
+    );
+    // The subagent hook keeps no pool and draws by weight.
+    let spawn = json!({
+        "hook_event_name": "PreToolUse", "tool_name": "Agent",
+        "session_id": "s", "tool_use_id": "toolu_child",
+        "tool_input": {"subagent_type": "reviewer", "prompt": "Review"}
+    });
+    let out = hook(&["claude-delegate"], &profile, &spawn);
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        ["haiku", "sonnet"].contains(
+            &value["hookSpecificOutput"]["updatedInput"]["model"]
+                .as_str()
+                .unwrap()
+        )
+    );
+}

@@ -612,3 +612,83 @@ fn a_named_profile_is_drawn_from_only_when_it_exists() {
         assert!(!named(bad).status.success(), "{bad}");
     }
 }
+
+#[test]
+fn a_model_pool_deals_its_composition_through_the_extension_protocol() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    std::fs::write(
+        &profile,
+        r#"{"model_deck":true,"models":[
+            {"provider":"fixture","model":"m1","capsules":2},
+            {"provider":"plain","model":"base","capsules":1}]}"#,
+    )
+    .unwrap();
+    for _ in 0..20 {
+        let mut used = json!([]);
+        let mut drawn = Vec::new();
+        for step in 0..3 {
+            let mut catalog = snapshot(false, Value::Null);
+            catalog["models_used"] = used.clone();
+            let value = decision(&draw("opencode", &profile, catalog));
+            drawn.push(value["model"].as_str().unwrap().to_owned());
+            let pool = value["dimensions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["name"] == "model")
+                .unwrap()
+                .clone();
+            assert_eq!(pool["capsules"], json!([2, 1]), "{value}");
+            // The capsules left before this draw, as the observer replays them.
+            let left: Vec<u64> = pool["weights"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap())
+                .collect();
+            assert_eq!(left.iter().sum::<u64>(), 3 - step);
+            used = value["models_used"].clone();
+        }
+        drawn.sort();
+        assert_eq!(drawn, ["base", "m1", "m1"]);
+        assert_eq!(used, json!([]), "the emptied pool refills");
+    }
+    // A draw that was never applied leaves the pool as it was: the
+    // extension simply sends the earlier list again.
+    let mut catalog = snapshot(false, Value::Null);
+    catalog["models_used"] = json!(["plain/base"]);
+    for _ in 0..10 {
+        assert_eq!(
+            decision(&draw("opencode", &profile, catalog.clone()))["model"],
+            "m1"
+        );
+    }
+    // Independent weights record the weights and keep no pool state.
+    std::fs::write(
+        &profile,
+        r#"{"models":[{"provider":"fixture","model":"m1","capsules":3},{"provider":"plain","model":"base"}]}"#,
+    )
+    .unwrap();
+    let value = decision(&draw("opencode", &profile, snapshot(false, Value::Null)));
+    let model = value["dimensions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "model")
+        .unwrap();
+    assert_eq!(model["weights"], json!([3, 1]));
+    assert!(model.get("capsules").is_none_or(Value::is_null) && value.get("models_used").is_none());
+    for bad in [
+        r#"{"model_deck":true}"#,
+        r#"{"models":[{"provider":"a","model":"b","capsules":0}]}"#,
+    ] {
+        std::fs::write(&profile, bad).unwrap();
+        assert!(
+            !draw("opencode", &profile, snapshot(false, Value::Null))
+                .status
+                .success(),
+            "{bad}"
+        );
+    }
+}
