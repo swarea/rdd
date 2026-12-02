@@ -1,6 +1,6 @@
 use std::f64::consts::TAU;
 
-use super::view::{Frame, Palette, center, clean_label, clip, place};
+use super::view::{Frame, Palette, center, clean_label, clip, glyphs, place};
 
 pub struct Dial {
     pub title: &'static str,
@@ -109,10 +109,11 @@ impl View {
         } else if settled {
             "Draw complete"
         } else if elapsed.is_some() {
-            "Enter / Space  Skip     Esc  Cancel"
+            palette.hint("Enter / Space  Skip     Esc  Cancel")
         } else {
-            "Enter / Space  Spin     Esc  Cancel"
+            palette.hint("Enter / Space  Spin     Esc  Cancel")
         };
+        let glyph = glyphs();
         let mut lines = vec![palette.dim(&clip(self.dial.title, width))];
         if width >= 42 && size.1 >= if observing { 13 } else { 14 } {
             let marks = self
@@ -127,7 +128,7 @@ impl View {
                     )
                 })
                 .collect::<Vec<_>>();
-            lines.push(String::from("          ▼"));
+            lines.push(format!("          {}", glyph.pointer));
             for y in -5_i32..=5 {
                 let mut ring = String::new();
                 for x in -10_i32..=10 {
@@ -145,9 +146,9 @@ impl View {
                         {
                             ' '
                         } else if sector == active {
-                            '▪'
+                            glyph.lit
                         } else {
-                            '·'
+                            glyph.track
                         };
                         let mark = mark.to_string();
                         ring.push_str(&if sector == active {
@@ -156,7 +157,7 @@ impl View {
                             palette.dim(&mark)
                         });
                     } else {
-                        ring.push(if x == 0 && y == 0 { '◉' } else { ' ' });
+                        ring.push(if x == 0 && y == 0 { glyph.hub } else { ' ' });
                     }
                 }
                 let index = (y + 4) as usize;
@@ -166,14 +167,15 @@ impl View {
                     .get(index)
                     .map_or_else(String::new, |label| {
                         let marker = if index == active && elapsed.is_some() {
-                            '›'
+                            glyph.marker
                         } else {
                             ' '
                         };
                         let text = clip(
                             &format!(
-                                "{marker}{} {label} · {}",
+                                "{marker}{} {label}{}{}",
                                 index + 1,
+                                glyph.separator,
                                 self.dial.weights[index]
                             ),
                             width - 25,
@@ -190,7 +192,7 @@ impl View {
             }
         } else {
             if size.1 >= 4 {
-                lines.push(center("▼", width));
+                lines.push(center(glyph.pointer, width));
             }
             let value = if elapsed.is_some() {
                 &self.dial.labels[active]

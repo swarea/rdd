@@ -27,6 +27,26 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(25);
 const IDLE_POLL: Duration = Duration::from_millis(100);
 const LATCH_HOLD: Duration = Duration::from_millis(125);
 
+/// Print where presentation preferences come from and what they are.
+pub fn presentation() -> io::Result<i32> {
+    let source = preferences::Source::find()?;
+    let preferences = Preferences::read(&source)?;
+    let origin = match &source {
+        preferences::Source::Named(path) => format!("{} (RDD_PRESENTATION)", path.display()),
+        preferences::Source::User(path) => path.display().to_string(),
+        preferences::Source::Defaults(Some(path)) => {
+            format!("defaults; no file at {}", path.display())
+        }
+        preferences::Source::Defaults(None) => "defaults".to_owned(),
+    };
+    let mut output = io::stdout().lock();
+    writeln!(output, "{:<8}{origin}", "file")?;
+    for (name, value) in preferences.describe() {
+        writeln!(output, "{name:<8}{value}")?;
+    }
+    Ok(0)
+}
+
 pub fn available() -> bool {
     let screen_supported = match env::var("TERM").as_deref() {
         Ok("dumb" | "unknown" | "linux" | "ansi" | "ansi-mono" | "cons25") => false,
@@ -98,7 +118,7 @@ pub fn show<T>(
     let dwell = preferences
         .settle_ms
         .map_or(LATCH_HOLD, |ms| Duration::from_millis(u64::from(ms)));
-    let mut screen = match Screen::enter(preferences.palette()) {
+    let mut screen = match Screen::enter(preferences.prepare()) {
         Ok(screen) => screen,
         Err(_) if !settings.manual => {
             return Ok(match interrupts.status() {

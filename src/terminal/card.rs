@@ -6,7 +6,7 @@
 
 use unicode_width::UnicodeWidthStr;
 
-use super::view::{Frame, Palette, center, clean_label, clip, place};
+use super::view::{Frame, Palette, center, clean_label, clip, glyphs, place};
 
 pub struct Card {
     /// Cards that were still in the deck for this draw.
@@ -96,7 +96,7 @@ impl View {
             let label = if turned {
                 format!(" {} ", self.selected_label())
             } else {
-                "░".repeat(self.inner)
+                glyphs().card_back.repeat(self.inner)
             };
             let label = clip(&label, width.saturating_sub(5));
             let face = if turned {
@@ -135,11 +135,13 @@ impl View {
         let indent = (self.inner - span) / 2;
         let depth = self.card.labels.len().saturating_sub(1).min(3);
         let phase = (time * 18.0) as usize;
+        let glyph = glyphs();
+        let [top_left, top_right, bottom_left, bottom_right] = glyph.corners;
         let back = |row: usize| -> String {
             (0..span)
                 .map(|column| {
                     if (column + row + if time < SHUFFLE { phase } else { 0 }).is_multiple_of(2) {
-                        '╱'
+                        glyph.hatch
                     } else {
                         ' '
                     }
@@ -148,28 +150,29 @@ impl View {
         };
         for row in 0..5 {
             let inside = match row {
-                0 => format!("┌{}┐", "─".repeat(span)),
-                4 => format!("└{}┘", "─".repeat(span)),
+                0 => format!("{top_left}{}{top_right}", glyph.rule.repeat(span)),
+                4 => format!("{bottom_left}{}{bottom_right}", glyph.rule.repeat(span)),
                 2 if face_up => {
                     let label = clip(self.selected_label(), span);
                     let text = center(&label, span);
-                    format!("│{}│", if settled { palette.result(&text) } else { text })
+                    let text = if settled { palette.result(&text) } else { text };
+                    format!("{}{text}{}", glyph.side, glyph.side)
                 }
-                _ if face_up => format!("│{}│", " ".repeat(span)),
-                _ => format!("│{}│", palette.dim(&back(row))),
+                _ if face_up => format!("{}{}{}", glyph.side, " ".repeat(span), glyph.side),
+                _ => format!("{}{}{}", glyph.side, palette.dim(&back(row)), glyph.side),
             };
             // Before the deal, the rest of the deck sits behind the top card.
             // Once the card slides out, the remaining stack stays at its origin.
             let edge = |count: usize| match row {
-                0 => "┌".repeat(count),
-                4 => "└".repeat(count),
-                _ => "│".repeat(count),
+                0 => top_left.repeat(count),
+                4 => bottom_left.repeat(count),
+                _ => glyph.side.repeat(count),
             };
             let line = if offset == 0 {
                 let behind = match row {
-                    0 => "┐".repeat(depth),
-                    4 => "┘".repeat(depth),
-                    _ => "│".repeat(depth),
+                    0 => top_right.repeat(depth),
+                    4 => bottom_right.repeat(depth),
+                    _ => glyph.side.repeat(depth),
                 };
                 format!("{}{inside}{behind}", " ".repeat(indent))
             } else {

@@ -93,12 +93,116 @@ pub struct Frame {
     pub lines: Vec<String>,
 }
 
+/// The characters instruments are drawn with.
+pub struct Glyphs {
+    pub rule: &'static str,
+    pub side: &'static str,
+    /// Top left, top right, bottom left, bottom right.
+    pub corners: [&'static str; 4],
+    pub heavy_rule: &'static str,
+    pub heavy_side: &'static str,
+    pub heavy_corners: [&'static str; 4],
+    pub ellipsis: &'static str,
+    pub separator: &'static str,
+    pub pointer: &'static str,
+    pub hub: char,
+    pub track: char,
+    pub lit: char,
+    pub marker: char,
+    pub focus: &'static str,
+    pub child: &'static str,
+    pub at_most: &'static str,
+    pub card_back: &'static str,
+    pub hatch: char,
+    pub history_keys: &'static str,
+}
+
+pub const UNICODE: Glyphs = Glyphs {
+    rule: "─",
+    side: "│",
+    corners: ["┌", "┐", "└", "┘"],
+    heavy_rule: "━",
+    heavy_side: "┃",
+    heavy_corners: ["┏", "┓", "┗", "┛"],
+    ellipsis: "…",
+    separator: " · ",
+    pointer: "▼",
+    hub: '◉',
+    track: '·',
+    lit: '▪',
+    marker: '›',
+    focus: "▸ ",
+    child: "↳",
+    at_most: "≤",
+    card_back: "░",
+    hatch: '╱',
+    history_keys: "↑↓",
+};
+
+/// For terminals and fonts without box drawing or symbols.
+pub const ASCII: Glyphs = Glyphs {
+    rule: "-",
+    side: "|",
+    corners: ["+", "+", "+", "+"],
+    heavy_rule: "=",
+    heavy_side: "#",
+    heavy_corners: ["#", "#", "#", "#"],
+    ellipsis: "~",
+    separator: " | ",
+    pointer: "v",
+    hub: '@',
+    track: '.',
+    lit: '#',
+    marker: '>',
+    focus: "> ",
+    child: "^",
+    at_most: "<=",
+    card_back: ":",
+    hatch: '/',
+    history_keys: "Up/Down",
+};
+
+thread_local! {
+    // Presentation is rendered on the thread that loaded the preferences.
+    static GLYPHS: std::cell::Cell<&'static Glyphs> = const { std::cell::Cell::new(&UNICODE) };
+}
+
+pub fn glyphs() -> &'static Glyphs {
+    GLYPHS.with(std::cell::Cell::get)
+}
+
+pub fn use_glyphs(glyphs: &'static Glyphs) {
+    GLYPHS.with(|cell| cell.set(glyphs));
+}
+
+/// An accent as an SGR foreground parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Color {
+    /// One of the terminal's eight theme colors, 30 to 37.
+    Theme(u8),
+    /// An entry of the 256-color table.
+    Indexed(u8),
+    Rgb(u8, u8, u8),
+}
+
+impl Color {
+    fn sgr(self) -> String {
+        match self {
+            Self::Theme(code) => code.to_string(),
+            Self::Indexed(index) => format!("38;5;{index}"),
+            Self::Rgb(r, g, b) => format!("38;2;{r};{g};{b}"),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Palette {
-    /// ANSI accent for a settled result. NO_COLOR clears it.
-    pub accent: Option<u8>,
+    /// Accent for a settled result. NO_COLOR clears it.
+    pub accent: Option<Color>,
     /// Bold, dim, and reverse video, which mark state and stay without color.
     pub attributes: bool,
+    /// Show key legends.
+    pub hints: bool,
 }
 
 impl Palette {
@@ -124,8 +228,8 @@ impl Palette {
 
     fn highlight(self, text: &str, reverse: bool) -> String {
         match (self.accent, reverse) {
-            (Some(color), true) => self.style(&format!("1;{color};7"), text),
-            (Some(color), false) => self.style(&format!("1;{color}"), text),
+            (Some(color), true) => self.style(&format!("1;{};7", color.sgr()), text),
+            (Some(color), false) => self.style(&format!("1;{}", color.sgr()), text),
             (None, true) => self.style("1;7", text),
             (None, false) => self.bold(text),
         }
@@ -137,7 +241,13 @@ impl Palette {
         Self {
             accent: None,
             attributes: false,
+            hints: true,
         }
+    }
+
+    /// A key legend, or nothing when legends are off.
+    pub fn hint(self, text: &'static str) -> &'static str {
+        if self.hints { text } else { "" }
     }
 
     fn style(self, code: &str, text: &str) -> String {
@@ -243,7 +353,7 @@ fn wide(
         .map(|view| palette.dim(&center(view.reel.title, cell)))
         .collect::<Vec<_>>()
         .join(&gutter);
-    let rail = vec![palette.dim(&"─".repeat(cell)); views.len()].join(&gutter);
+    let rail = vec![palette.dim(&glyphs().rule.repeat(cell)); views.len()].join(&gutter);
     let mut lines = Vec::new();
     if !observing {
         lines.push(palette.dim(&clip(catalog, width)));
@@ -387,8 +497,9 @@ pub fn clip(text: &str, width: usize) -> String {
     if text.width() <= width {
         return text.to_owned();
     }
+    let ellipsis = glyphs().ellipsis;
     if width < 2 {
-        return "…".repeat(width);
+        return ellipsis.repeat(width);
     }
     let mut used = 0;
     let prefix: String = text
@@ -398,7 +509,7 @@ pub fn clip(text: &str, width: usize) -> String {
             used < width
         })
         .collect();
-    format!("{prefix}…")
+    format!("{prefix}{ellipsis}")
 }
 
 #[cfg(test)]
@@ -435,12 +546,14 @@ mod tests {
         let mono = Palette {
             accent: None,
             attributes: true,
+            hints: true,
         };
         assert_eq!(mono.aperture("x", true, true), "\x1b[1;7mx\x1b[0m");
         assert_eq!(mono.dim("x"), "\x1b[2mx\x1b[0m");
         let color = Palette {
-            accent: Some(36),
+            accent: Some(Color::Theme(36)),
             attributes: true,
+            hints: true,
         };
         assert_eq!(color.aperture("x", true, true), "\x1b[1;36;7mx\x1b[0m");
         assert_eq!(Palette::plain().bold("x"), "x");

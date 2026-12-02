@@ -33,6 +33,7 @@ Usage: rdd [spin] [OPTIONS]
        rdd wheel [--sectors FILE] [OPTIONS]
        rdd dice [NdM] [--seed N] [--json] [--no-animation]
        rdd agents [--json]
+       rdd presentation
        rdd watch [--focus] [--host NAME] [--no-animation|--json]
        rdd hook claude --state-dir PATH [--chance 0..100]
        rdd hook claude-delegate --candidate MODEL[/EFFORT] ...
@@ -102,6 +103,7 @@ enum Command {
     Wheel(Options, Option<PathBuf>),
     Dice(Options, dice::Dice),
     Agents(bool),
+    Presentation,
     Hook(hook::Options),
     HookProfile(PathBuf, bool),
     Delegate(io::Result<hook::delegation::Pool>),
@@ -139,6 +141,14 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
         Some("codex-live") => {
             args.next();
             return parse_codex_live(args);
+        }
+        Some("presentation") => {
+            args.next();
+            return match args.next() {
+                None => Ok(Command::Presentation),
+                Some(arg) if arg == "-h" || arg == "--help" => Ok(Command::Help),
+                Some(arg) => Err(invalid(format!("unknown presentation argument {arg:?}"))),
+            };
         }
         Some("integrate") => {
             args.next();
@@ -1200,6 +1210,7 @@ fn main() {
         Command::Wheel(options, sectors) => recovery(options, sectors),
         Command::Dice(options, dice) => roll(options, dice),
         Command::Agents(machine) => agents(machine),
+        Command::Presentation => terminal::presentation(),
         Command::Hook(options) => Ok(hook::run(options)),
         Command::Delegate(pool) => Ok(hook::delegation::run(pool)),
         Command::Integrate(host, action, directory) => {

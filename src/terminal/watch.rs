@@ -13,7 +13,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 
 use super::preferences::{Preferences, Speed};
 use super::scene::Scene;
-use super::view::{Frame, Palette, clip, visible};
+use super::view::{Frame, Glyphs, Palette, clip, glyphs, visible};
 use super::{Card, Dial, Exhibit, FRAME_INTERVAL, IDLE_POLL, Layout, Roll, Screen, Strip};
 use crate::interrupt::Interrupts;
 use crate::journal::{Follower, Instrument, Record, State};
@@ -237,7 +237,7 @@ pub fn watch(interrupts: &Interrupts, view: &Watch) -> io::Result<i32> {
         .filter(|record| view.shows(record))
         .collect::<VecDeque<_>>();
     let preferences = Preferences::load()?;
-    let mut screen = Screen::enter(preferences.palette())?;
+    let mut screen = Screen::enter(preferences.prepare())?;
     interrupts.exit_when_stuck(Duration::from_millis(500));
     let mut stage = Stage {
         focus: view.focus,
@@ -427,7 +427,7 @@ fn arrange(record: &Record) -> Exhibit {
                 .iter()
                 .map(|item| item.labels[item.selected].as_str())
                 .collect::<Vec<_>>()
-                .join(" · ");
+                .join(glyphs().separator);
             let card = decks.first().map(|deck| Card {
                 labels: deck.labels.clone(),
                 selected: deck.selected,
@@ -470,7 +470,11 @@ pub fn summary(record: &Record) -> String {
         selection.strategy.clone(),
         selection.outcome.clone(),
     ];
-    let text = parts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    let text = parts
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(glyphs().separator);
     if text.is_empty() {
         "native settings".to_owned()
     } else {
@@ -493,7 +497,7 @@ fn session(record: &Record) -> String {
     let id = record.session.as_deref().unwrap_or("-");
     let short = id.chars().take(8).collect::<String>();
     if record.parent.is_some() {
-        format!("↳{short}")
+        format!("{}{short}", glyphs().child)
     } else {
         short
     }
@@ -554,7 +558,11 @@ fn compose(
     let focused = stage.focused_index().map(|index| &stage.lanes[index]);
     let hidden = stage.lanes.len() - visible_lanes.len();
     let count = if hidden > 0 {
-        format!("+{hidden} lanes · {} recent", history.len())
+        format!(
+            "+{hidden} lanes{}{} recent",
+            glyphs().separator,
+            history.len()
+        )
     } else {
         format!("{} recent", history.len())
     };
@@ -598,13 +606,14 @@ fn compose(
                 column[top + offset - 1] = format!("{pad}{text}");
             }
             let marker = if focused.is_some_and(|lane| std::ptr::eq(lane, *lane_ref)) {
-                "▸ "
+                glyphs().focus
             } else {
                 ""
             };
             let caption = format!(
-                "{marker}{} · {}",
+                "{marker}{}{}{}",
                 session(&current.record),
+                glyphs().separator,
                 current.record.state.label()
             );
             if below <= height {
@@ -627,11 +636,21 @@ fn compose(
 
     if shown > 0 {
         let start = rows - shown;
-        let hints = " ↑↓ history · Enter replay · Tab lane · q quit ";
-        let rule = if width >= hints.chars().count() + 4 {
-            format!("──{hints}{}", "─".repeat(width - hints.chars().count() - 2))
+        let Glyphs {
+            rule, separator, ..
+        } = glyphs();
+        let hints = format!(
+            " {} history{separator}Enter replay{separator}Tab lane{separator}q quit ",
+            glyphs().history_keys
+        );
+        let rule = if palette.hints && width >= hints.chars().count() + 4 {
+            format!(
+                "{}{hints}{}",
+                rule.repeat(2),
+                rule.repeat(width - hints.chars().count() - 2)
+            )
         } else {
-            "─".repeat(width)
+            rule.repeat(width)
         };
         lines[start - 1] = palette.dim(&rule);
         let now = crate::journal::now_ms();
