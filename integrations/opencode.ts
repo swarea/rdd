@@ -306,7 +306,8 @@ export default {
               ...(answer.strategy !== undefined && answer.guidance !== undefined
                 ? { strategy: answer.strategy, guidance: answer.guidance } : {}),
             };
-            if (card && answer.dealt) dealt.set(sessionID, answer.dealt);
+            // A card sent with the request is played, override or not.
+            if (answer.dealt) dealt.set(sessionID, answer.dealt);
           }
           active.set(sessionID, Symbol());
           if (card) {

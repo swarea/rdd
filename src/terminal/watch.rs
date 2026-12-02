@@ -41,11 +41,13 @@ impl Showing {
     fn new(record: Record, settled: bool, preferences: Preferences) -> Self {
         Self {
             scene: Scene::observed(exhibit(&record)),
-            title: format!(
-                "{} {}",
-                record.host.to_uppercase(),
-                record.event.label().to_uppercase()
-            ),
+            title: held_model(&record).unwrap_or_else(|| {
+                format!(
+                    "{} {}",
+                    record.host.to_uppercase(),
+                    record.event.label().to_uppercase()
+                )
+            }),
             record,
             start: Instant::now(),
             settled,
@@ -332,6 +334,15 @@ fn presentable(record: &Record) -> bool {
     record.state.drawn() && (!record.dimensions.is_empty() || record.roll.is_some())
 }
 
+/// The model a record kept rather than drew, to head its instruments.
+fn held_model(record: &Record) -> Option<String> {
+    let drawn = record
+        .dimensions
+        .iter()
+        .any(|item| matches!(item.name.as_str(), "model" | "agent"));
+    (!drawn).then(|| record.selection.model.clone()).flatten()
+}
+
 fn title(name: &str) -> &'static str {
     match name {
         "agent" => "AGENT",
@@ -460,7 +471,12 @@ fn arrange(record: &Record) -> Exhibit {
                 .collect::<Vec<_>>()
                 .join(glyphs().separator);
             // A card dealt while the model and effort stay names the settings
-            // it joins, which are not drawn again.
+            // it joins, which are not drawn again; a held model leads.
+            if let Some(model) = held_model(record)
+                && !(reels.is_empty() && boards.is_empty())
+            {
+                context = format!("{model}{}{context}", glyphs().separator);
+            }
             if reels.is_empty() && boards.is_empty() {
                 let held = [&record.selection.model, &record.selection.effort]
                     .into_iter()
