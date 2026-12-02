@@ -314,8 +314,13 @@ def converse(args, provider, task, arm, row):
                                  text=True, encoding="utf-8")
         # A reader thread keeps the deadline effective when the host stalls.
         lines = queue.Queue()
-        threading.Thread(target=lambda: [lines.put(line) for line in child.stdout] + [lines.put(None)],
-                         daemon=True).start()
+
+        def pump():
+            for line in child.stdout:
+                lines.put(line)
+            lines.put(None)
+
+        threading.Thread(target=pump, daemon=True).start()
         status = "completed"
         try:
             for index, prompt in enumerate(task.requests):
@@ -329,7 +334,9 @@ def converse(args, provider, task, arm, row):
                 child.stdin.flush()
                 result, models = None, set()
                 deadline = started + args.timeout
-                while result is None:
+                # Checked on every line, so a host that keeps writing without
+                # finishing the request still meets the deadline.
+                while result is None and time.monotonic() < deadline:
                     try:
                         line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
                     except queue.Empty:

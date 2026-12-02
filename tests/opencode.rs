@@ -540,3 +540,28 @@ fn a_held_model_draws_its_effort_for_every_request() {
         assert!(seen.len() > 1, "{host}");
     }
 }
+
+#[test]
+fn a_held_model_survives_the_loss_of_its_previous_effort() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    std::fs::write(
+        &profile,
+        r#"{"draw_every_requests":0,"effort_draws":"every_request"}"#,
+    )
+    .unwrap();
+    let mut catalog = snapshot(false, Value::Null);
+    catalog["requests_since"] = json!(1);
+    // The held effort "deep" is no longer offered; the model still is.
+    catalog["retained"] =
+        json!({"provider":"fixture","model":"m1","effort":"deep","strategy":null});
+    for host in ["pi", "opencode"] {
+        let value = decision(&draw(host, &profile, catalog.clone()));
+        assert_eq!(value["held"], true, "{host}: {value}");
+        assert!(["max", "low", "thinking"].contains(&value["effort"].as_str().unwrap()));
+    }
+    // Without per-request efforts, a lost effort still ends the hold.
+    std::fs::write(&profile, r#"{"draw_every_requests":0}"#).unwrap();
+    let value = decision(&draw("pi", &profile, catalog));
+    assert!(value.get("held").is_none() && value["model"].is_string());
+}

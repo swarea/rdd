@@ -81,7 +81,9 @@ impl Target {
 
 pub fn run(options: Options) -> io::Result<i32> {
     let target = options.target;
+    let catalog_directory = options.location.clone();
     let path = target.path(options.location)?;
+    let before = fs::read(&path).ok();
     let current = read(&path)?;
     let mut output = io::stdout().lock();
     if options.show {
@@ -120,7 +122,7 @@ pub fn run(options: Options) -> io::Result<i32> {
         eprintln!("Now: {}", target.review(&current)?);
     }
     eprintln!("Press Enter to keep the value in brackets. Ctrl-C leaves the profile as it is.\n");
-    let Some(()) = interview(target, &mut ask, &mut next)? else {
+    let Some(()) = interview(target, &mut ask, &mut next, catalog_directory.as_deref())? else {
         eprintln!("No changes.");
         return Ok(0);
     };
@@ -144,6 +146,14 @@ pub fn run(options: Options) -> io::Result<i32> {
     if !ask.yes("Write the profile", true)? {
         eprintln!("Nothing was written.");
         return Ok(0);
+    }
+    // Another editor may have saved the profile during the questions.
+    if fs::read(&path).ok() != before {
+        eprintln!(
+            "{} changed while you answered; nothing was written. Run again.",
+            path.display()
+        );
+        return Ok(2);
     }
     write(&path, &next)?;
     eprintln!("Written. Integrations read it at the next request.");
@@ -257,6 +267,7 @@ fn interview(
     target: Target,
     ask: &mut Ask<impl BufRead>,
     profile: &mut Value,
+    directory: Option<&Path>,
 ) -> io::Result<Option<()>> {
     let fields = profile.as_object_mut().expect("profiles are objects");
 
@@ -315,7 +326,7 @@ fn interview(
             "Models"
         }
         Target::OpenCode => {
-            let listed = opencode_models();
+            let listed = opencode_models(directory);
             if listed.is_empty() {
                 eprintln!(
                     "Models as provider/model. Leave empty to keep each session's current model."
@@ -590,35 +601,49 @@ impl<R: BufRead> Ask<R> {
 
 /// The models OpenCode lists for this environment, without a model request.
 /// Empty when OpenCode cannot be asked.
-fn opencode_models() -> Vec<String> {
+fn opencode_models(directory: Option<&Path>) -> Vec<String> {
     let Ok(program) = which::which("opencode") else {
         return Vec::new();
     };
-    let Ok(mut child) = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(["models", "--standalone"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
+        .stderr(Stdio::null());
+    // List what the configuration being edited would see.
+    if let Some(directory) = directory {
+        command.env("OPENCODE_CONFIG_DIR", directory);
+    }
+    let Ok(mut child) = command.spawn() else {
         return Vec::new();
     };
+    // Read while OpenCode writes, so a long listing cannot fill the pipe.
+    let reader = child.stdout.take().map(|stdout| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stdout.take(1 << 20).read_to_string(&mut text);
+            text
+        })
+    });
     let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
+    let finished = loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) | Err(_) => return Vec::new(),
+            Ok(Some(status)) => break status.success(),
+            Err(_) => break false,
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Vec::new();
+                break false;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
         }
-    }
-    let mut text = String::new();
-    if let Some(stdout) = child.stdout.take() {
-        let _ = stdout.take(1 << 20).read_to_string(&mut text);
+    };
+    let text = reader
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
+    if !finished {
+        return Vec::new();
     }
     text.lines()
         .map(str::trim)
@@ -696,7 +721,7 @@ mod tests {
         let mut ask = Ask {
             input: io::Cursor::new(answers),
         };
-        interview(Target::OpenCode, &mut ask, &mut profile)
+        interview(Target::OpenCode, &mut ask, &mut profile, None)
             .unwrap()
             .unwrap();
         assert_eq!(profile["strategies"][0]["name"], "Mine");
@@ -712,7 +737,7 @@ mod tests {
         let mut ask = Ask {
             input: io::Cursor::new("\n\n1\n1\n1\n"),
         };
-        interview(Target::OpenCode, &mut ask, &mut profile)
+        interview(Target::OpenCode, &mut ask, &mut profile, None)
             .unwrap()
             .unwrap();
         for name in [
@@ -732,7 +757,7 @@ mod tests {
         let mut ask = Ask {
             input: io::Cursor::new("sonnet\n"),
         };
-        let error = interview(Target::Claude, &mut ask, &mut profile).unwrap_err();
+        let error = interview(Target::Claude, &mut ask, &mut profile, None).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     }
 
