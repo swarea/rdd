@@ -95,6 +95,10 @@ impl Pool {
         })
     }
 
+    pub fn offers(&self, model: &str) -> bool {
+        self.models.contains_key(model)
+    }
+
     pub fn authorizes(&self, model: &str, effort: &Option<String>) -> bool {
         self.models
             .get(model)
@@ -152,6 +156,42 @@ impl Pool {
             efforts,
             fall: Vec::new(),
         }
+    }
+
+    /// Draw an effort for a held model among the efforts it still has here,
+    /// with the reel or board that presents it when there was a choice.
+    /// `None` when this pool no longer offers the model.
+    pub fn draw_effort(
+        &self,
+        model: &str,
+        seed: u64,
+    ) -> Option<(Option<String>, Option<Dimension>)> {
+        let mut efforts = self.models.get(model)?.clone();
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let (effort, fall) = if self.policy == EffortPolicy::Galton && efforts.len() > 1 {
+            efforts.sort_by_key(|effort| {
+                EFFORTS
+                    .iter()
+                    .position(|level| Some(*level) == effort.as_deref())
+            });
+            let fall: Vec<bool> = (1..efforts.len()).map(|_| rng.random::<bool>()).collect();
+            (crate::galton::bin(&fall), fall)
+        } else {
+            (rng.random_range(0..efforts.len()), Vec::new())
+        };
+        let dimension = (efforts.len() > 1).then(|| Dimension {
+            name: "effort".into(),
+            labels: efforts
+                .iter()
+                .map(|effort| effort.clone().unwrap_or_else(|| "native".into()))
+                .collect(),
+            selected: effort,
+            weights: None,
+            total: None,
+            path: crate::journal::path(&fall),
+            capsules: None,
+        });
+        Some((efforts[effort].clone(), dimension))
     }
 
     /// Draw a model alias and an optional effort, with the reels that

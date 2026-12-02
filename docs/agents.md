@@ -47,6 +47,7 @@ rdd codex-live --model MODEL_A --model MODEL_B
 rdd codex-live --model MODEL_A --effort medium --resume SESSION_UUID
 rdd codex-live --model MODEL_A --model MODEL_B --every 3 --min-interval 600
 rdd codex-live --model MODEL_A --model MODEL_B --once
+rdd codex-live --model MODEL_A --model MODEL_B --every 0 --effort-draws every_request
 ```
 
 `catalog` lists native picker-visible model IDs and reasoning efforts
@@ -75,7 +76,9 @@ By default every new user turn draws. `--every N` keeps a draw for N
 accepted requests of the thread, and `--every 0` keeps it for the whole
 conversation. `--min-interval SECONDS` keeps it for at least that long.
 As in Claude Code profiles, a draw is kept while either rule holds it,
-and only while the provider still advertises it. A draw becomes the
+and only while the provider still advertises it. `--effort-draws
+every_request` keeps the held model but draws its effort again at every
+turn, by `--effort-policy`. A draw becomes the
 thread's commitment only when Codex accepts the turn, and a native model
 or effort change ends it.
 
@@ -237,7 +240,9 @@ guidance. If the held draw has no card, because a notification started
 it, or its card left the profile, the next prompt you submit gets a new
 card and keeps the model and effort. `"strategy_draws": "every_request"`
 deals a new card for every prompt even while `draw_every_requests` or
-`min_interval_seconds` holds the model. `strategies` replaces the
+`min_interval_seconds` holds the model, and `"effort_draws":
+"every_request"` draws the held model's effort again for every prompt,
+under the native effort limit. `strategies` replaces the
 built-in cards and `strategy_deck` deals them without repeats within a
 conversation, as for Pi and OpenCode. A card leaves the deck once its
 guidance reaches a model request, even if you then cancel that request;

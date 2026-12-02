@@ -8,6 +8,10 @@ links the pull requests that introduced it.
 
 ### Added
 
+- `effort_draws: every_request` (and `codex-live --effort-draws
+  every_request`) keeps a held model while drawing its effort again at
+  every request, uniformly or on a Galton board; `rdd watch` shows the
+  effort alone, headed by the held model.
 - Claude Code pairs each turn with the prompt submission still entering
   it, records nothing for a prompt cancelled while RDD draws, and asks
   the model to follow only the last of several strategy cards.

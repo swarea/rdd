@@ -293,6 +293,12 @@ impl Catalog {
         })
     }
 
+    /// Draw an effort for `model` alone, by this catalog's effort policy.
+    pub fn draw_effort(&self, model: &Model, seed: u64) -> (Option<usize>, Vec<bool>) {
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        self.effort_policy.choose(&mut rng, model.efforts.len())
+    }
+
     /// Whether some strategy holds more than one capsule.
     pub fn pooled(&self) -> bool {
         self.strategies

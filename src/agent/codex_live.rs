@@ -927,11 +927,47 @@ impl Relay {
                 Some(held.requests),
                 Some(held.time.elapsed().as_secs_f64()),
             )
-            && authorizes(catalog, &held.settings)
+            && authorizes_model(catalog, &held.settings.0, self.policy.effort_each)
+            && (self.policy.effort_each || authorizes(catalog, &held.settings))
         {
-            let (model, effort) = held.settings.clone();
-            apply(params, &model, effort.as_deref());
+            let (model, mut effort) = held.settings.clone();
             record.state = State::Held;
+            // The model stays; with a per-request effort, only the effort is
+            // drawn again among those the model offers now.
+            if self.policy.effort_each
+                && let Some(candidate) =
+                    catalog
+                        .agents
+                        .iter()
+                        .flat_map(|agent| &agent.models)
+                        .find(|candidate| {
+                            candidate
+                                .choice
+                                .as_ref()
+                                .is_some_and(|choice| choice.id == model)
+                        })
+                && let Ok(seed) = crate::entropy::random_seed()
+                && let (Some(index), fall) = catalog.draw_effort(candidate, seed)
+            {
+                effort = Some(candidate.efforts[index].id.clone());
+                if candidate.efforts.len() > 1 {
+                    record.state = State::Requested;
+                    record.dimensions.push(journal::Dimension {
+                        name: "effort".into(),
+                        labels: candidate
+                            .efforts
+                            .iter()
+                            .map(|choice| choice.label.clone())
+                            .collect(),
+                        selected: index,
+                        weights: None,
+                        total: None,
+                        path: journal::path(&fall),
+                        capsules: None,
+                    });
+                }
+            }
+            apply(params, &model, effort.as_deref());
             record.selection.model = Some(model.clone());
             record.selection.effort = effort.clone();
             thread.selected = Some((model, effort));
@@ -1441,6 +1477,9 @@ fn again(models: &[String], effort: Option<&str>, policy: Policy, native: &[OsSt
     if policy.effort_policy == crate::sample::EffortPolicy::Galton {
         words.extend(["--effort-policy".to_owned(), "galton".to_owned()]);
     }
+    if policy.effort_each {
+        words.extend(["--effort-draws".to_owned(), "every_request".to_owned()]);
+    }
     if !native.is_empty() {
         words.push("--".to_owned());
         words.extend(native.iter().map(|arg| quote(&arg.to_string_lossy())));
@@ -1473,6 +1512,21 @@ fn apply(params: &mut serde_json::Map<String, Value>, model: &str, effort: Optio
         settings["model"] = json!(model);
         settings["reasoning_effort"] = json!(effort);
     }
+}
+
+/// Whether the catalog still offers the held model at all.
+fn authorizes_model(catalog: &Catalog, model: &str, required: bool) -> bool {
+    !required
+        || catalog
+            .agents
+            .iter()
+            .flat_map(|agent| &agent.models)
+            .any(|candidate| {
+                candidate
+                    .choice
+                    .as_ref()
+                    .is_some_and(|choice| choice.id == model)
+            })
 }
 
 fn authorizes(catalog: &Catalog, (model, effort): &Settings) -> bool {
@@ -1859,6 +1913,31 @@ mod tests {
         );
         assert_eq!(target(&two, 0, Some("t3")), Ok("b.sock"));
         assert!(target(&two, 0, None).is_err());
+    }
+
+    #[test]
+    fn a_held_codex_model_draws_its_effort_at_every_turn() {
+        let policy = Policy {
+            every: Some(0),
+            effort_each: true,
+            ..Policy::default()
+        };
+        let (mut bridge, receive) = ready(policy);
+        let (model, _) = submit(&mut bridge, 10, ("native", "high"), true);
+        assert_eq!(receive.try_recv().unwrap().state, State::Requested);
+        let mut efforts = std::collections::BTreeSet::new();
+        for id in 11..40 {
+            let (kept, effort) = submit(&mut bridge, id, ("native", "high"), true);
+            assert_eq!(kept, model);
+            let record = receive.try_recv().unwrap();
+            // A fresh effort for the held model: only the effort is drawn.
+            assert_eq!(record.state, State::Requested);
+            assert_eq!(record.dimensions.len(), 1);
+            assert_eq!(record.dimensions[0].name, "effort");
+            assert_eq!(record.selection.effort.as_deref(), Some(effort.as_str()));
+            efforts.insert(effort);
+        }
+        assert_eq!(efforts.len(), 2);
     }
 
     #[test]

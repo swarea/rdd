@@ -15,7 +15,15 @@ type Decision = {
 type Settings = { model: string; effort?: string | number };
 type Held = { decision: Decision; time: number; requests: number; native?: Settings };
 /** The sampler keeps the model and effort and supplies the strategy. */
-type Kept = { held: true; strategy?: Decision["strategy"]; dimensions?: unknown[]; dealt?: string[]; seed?: string };
+type Kept = {
+  held: true;
+  /** A new effort for the held model, drawn for this request. */
+  effort?: Decision["effort"];
+  strategy?: Decision["strategy"];
+  dimensions?: unknown[];
+  dealt?: string[];
+  seed?: string;
+};
 type Turn = {
   held: Held;
   fresh: boolean;
@@ -131,7 +139,9 @@ function decide(s: State, $: Context, strategy: boolean, alive: () => boolean) {
         const card = answer?.dimensions !== undefined;
         const decision: Decision = answer === null ? previous.decision : {
           ...previous.decision,
-          strategy: answer.strategy,
+          ...("effort" in answer ? { effort: answer.effort ?? null } : {}),
+          // A held answer without a card leaves the held card in place.
+          strategy: answer.strategy ?? previous.decision.strategy,
           ...(card ? { dimensions: answer.dimensions, seed: answer.seed } : {}),
         };
         return {

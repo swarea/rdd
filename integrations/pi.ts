@@ -25,8 +25,11 @@ type Decision = {
 /** The sampler kept the model and effort and supplies the strategy. */
 type Kept = {
   held: true;
-  strategy: string;
-  guidance: string;
+  /** A new thinking level for the held model, drawn for this request. */
+  effort?: Level;
+  /** The held card with its current guidance, or a new card. */
+  strategy?: string;
+  guidance?: string;
   seed?: string;
   dimensions?: unknown[];
   dealt?: string[];
@@ -364,7 +367,18 @@ export default function rdd(pi: ExtensionAPI) {
       // current guidance, or a new card for this request.
       const card = kept?.dimensions !== undefined && commitment.state !== "overridden";
       if (kept) {
-        commitment.decision = { ...commitment.decision, strategy: kept.strategy, guidance: kept.guidance };
+        // A native choice since the draw keeps its level.
+        const effort = commitment.state === "overridden" ? undefined : kept.effort;
+        if (effort !== undefined && effort !== commitment.decision.effort) {
+          await apply(ctx, { ...commitment.decision, effort }, available);
+          if (requestHistory !== history || ctx.signal?.aborted) return;
+        }
+        commitment.decision = {
+          ...commitment.decision,
+          ...(effort !== undefined ? { effort } : {}),
+          ...(kept.strategy !== undefined && kept.guidance !== undefined
+            ? { strategy: kept.strategy, guidance: kept.guidance } : {}),
+        };
         if (card && kept.dealt) dealt = kept.dealt;
       }
       report(ctx, describe(commitment));

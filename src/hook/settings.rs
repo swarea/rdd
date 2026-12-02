@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 use super::delegation::Pool;
 use crate::agent::invalid;
 use crate::integrate::Action;
+use crate::integrate::Lifetime;
 use crate::sample::{Agent, Catalog, Model, Strategy, builtin_strategies};
 
 const DELEGATE: &str = " hook claude-delegate --profile ";
@@ -60,18 +61,9 @@ pub struct Profile {
     /// `galton` favors the middle of each model's efforts, low to max.
     effort_policy: crate::sample::EffortPolicy,
     /// Whether a held model and effort also keep their strategy.
-    strategy_draws: StrategyDraws,
-}
-
-/// How long a request strategy lasts.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum StrategyDraws {
-    /// As long as the model and effort it was drawn with.
-    #[default]
-    WithModel,
-    /// A new strategy for every request, even while the model is held.
-    EveryRequest,
+    strategy_draws: Lifetime,
+    /// Whether a held model also keeps its effort.
+    effort_draws: Lifetime,
 }
 
 impl Profile {
@@ -103,7 +95,7 @@ impl Profile {
         if !profile.request_strategies
             && (profile.strategies.is_some()
                 || profile.strategy_deck
-                || profile.strategy_draws != StrategyDraws::WithModel)
+                || profile.strategy_draws != Lifetime::WithModel)
         {
             return Err(invalid(
                 "set request_strategies to true to draw strategies for requests",
@@ -487,45 +479,61 @@ pub fn draw_request(profile: &Path, session_policy: bool) -> io::Result<i32> {
         pool = pool.cap(limit)?;
     }
     let wants_strategy = request.strategy && profile.request_strategies;
+    let effort_each = profile.effort_draws == Lifetime::EveryRequest;
     if crate::integrate::holds(
         profile.draw_every_requests,
         profile.min_interval_seconds,
         request.requests_since,
         request.elapsed_seconds,
-    ) && request
-        .retained
-        .as_ref()
-        .is_some_and(|held| pool.authorizes(&held.model, &held.effort))
-    {
-        if !wants_strategy {
-            writeln!(output, "null")?;
-            return output.flush().map(|()| 0);
+    ) && request.retained.as_ref().is_some_and(|held| {
+        // A per-request effort needs only the model to stay authorized.
+        if effort_each {
+            pool.offers(&held.model)
+        } else {
+            pool.authorizes(&held.model, &held.effort)
         }
-        // The model and effort stay. The strategy keeps the held card, with
-        // its current guidance, unless the profile deals one per request or
-        // the card is gone, as after a turn that carried none.
-        let cards = profile.strategies();
-        let kept = request
-            .retained
-            .as_ref()
-            .and_then(|held| held.strategy.as_ref())
-            .filter(|_| profile.strategy_draws == StrategyDraws::WithModel)
-            .and_then(|name| cards.iter().find(|card| &card.name == name));
+    }) {
+        let held = request.retained.as_ref().expect("checked above");
         let mut answer = json!({ "held": true });
-        match kept {
-            Some(card) => {
-                answer["strategy"] = json!({ "name": card.name, "guidance": card.guidance });
-            }
-            None => {
-                let seed = crate::entropy::random_seed()?;
-                let mut dimensions = Vec::new();
-                deal_strategy(&profile, seed, request.dealt, &mut answer, &mut dimensions)?;
-                answer["dimensions"] = json!(dimensions);
-                answer["seed"] = json!(seed.to_string());
+        let mut dimensions = Vec::new();
+        // The model stays; its effort is drawn again among those it offers.
+        if effort_each
+            && let Some((effort, dimension)) =
+                pool.draw_effort(&held.model, crate::entropy::random_seed()?)
+        {
+            answer["effort"] = json!(effort);
+            dimensions.extend(dimension);
+        }
+        if wants_strategy {
+            // The strategy keeps the held card, with its current guidance,
+            // unless the profile deals one per request or the card is gone,
+            // as after a turn that carried none.
+            let cards = profile.strategies();
+            let kept = held
+                .strategy
+                .as_ref()
+                .filter(|_| profile.strategy_draws == Lifetime::WithModel)
+                .and_then(|name| cards.iter().find(|card| &card.name == name));
+            match kept {
+                Some(card) => {
+                    answer["strategy"] = json!({ "name": card.name, "guidance": card.guidance });
+                }
+                None => {
+                    let seed = crate::entropy::random_seed()?;
+                    deal_strategy(&profile, seed, request.dealt, &mut answer, &mut dimensions)?;
+                    answer["seed"] = json!(seed.to_string());
+                }
             }
         }
-        serde_json::to_writer(&mut output, &answer)?;
-        writeln!(output)?;
+        if !dimensions.is_empty() {
+            answer["dimensions"] = json!(dimensions);
+        }
+        if answer.as_object().is_some_and(|fields| fields.len() == 1) {
+            writeln!(output, "null")?;
+        } else {
+            serde_json::to_writer(&mut output, &answer)?;
+            writeln!(output)?;
+        }
         return output.flush().map(|()| 0);
     }
     let seed = crate::entropy::random_seed()?;

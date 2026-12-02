@@ -20,6 +20,8 @@ pub struct Fall {
     /// For a redraw: `Some(Some(bin))` when only that bin was excluded, so the
     /// chance is conditional; `Some(None)` when the chance shown is the base.
     pub condition: Option<Option<usize>>,
+    /// The settings this board's outcome joins, shown above it.
+    pub context: Option<String>,
 }
 
 /// Columns between neighboring pegs of a row.
@@ -53,6 +55,7 @@ impl Fall {
             labels,
             path,
             condition: None,
+            context: None,
         }
     }
 }
@@ -203,6 +206,9 @@ impl View {
         let column = |offset: i32| (offset + half + 1) as usize;
         let ball = elapsed.is_some().then(|| (step, column(self.offset(step))));
         let mut lines = Vec::new();
+        if let Some(context) = &self.fall.context {
+            lines.push(palette.dim(&clip(context, available.min(board.max(context.width())))));
+        }
         for row in 0..=rows {
             let mut cells = vec![String::from(" "); board];
             if row < rows {
@@ -338,6 +344,7 @@ mod tests {
                 labels,
                 counts: (0..board.bins()).map(|bin| board.counts(bin)).collect(),
                 condition: None,
+                context: None,
             },
             0.0,
         )

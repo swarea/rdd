@@ -294,17 +294,19 @@ struct Profile {
     /// `galton` favors the middle of each model's ordered efforts.
     effort_policy: crate::sample::EffortPolicy,
     /// Whether a held model and effort also keep their strategy.
-    strategy_draws: StrategyDraws,
+    strategy_draws: Lifetime,
+    /// Whether a held model also keeps its effort.
+    effort_draws: Lifetime,
 }
 
-/// How long a request strategy lasts.
+/// How long a dimension drawn beside the model lasts.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum StrategyDraws {
-    /// As long as the model and effort it was drawn with.
+pub(crate) enum Lifetime {
+    /// As long as the model it was drawn with.
     #[default]
     WithModel,
-    /// A new strategy for every request, even while the model is held.
+    /// A new draw for every request, even while the model is held.
     EveryRequest,
 }
 
@@ -355,8 +357,11 @@ impl Profile {
         if self.strategy_deck {
             summary.push_str(". Strategies are dealt from a deck");
         }
-        if self.strategy_draws == StrategyDraws::EveryRequest {
+        if self.strategy_draws == Lifetime::EveryRequest {
             summary.push_str(". A held draw takes a new strategy for every request");
+        }
+        if self.effort_draws == Lifetime::EveryRequest {
+            summary.push_str(". A held model takes a new effort for every request");
         }
         if self.effort_policy == crate::sample::EffortPolicy::Galton {
             summary.push_str(". Efforts fall on a Galton board");
@@ -600,24 +605,55 @@ pub fn draw(host: Host, path: &Path) -> io::Result<i32> {
         ) && authorizes(&catalog, held)
     });
     if let Some(held) = held {
-        // The model and effort stay. The strategy keeps the held card, with
-        // its current guidance, unless the profile deals one per request or
-        // the card has left the profile.
+        // The model stays. Its effort stays too unless the profile draws one
+        // per request, among the efforts this model offers now. The strategy
+        // keeps the held card, with its current guidance, unless the profile
+        // deals one per request or the card has left the profile.
+        let mut answer = serde_json::json!({ "held": true });
+        let mut dimensions = Vec::new();
+        if profile.effort_draws == Lifetime::EveryRequest
+            && let Some(model) = catalog.agents[0].models.iter().find(|model| {
+                model.provider.as_deref() == Some(held.provider.as_str())
+                    && model
+                        .choice
+                        .as_ref()
+                        .is_some_and(|choice| choice.id == held.model)
+            })
+        {
+            let seed = crate::entropy::random_seed()?;
+            let (effort, fall) = catalog.draw_effort(model, seed);
+            if let Some(effort) = effort {
+                answer["effort"] = serde_json::json!(model.efforts[effort].id);
+                answer["effort_seed"] = serde_json::json!(seed.to_string());
+                if model.efforts.len() > 1 {
+                    dimensions.push(crate::journal::Dimension {
+                        name: "effort".into(),
+                        labels: model
+                            .efforts
+                            .iter()
+                            .map(|choice| choice.label.clone())
+                            .collect(),
+                        selected: effort,
+                        weights: None,
+                        total: None,
+                        path: crate::journal::path(&fall),
+                        capsules: None,
+                    });
+                }
+            }
+        }
         let kept = held
             .strategy
             .as_ref()
-            .filter(|_| profile.strategy_draws == StrategyDraws::WithModel)
+            .filter(|_| profile.strategy_draws == Lifetime::WithModel)
             .map(|name| catalog.strategies.iter().find(|card| &card.name == name));
-        let answer = match kept {
-            // An extension that does not report its card keeps everything.
-            None if held.strategy.is_none()
-                && profile.strategy_draws == StrategyDraws::WithModel =>
-            {
-                serde_json::Value::Null
+        match kept {
+            // An extension that does not report its card keeps it.
+            None if held.strategy.is_none() && profile.strategy_draws == Lifetime::WithModel => {}
+            Some(Some(card)) => {
+                answer["strategy"] = serde_json::json!(card.name);
+                answer["guidance"] = serde_json::json!(card.guidance);
             }
-            Some(Some(card)) => serde_json::json!({
-                "held": true, "strategy": card.name, "guidance": card.guidance,
-            }),
             _ => {
                 let dealt = if profile.strategy_deck {
                     dealt
@@ -629,23 +665,29 @@ pub fn draw(host: Host, path: &Path) -> io::Result<i32> {
                     .deal(seed, &dealt)
                     .ok_or_else(|| invalid(format!("no eligible {} strategy", host.label())))?;
                 let (name, guidance) = draw.strategy();
-                let mut answer = serde_json::json!({
-                    "held": true, "strategy": name, "guidance": guidance, "seed": seed.to_string(),
-                });
+                answer["strategy"] = serde_json::json!(name);
+                answer["guidance"] = serde_json::json!(guidance);
+                answer["seed"] = serde_json::json!(seed.to_string());
                 if profile.strategy_deck {
                     let (dimension, after) = deck(&catalog, &dealt, name);
-                    answer["dimensions"] = serde_json::to_value([dimension])?;
+                    dimensions.push(dimension);
                     answer["dealt"] = serde_json::to_value(after)?;
                 } else {
-                    let card: Vec<_> = crate::journal::dimensions(&draw)
-                        .into_iter()
-                        .filter(|dimension| dimension.name == "strategy")
-                        .collect();
-                    answer["dimensions"] = serde_json::to_value(card)?;
+                    dimensions.extend(
+                        crate::journal::dimensions(&draw)
+                            .into_iter()
+                            .filter(|dimension| dimension.name == "strategy"),
+                    );
                 }
-                answer
             }
-        };
+        }
+        if !dimensions.is_empty() {
+            answer["dimensions"] = serde_json::to_value(dimensions)?;
+        }
+        // Nothing new: the extension keeps its whole draw.
+        if answer.as_object().is_some_and(|fields| fields.len() == 1) {
+            answer = serde_json::Value::Null;
+        }
         serde_json::to_writer(&mut output, &answer)?;
         writeln!(output)?;
     } else {

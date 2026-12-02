@@ -498,3 +498,45 @@ fn a_capsule_pool_deals_its_whole_multiset_each_cycle() {
         Some(2)
     );
 }
+
+#[test]
+fn a_held_model_draws_its_effort_for_every_request() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    let mut catalog = snapshot(false, Value::Null);
+    catalog["requests_since"] = json!(1);
+    catalog["retained"] = json!({"provider":"fixture","model":"m1","effort":"low","strategy":null});
+    for host in ["pi", "opencode"] {
+        // OpenCode's variants take the order the profile lists.
+        let models = if host == "opencode" {
+            r#","models":[{"provider":"fixture","model":"m1","efforts":["max","low","thinking"]}]"#
+        } else {
+            ""
+        };
+        std::fs::write(
+            &profile,
+            format!(
+                r#"{{"draw_every_requests":0,"effort_draws":"every_request","effort_policy":"galton"{models}}}"#
+            ),
+        )
+        .unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..40 {
+            let value = decision(&draw(host, &profile, catalog.clone()));
+            // The model is kept, and no card is drawn: only the effort.
+            assert_eq!(value["held"], true, "{host}");
+            assert!(value.get("model").is_none() && value.get("strategy").is_none());
+            let reel = &value["dimensions"][0];
+            assert_eq!(reel["name"], "effort");
+            assert_eq!(reel["labels"], json!(["max", "low", "thinking"]));
+            let selected = reel["selected"].as_u64().unwrap() as usize;
+            assert_eq!(
+                reel["path"].as_str().unwrap().matches('R').count(),
+                selected
+            );
+            assert_eq!(value["effort"], reel["labels"][selected]);
+            seen.insert(value["effort"].as_str().unwrap().to_owned());
+        }
+        assert!(seen.len() > 1, "{host}");
+    }
+}
