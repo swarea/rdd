@@ -59,6 +59,19 @@ pub struct Profile {
     strategy_deck: bool,
     /// `galton` favors the middle of each model's efforts, low to max.
     effort_policy: crate::sample::EffortPolicy,
+    /// Whether a held model and effort also keep their strategy.
+    strategy_draws: StrategyDraws,
+}
+
+/// How long a request strategy lasts.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StrategyDraws {
+    /// As long as the model and effort it was drawn with.
+    #[default]
+    WithModel,
+    /// A new strategy for every request, even while the model is held.
+    EveryRequest,
 }
 
 impl Profile {
@@ -87,7 +100,11 @@ impl Profile {
         if let Some(strategies) = &profile.strategies {
             crate::integrate::check_strategies(strategies)?;
         }
-        if !profile.request_strategies && (profile.strategies.is_some() || profile.strategy_deck) {
+        if !profile.request_strategies
+            && (profile.strategies.is_some()
+                || profile.strategy_deck
+                || profile.strategy_draws != StrategyDraws::WithModel)
+        {
             return Err(invalid(
                 "set request_strategies to true to draw strategies for requests",
             ));
@@ -469,19 +486,46 @@ pub fn draw_request(profile: &Path, session_policy: bool) -> io::Result<i32> {
     if let Some(limit) = &request.max_effort {
         pool = pool.cap(limit)?;
     }
+    let wants_strategy = request.strategy && profile.request_strategies;
     if crate::integrate::holds(
         profile.draw_every_requests,
         profile.min_interval_seconds,
         request.requests_since,
         request.elapsed_seconds,
-    ) && request.retained.as_ref().is_some_and(|held| {
-        pool.authorizes(&held.model, &held.effort)
-            && held.strategy.as_ref().is_none_or(|name| {
-                profile.request_strategies
-                    && profile.strategies().iter().any(|card| &card.name == name)
-            })
-    }) {
-        writeln!(output, "null")?;
+    ) && request
+        .retained
+        .as_ref()
+        .is_some_and(|held| pool.authorizes(&held.model, &held.effort))
+    {
+        if !wants_strategy {
+            writeln!(output, "null")?;
+            return output.flush().map(|()| 0);
+        }
+        // The model and effort stay. The strategy keeps the held card, with
+        // its current guidance, unless the profile deals one per request or
+        // the card is gone, as after a turn that carried none.
+        let cards = profile.strategies();
+        let kept = request
+            .retained
+            .as_ref()
+            .and_then(|held| held.strategy.as_ref())
+            .filter(|_| profile.strategy_draws == StrategyDraws::WithModel)
+            .and_then(|name| cards.iter().find(|card| &card.name == name));
+        let mut answer = json!({ "held": true });
+        match kept {
+            Some(card) => {
+                answer["strategy"] = json!({ "name": card.name, "guidance": card.guidance });
+            }
+            None => {
+                let seed = crate::entropy::random_seed()?;
+                let mut dimensions = Vec::new();
+                deal_strategy(&profile, seed, request.dealt, &mut answer, &mut dimensions)?;
+                answer["dimensions"] = json!(dimensions);
+                answer["seed"] = json!(seed.to_string());
+            }
+        }
+        serde_json::to_writer(&mut output, &answer)?;
+        writeln!(output)?;
         return output.flush().map(|()| 0);
     }
     let seed = crate::entropy::random_seed()?;
@@ -489,45 +533,58 @@ pub fn draw_request(profile: &Path, session_policy: bool) -> io::Result<i32> {
     let mut answer = json!({
         "model": model, "effort": effort, "seed": seed.to_string(),
     });
-    if request.strategy && profile.request_strategies {
-        // Strategy is an independent factor with its own stream, so adding
-        // it leaves the model and effort a seed selects unchanged.
-        let catalog = Catalog {
-            source: "configured",
-            agents: vec![Agent {
-                harness: None,
-                source: "configured",
-                models: vec![Model::inherited()],
-            }],
-            strategies: profile.strategies(),
-            effort_policy: crate::sample::EffortPolicy::Uniform,
-        };
-        let dealt = if profile.strategy_deck {
-            request.dealt
-        } else {
-            Vec::new()
-        };
-        let draw = catalog
-            .deal(strategy_seed(seed), &dealt)
-            .ok_or_else(|| invalid("no strategy to draw"))?;
-        let (name, guidance) = draw.strategy();
-        answer["strategy"] = json!({ "name": name, "guidance": guidance });
-        if profile.strategy_deck {
-            let (dimension, after) = crate::integrate::deck(&catalog, &dealt, name);
-            dimensions.push(dimension);
-            answer["dealt"] = json!(after);
-        } else {
-            dimensions.extend(
-                crate::journal::dimensions(&draw)
-                    .into_iter()
-                    .filter(|dimension| dimension.name == "strategy"),
-            );
-        }
+    if wants_strategy {
+        deal_strategy(&profile, seed, request.dealt, &mut answer, &mut dimensions)?;
     }
     answer["dimensions"] = json!(dimensions);
     serde_json::to_writer(&mut output, &answer)?;
     writeln!(output)?;
     output.flush().map(|()| 0)
+}
+
+/// Draw a strategy, from the deck when the profile keeps one, into an answer
+/// and its presenting dimensions.
+fn deal_strategy(
+    profile: &Profile,
+    seed: u64,
+    dealt: Vec<String>,
+    answer: &mut Value,
+    dimensions: &mut Vec<crate::journal::Dimension>,
+) -> io::Result<()> {
+    // Strategy is an independent factor with its own stream, so adding it
+    // leaves the model and effort a seed selects unchanged.
+    let catalog = Catalog {
+        source: "configured",
+        agents: vec![Agent {
+            harness: None,
+            source: "configured",
+            models: vec![Model::inherited()],
+        }],
+        strategies: profile.strategies(),
+        effort_policy: crate::sample::EffortPolicy::Uniform,
+    };
+    let dealt = if profile.strategy_deck {
+        dealt
+    } else {
+        Vec::new()
+    };
+    let draw = catalog
+        .deal(strategy_seed(seed), &dealt)
+        .ok_or_else(|| invalid("no strategy to draw"))?;
+    let (name, guidance) = draw.strategy();
+    answer["strategy"] = json!({ "name": name, "guidance": guidance });
+    if profile.strategy_deck {
+        let (dimension, after) = crate::integrate::deck(&catalog, &dealt, name);
+        dimensions.push(dimension);
+        answer["dealt"] = json!(after);
+    } else {
+        dimensions.extend(
+            crate::journal::dimensions(&draw)
+                .into_iter()
+                .filter(|dimension| dimension.name == "strategy"),
+        );
+    }
+    Ok(())
 }
 
 /// The seed of a request's strategy, derived from the request seed.
