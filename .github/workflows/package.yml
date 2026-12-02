@@ -1,8 +1,15 @@
 name: Package
 
 # Builds release archives as workflow artifacts. It publishes nothing.
+# Every main commit is packaged, so the archives stay buildable between
+# the pull requests that touch packaging.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - docs/**
   pull_request:
     paths:
       - .github/workflows/package.yml
@@ -13,6 +20,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: package-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   package:
@@ -25,6 +36,7 @@ jobs:
           - { os: macos-latest, target: x86_64-apple-darwin, archive: tar.gz, run: false }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, archive: zip, run: true }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -63,6 +75,7 @@ jobs:
   checksums:
     needs: package
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
