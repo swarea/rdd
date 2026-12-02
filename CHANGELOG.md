@@ -8,6 +8,15 @@ links the pull requests that introduced it.
 
 ### Added
 
+- `effort_policy: walk` (`--effort-policy walk`) moves a model's effort
+  one level up or down from the effort last drawn for it, by a fair coin,
+  in Pi, OpenCode, Claude Code requests, and `rdd codex-live`. Every
+  effort stays equally likely, as with `uniform`, but consecutive
+  requests never jump two levels. `rdd watch` shows the coin and the
+  step, `rdd configure` offers the policy, and
+  `scripts/effort-sequences.py` compares the three effort policies over a
+  session exactly.
+
 - `rdd codex-live` runs on Windows 10 1803 and later, over AF_UNIX
   sockets in a directory with the owner-only access list Codex requires.
   Each native process runs in a job that ends with the bridge, and the

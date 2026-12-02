@@ -8,6 +8,7 @@ mod preferences;
 mod preview;
 mod scene;
 mod view;
+mod walk;
 mod watch;
 
 use std::env;
@@ -27,6 +28,7 @@ pub use preview::play as preview;
 use scene::Scene;
 pub use scene::{Exhibit, Lead, Strip};
 use view::{Frame, Palette};
+pub use walk::Step;
 pub use watch::{Watch, watch};
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(25);

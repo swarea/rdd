@@ -15,7 +15,8 @@ use super::preferences::{Preferences, Speed};
 use super::scene::Scene;
 use super::view::{Frame, Glyphs, Palette, clip, glyphs, visible};
 use super::{
-    Card, Dial, Exhibit, FRAME_INTERVAL, Fall, IDLE_POLL, Layout, Lead, Pool, Roll, Screen, Strip,
+    Card, Dial, Exhibit, FRAME_INTERVAL, Fall, IDLE_POLL, Layout, Lead, Pool, Roll, Screen, Step,
+    Strip,
 };
 use crate::interrupt::Interrupts;
 use crate::journal::{Follower, Instrument, Record, State};
@@ -399,6 +400,7 @@ fn arrange(record: &Record) -> Exhibit {
                 card: None,
                 dice: None,
                 board: None,
+                walk: None,
                 pool: None,
                 dial: Some(Dial {
                     title: title(&wheel.name),
@@ -474,6 +476,10 @@ fn arrange(record: &Record) -> Exhibit {
             });
             let (boards, reels): (Vec<_>, Vec<_>) =
                 reels.into_iter().partition(|item| item.fall().is_some());
+            // A recorded walk step replays only when it leads from where the
+            // walk stood to the selection; otherwise it is a plain reel.
+            let (walks, reels): (Vec<_>, Vec<_>) =
+                reels.into_iter().partition(|item| item.walk().is_some());
             // A capsule pool replays only a draw its recorded capsules allow.
             let capsule = |item: &crate::journal::Dimension| {
                 let left = item.weights.clone()?;
@@ -488,15 +494,31 @@ fn arrange(record: &Record) -> Exhibit {
             };
             let (pools, reels): (Vec<_>, Vec<_>) =
                 reels.into_iter().partition(|item| capsule(item).is_some());
-            let board = boards.first().map(|item| {
-                Fall::ordered(
-                    title(&item.name),
-                    None,
-                    false,
-                    item.labels.clone(),
-                    item.fall().unwrap_or_default(),
-                )
+            let walk = walks.first().and_then(|item| {
+                let (from, up) = item.walk()?;
+                Some(Step {
+                    title: title(&item.name),
+                    key: None,
+                    held: false,
+                    labels: item.labels.clone(),
+                    from,
+                    up,
+                    context: None,
+                })
             });
+            let boards: Vec<_> = boards.into_iter().chain(walks).collect();
+            let board = boards
+                .iter()
+                .find(|item| item.fall().is_some())
+                .map(|item| {
+                    Fall::ordered(
+                        title(&item.name),
+                        None,
+                        false,
+                        item.labels.clone(),
+                        item.fall().unwrap_or_default(),
+                    )
+                });
             let kinds = reels
                 .iter()
                 .map(|item| dimension(&item.name))
@@ -568,13 +590,18 @@ fn arrange(record: &Record) -> Exhibit {
             // An effort drawn for a held model names the model it joins.
             // A board alone in a narrow pane still names the model it joins:
             // a held one, or the one a leading instrument chose.
+            let joins = if strips.is_empty() {
+                record.selection.model.clone()
+            } else {
+                decided.map(|item| item.labels[item.selected].clone())
+            };
             let board = board.map(|mut fall| {
-                if strips.is_empty() {
-                    fall.context.clone_from(&record.selection.model);
-                } else if let Some(item) = decided {
-                    fall.context = Some(item.labels[item.selected].clone());
-                }
+                fall.context.clone_from(&joins);
                 fall
+            });
+            let walk = walk.map(|mut step| {
+                step.context = joins;
+                step
             });
             let card = decks.first().map(|deck| Card {
                 labels: deck.labels.clone(),
@@ -596,6 +623,7 @@ fn arrange(record: &Record) -> Exhibit {
                 card,
                 dice: None,
                 board,
+                walk,
             }
         }
     }
@@ -853,6 +881,73 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
 
     #[test]
+    fn a_recorded_walk_step_is_shown_only_when_it_led_to_the_selection() {
+        let mut record = Record::new("pi", Event::Request, State::Requested, Instrument::Reels);
+        record.selection.model = Some("fixture/m1".into());
+        record.dimensions.push(Reel {
+            name: "effort".into(),
+            labels: ["low", "medium", "high", "xhigh"].map(String::from).into(),
+            selected: 2,
+            path: Some("R".into()),
+            from: Some(1),
+            ..Reel::default()
+        });
+        let shown = exhibit(&record);
+        assert!(shown.board.is_none() && shown.strips.is_empty());
+        let step = shown.walk.as_ref().unwrap();
+        assert_eq!((step.from, step.up), (1, true));
+        // Alone in the pane, it names the model it joins.
+        assert_eq!(step.context.as_deref(), Some("fixture/m1"));
+        let scene = Scene::observed(shown);
+        let settled = scene
+            .frame(
+                (100, 30),
+                Some(scene.stop()),
+                "",
+                Layout::Auto,
+                Palette::plain(),
+            )
+            .lines
+            .join("\n");
+        assert!(settled.contains("high · up from medium · 1/2"), "{settled}");
+        // A step that does not lead to the selection is the plain draw.
+        for (path, from) in [
+            ("L", Some(1)),
+            ("R", Some(3)),
+            ("RR", Some(1)),
+            ("R", Some(9)),
+        ] {
+            record.dimensions[0].path = Some(path.into());
+            record.dimensions[0].from = from;
+            let shown = exhibit(&record);
+            assert!(
+                shown.walk.is_none() && shown.board.is_none(),
+                "{path} {from:?}"
+            );
+            assert_eq!(shown.strips.len(), 1);
+        }
+        // A blocked step at an end stays, and says so.
+        record.dimensions[0].selected = 3;
+        record.dimensions[0].path = Some("R".into());
+        record.dimensions[0].from = Some(3);
+        let scene = Scene::observed(exhibit(&record));
+        let settled = scene
+            .frame(
+                (100, 30),
+                Some(scene.stop()),
+                "",
+                Layout::Auto,
+                Palette::plain(),
+            )
+            .lines
+            .join("\n");
+        assert!(
+            settled.contains("xhigh · stays at the top · 1/2"),
+            "{settled}"
+        );
+    }
+
+    #[test]
     fn a_recorded_galton_path_is_shown_only_when_it_decided_the_selection() {
         let mut record = Record::new("codex", Event::Request, State::Requested, Instrument::Reels);
         record.dimensions.push(Reel {
@@ -862,6 +957,7 @@ mod tests {
             weights: None,
             total: None,
             path: Some("RLR".into()),
+            from: None,
             capsules: None,
         });
         let shown = exhibit(&record);
@@ -899,6 +995,7 @@ mod tests {
             weights,
             total: Some(6),
             path: None,
+            from: None,
             capsules,
         };
         record
@@ -911,6 +1008,7 @@ mod tests {
             weights: None,
             total: None,
             path: None,
+            from: None,
             capsules: None,
         });
         let shown = exhibit(&record);
@@ -959,6 +1057,7 @@ mod tests {
             weights: None,
             total: None,
             path: None,
+            from: None,
             capsules: None,
         });
         stage.observe(&first);
@@ -990,6 +1089,7 @@ mod tests {
                 weights: None,
                 total: None,
                 path: None,
+                from: None,
                 capsules: None,
             },
             Reel {
@@ -999,6 +1099,7 @@ mod tests {
                 weights: None,
                 total: None,
                 path: None,
+                from: None,
                 capsules: None,
             },
         ];
@@ -1010,6 +1111,7 @@ mod tests {
             weights: Some(vec![3, 1, 1]),
             total: None,
             path: None,
+            from: None,
             capsules: None,
         }];
         let exhibit = exhibit(&reels);

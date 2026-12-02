@@ -591,19 +591,25 @@ fn interview(
     }
 
     // How efforts are drawn.
-    let galton = fields.get("effort_policy").and_then(Value::as_str) == Some("galton");
+    const POLICIES: [&str; 3] = ["uniform", "galton", "walk"];
+    let current = fields
+        .get("effort_policy")
+        .and_then(Value::as_str)
+        .and_then(|name| POLICIES.iter().position(|policy| *policy == name))
+        .unwrap_or(0);
     let policy = ask.choose(
         "Choose efforts",
         &[
             "evenly",
             "on a Galton board, favoring the middle of each model's ordered efforts",
+            "by a walk, one level up or down from the model's last effort",
         ],
-        usize::from(galton),
+        current,
     )?;
     set(
         fields,
         "effort_policy",
-        (policy == 1).then(|| json!("galton")),
+        (policy > 0).then(|| json!(POLICIES[policy])),
     );
 
     // How long a draw lasts.

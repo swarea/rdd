@@ -880,8 +880,19 @@ impl Relay {
                                 .is_some_and(|choice| choice.id == model)
                         })
                 && let Ok(seed) = crate::entropy::random_seed()
-                && let (Some(index), fall) = catalog.draw_effort(candidate, seed)
+                // A walk continues from the effort last drawn for this model,
+                // which per-request draws move away from the held one.
+                && let from = thread
+                    .selected
+                    .as_ref()
+                    .filter(|(selected, _)| *selected == model)
+                    .and_then(|(_, effort)| effort.as_deref())
+                    .or(effort.as_deref())
+                    .and_then(|last| candidate.efforts.iter().position(|e| e.id == last))
+                && let (Some(index), fall) = catalog.draw_effort(candidate, seed, from)
             {
+                let walked = !fall.is_empty()
+                    && self.policy.effort_policy == crate::sample::EffortPolicy::Walk;
                 effort = Some(candidate.efforts[index].id.clone());
                 if candidate.efforts.len() > 1 {
                     record.state = State::Requested;
@@ -896,6 +907,7 @@ impl Relay {
                         weights: None,
                         total: None,
                         path: journal::path(&fall),
+                        from: from.filter(|_| walked),
                         capsules: None,
                     });
                 }
@@ -909,9 +921,28 @@ impl Relay {
             pending.sampled = true;
             return Some(message);
         }
-        let Some(draw) =
-            catalog.and_then(|catalog| catalog.sample(crate::entropy::random_seed().ok()?))
-        else {
+        // A walk continues from the settings last drawn in this thread when
+        // the same model comes up again.
+        let previous = thread.selected.clone();
+        let Some(draw) = catalog.and_then(|catalog| {
+            let prior = previous.as_ref().and_then(|(model, effort)| {
+                let key = catalog
+                    .agents
+                    .iter()
+                    .flat_map(|agent| &agent.models)
+                    .find(|candidate| candidate.choice.as_ref().is_some_and(|c| &c.id == model))?
+                    .key();
+                Some((key, effort.clone()?))
+            });
+            catalog.deal_after(
+                crate::entropy::random_seed().ok()?,
+                &[],
+                &[],
+                prior
+                    .as_ref()
+                    .map(|(model, effort)| crate::sample::Prior { model, effort }),
+            )
+        }) else {
             let _ = self.records.try_send(record);
             return None;
         };
@@ -1419,8 +1450,11 @@ fn resume_command(
     if policy.once {
         words.push("--once".to_owned());
     }
-    if policy.effort_policy == crate::sample::EffortPolicy::Galton {
-        words.extend(["--effort-policy".to_owned(), "galton".to_owned()]);
+    if policy.effort_policy != crate::sample::EffortPolicy::Uniform {
+        words.extend([
+            "--effort-policy".to_owned(),
+            policy.effort_policy.name().to_owned(),
+        ]);
     }
     if policy.effort_each {
         words.extend(["--effort-draws".to_owned(), "every_request".to_owned()]);
@@ -1920,6 +1954,43 @@ mod tests {
             efforts.insert(effort);
         }
         assert_eq!(efforts.len(), 2);
+    }
+
+    #[test]
+    fn a_codex_walk_steps_from_the_thread_previous_effort() {
+        for every in [Some(0), None] {
+            let policy = Policy {
+                every,
+                effort_each: every.is_some(),
+                effort_policy: crate::sample::EffortPolicy::Walk,
+                ..Policy::default()
+            };
+            let (mut bridge, receive) = ready(policy);
+            let mut previous = submit(&mut bridge, 10, ("native", "high"), true);
+            let _ = receive.try_recv();
+            let mut walked = 0;
+            for id in 11..60 {
+                let now = submit(&mut bridge, id, ("native", "high"), true);
+                let record = receive.try_recv().unwrap();
+                let effort = record
+                    .dimensions
+                    .iter()
+                    .find(|dimension| dimension.name == "effort")
+                    .unwrap();
+                if now.0 == previous.0 {
+                    // The same model: one coin step from where it stood.
+                    let from = ["low", "high"].iter().position(|e| *e == previous.1);
+                    assert_eq!(effort.from, from, "{every:?}");
+                    assert!(effort.walk().is_some(), "{effort:?}");
+                    walked += 1;
+                } else {
+                    // Another model starts from an even draw.
+                    assert!(effort.from.is_none() && effort.path.is_none());
+                }
+                previous = now;
+            }
+            assert!(walked > 10, "{every:?}");
+        }
     }
 
     #[test]

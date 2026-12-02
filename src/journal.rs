@@ -116,7 +116,7 @@ pub struct Roll {
 
 /// One presented dimension: its candidates in instrument order and the
 /// index that the draw selected.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dimension {
     pub name: String,
@@ -128,9 +128,13 @@ pub struct Dimension {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<usize>,
     /// For a Galton board: each bounce, `L` or `R`. The labels are its bins
-    /// in order, and the number of `R` is the selected bin.
+    /// in order, and the number of `R` is the selected bin. For a walk: its
+    /// one step, down (`L`) or up (`R`) from `from`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// For a walk: the candidate it stepped from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<usize>,
     /// For a capsule pool: each outcome's capsules in a full pool. `weights`
     /// then holds the capsules left before the draw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -141,6 +145,9 @@ impl Dimension {
     /// The recorded fall, only when it is consistent with the selection, so a
     /// presentation never shows a path that did not decide this outcome.
     pub fn fall(&self) -> Option<Vec<bool>> {
+        if self.from.is_some() {
+            return None;
+        }
         let path = self.path.as_deref()?;
         let fall = path
             .chars()
@@ -154,6 +161,23 @@ impl Dimension {
             && crate::galton::bin(&fall) == self.selected
             && fall.len() <= MAX_FALL)
             .then_some(fall)
+    }
+}
+
+impl Dimension {
+    /// The recorded walk step, `true` upward, only when it leads from `from`
+    /// to the selection, so a presentation never shows a move that did not
+    /// decide this outcome.
+    pub fn walk(&self) -> Option<(usize, bool)> {
+        let from = self.from?;
+        let up = match self.path.as_deref()? {
+            "L" => false,
+            "R" => true,
+            _ => return None,
+        };
+        let count = self.labels.len();
+        (count >= 2 && from < count && crate::sample::step(from, up, count) == self.selected)
+            .then_some((from, up))
     }
 }
 
@@ -318,6 +342,7 @@ pub fn dimensions(draw: &Draw<'_>) -> Vec<Dimension> {
             weights: None,
             total: None,
             path: path(&selection.fall),
+            from: selection.from,
             capsules: None,
         })
         .collect()
@@ -547,6 +572,7 @@ mod tests {
             weights: Some(vec![1, 2]),
             total: None,
             path: None,
+            from: None,
             capsules: None,
         });
         assert!(record.validate().is_ok());

@@ -55,9 +55,11 @@ Usage: rdd [spin] [OPTIONS]
   --attempts <N>   Allow 1 to 20 manual draws (default: 3)
   --layout <NAME>  Arrange reels automatically, stacked, or focused
   --strategy-wheel Present startup strategy separately on a wheel
-  --effort-policy <uniform|galton>
-                   Choose efforts evenly (default) or on a Galton board,
-                   which favors the middle of a model's ordered efforts
+  --effort-policy <uniform|galton|walk>
+                   Choose efforts evenly (default), on a Galton board,
+                   which favors the middle of a model's ordered efforts,
+                   or by a walk one level up or down from the effort last
+                   drawn for the same model in a session
   --replay <FILE>  Reproduce an earlier JSON preview
   --no-animation   Use immediate presentation
   --json           Write one result to stdout (spin, wheel, or run --dry-run),
@@ -317,7 +319,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
                     next(&mut args, "--effort-policy")?,
                     "policy",
                 )?)
-                .ok_or_else(|| invalid("--effort-policy takes uniform or galton"))?;
+                .ok_or_else(|| invalid("--effort-policy takes uniform, galton, or walk"))?;
             }
             "--replay" => options.replay = Some(next(&mut args, "--replay")?.into()),
             "--sectors" if wheel => sectors = Some(PathBuf::from(next(&mut args, "--sectors")?)),
@@ -728,7 +730,7 @@ fn parse_codex_live(mut args: impl Iterator<Item = OsString>) -> io::Result<Comm
                     next(&mut args, "--effort-policy")?,
                     "policy",
                 )?)
-                .ok_or_else(|| invalid("--effort-policy takes uniform or galton"))?;
+                .ok_or_else(|| invalid("--effort-policy takes uniform, galton, or walk"))?;
             }
             Some("--resume") if options.resume.is_none() => {
                 let resume = utf8(next(&mut args, "--resume")?, "session ID")?;
@@ -1009,11 +1011,7 @@ fn startup_draw<'a>(catalog: &'a Catalog, options: &Options) -> io::Result<Draw<
     {
         return Err(invalid(format!(
             "the saved draw used --effort-policy {}",
-            if replay.effort_policy == Some(sample::EffortPolicy::Galton) {
-                "galton"
-            } else {
-                "uniform"
-            }
+            replay.effort_policy.unwrap_or_default().name()
         )));
     }
     let seed = match &replay {

@@ -63,6 +63,14 @@ pub enum EffortPolicy {
     /// bounces, with probability C(n - 1, k) / 2^(n - 1). The middle is
     /// favored and the ends are rare; two candidates stay even.
     Galton,
+    /// A random walk: from the effort last drawn for the same model, a fair
+    /// coin steps one candidate down or up, and a step past either end stays
+    /// put. The transition matrix is symmetric, so in the long run every
+    /// candidate is equally likely, as with `Uniform`, but consecutive
+    /// requests move at most one level. Without a previous effort for the
+    /// model, the walk starts from a uniform draw, its stationary
+    /// distribution.
+    Walk,
 }
 
 impl EffortPolicy {
@@ -70,20 +78,72 @@ impl EffortPolicy {
         match text {
             "uniform" => Some(Self::Uniform),
             "galton" => Some(Self::Galton),
+            "walk" => Some(Self::Walk),
             _ => None,
         }
     }
 
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Uniform => "uniform",
+            Self::Galton => "galton",
+            Self::Walk => "walk",
+        }
+    }
+
+    /// Whether the policy reads meaning into the candidates' order.
+    pub fn ordered(self) -> bool {
+        self != Self::Uniform
+    }
+
     /// Choose among `count` ordered candidates. A Galton draw also returns
-    /// the ball's path, which is what decides it.
-    fn choose(self, rng: &mut ChaCha8Rng, count: usize) -> (Option<usize>, Vec<bool>) {
-        match (self, count) {
-            (Self::Galton, 2..) => {
+    /// the ball's path, and a walk from `from` the single step it took,
+    /// `true` upward; either is what decides the outcome.
+    fn choose(
+        self,
+        rng: &mut ChaCha8Rng,
+        count: usize,
+        from: Option<usize>,
+    ) -> (Option<usize>, Vec<bool>) {
+        match (self, count, from) {
+            (Self::Galton, 2.., _) => {
                 let path: Vec<bool> = (1..count).map(|_| rng.random::<bool>()).collect();
                 (Some(crate::galton::bin(&path)), path)
             }
+            (Self::Walk, 2.., Some(from)) if from < count => {
+                let up = rng.random::<bool>();
+                (Some(step(from, up, count)), vec![up])
+            }
             _ => (pick(rng, count), Vec::new()),
         }
+    }
+}
+
+/// Where a walk step from `from` among `count` candidates lands: one up or
+/// down, or `from` itself when that would leave the range.
+pub fn step(from: usize, up: bool, count: usize) -> usize {
+    if up {
+        (from + 1).min(count - 1)
+    } else {
+        from.saturating_sub(1)
+    }
+}
+
+/// The settings a walk continues from: a model, by its pool key, and the
+/// effort last drawn for it.
+#[derive(Clone, Copy, Debug)]
+pub struct Prior<'a> {
+    pub model: &'a str,
+    pub effort: &'a str,
+}
+
+impl Prior<'_> {
+    /// The previous effort's position among `model`'s efforts, when the walk
+    /// continues on that model and the effort is still a candidate.
+    pub fn position(&self, model: &Model) -> Option<usize> {
+        (model.key() == self.model)
+            .then(|| model.efforts.iter().position(|e| e.id == self.effort))
+            .flatten()
     }
 }
 
@@ -287,6 +347,8 @@ pub struct Selection<'a> {
     pub selected: usize,
     /// The Galton path that selected this candidate, if any.
     pub fall: Vec<bool>,
+    /// For a walk step: the candidate it started from.
+    pub from: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -296,8 +358,11 @@ pub struct Draw<'a> {
     agent: usize,
     model: usize,
     effort: Option<usize>,
-    /// The ball's path when a Galton board chose the effort.
+    /// The ball's path when a Galton board chose the effort, or the step a
+    /// walk took.
     fall: Vec<bool>,
+    /// The effort a walk stepped from.
+    from: Option<usize>,
     /// The effort a redraw excluded when it was the only dimension free to
     /// change, so the chance of this effort is conditional on avoiding it.
     excluded: Option<usize>,
@@ -350,6 +415,18 @@ impl Catalog {
     /// the draw equals `deal` for the same seed. The agent is chosen first
     /// and evenly, whatever its models' capsules.
     pub fn deal_models(&self, seed: u64, dealt: &[String], used: &[String]) -> Option<Draw<'_>> {
+        self.deal_after(seed, dealt, used, None)
+    }
+
+    /// Sample like `deal_models`. A walk steps from `prior` when the drawn
+    /// model is the one it names; otherwise the draw equals `deal_models`.
+    pub fn deal_after(
+        &self,
+        seed: u64,
+        dealt: &[String],
+        used: &[String],
+        prior: Option<Prior<'_>>,
+    ) -> Option<Draw<'_>> {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
         let agent = pick(&mut rng, self.agents.len())?;
         let models = &self.agents[agent].models;
@@ -360,9 +437,11 @@ impl Catalog {
         } else {
             draw_capsule(&mut rng, &self.models_left(agent, used))
         };
+        let from = prior.and_then(|prior| prior.position(&models[model]));
         let (effort, fall) = self
             .effort_policy
-            .choose(&mut rng, models[model].efforts.len());
+            .choose(&mut rng, models[model].efforts.len(), from);
+        let from = from.filter(|_| !fall.is_empty() && self.effort_policy == EffortPolicy::Walk);
         let strategy = self.pick_strategy(&mut rng, dealt);
         Some(Draw {
             catalog: self,
@@ -371,16 +450,24 @@ impl Catalog {
             model,
             effort,
             fall,
+            from,
             excluded: None,
             strategy,
             rerolls: Vec::new(),
         })
     }
 
-    /// Draw an effort for `model` alone, by this catalog's effort policy.
-    pub fn draw_effort(&self, model: &Model, seed: u64) -> (Option<usize>, Vec<bool>) {
+    /// Draw an effort for `model` alone, by this catalog's effort policy. A
+    /// walk steps from the effort at `from`.
+    pub fn draw_effort(
+        &self,
+        model: &Model,
+        seed: u64,
+        from: Option<usize>,
+    ) -> (Option<usize>, Vec<bool>) {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        self.effort_policy.choose(&mut rng, model.efforts.len())
+        self.effort_policy
+            .choose(&mut rng, model.efforts.len(), from)
     }
 
     /// The capsules of each of an agent's models left after `used`; without
@@ -442,8 +529,10 @@ impl Catalog {
         let mut digest = Sha256::new();
         digest.update(b"rdd/uniform-hierarchy/v2\0");
         // Uniform catalogs keep their earlier fingerprints.
-        if self.effort_policy == EffortPolicy::Galton {
-            digest.update(b"effort:galton/v1\0");
+        match self.effort_policy {
+            EffortPolicy::Uniform => {}
+            EffortPolicy::Galton => digest.update(b"effort:galton/v1\0"),
+            EffortPolicy::Walk => digest.update(b"effort:walk/v1\0"),
         }
         digest.update(serialized);
         // Built-in cards serialize exactly as the former constant did.
@@ -604,12 +693,18 @@ impl<'a> Draw<'a> {
             } else {
                 pick(&mut rng, models.len())?
             };
-            let (effort, fall) = if keep_effort {
-                (self.effort, self.fall.clone())
+            // A walk steps again from where it started, on the same model.
+            let from = self
+                .from
+                .filter(|_| agent == self.agent && model == self.model);
+            let (effort, fall, from) = if keep_effort {
+                (self.effort, self.fall.clone(), self.from)
             } else {
-                self.catalog
-                    .effort_policy
-                    .choose(&mut rng, models[model].efforts.len())
+                let (effort, fall) =
+                    self.catalog
+                        .effort_policy
+                        .choose(&mut rng, models[model].efforts.len(), from);
+                (effort, fall, from)
             };
             let strategy = if keep_strategy {
                 self.strategy
@@ -628,6 +723,7 @@ impl<'a> Draw<'a> {
                     model,
                     effort,
                     fall,
+                    from,
                     // With everything else held, the redraw avoided only the
                     // previous effort.
                     excluded: (keep_agent && keep_model && keep_strategy && !keep_effort)
@@ -654,6 +750,7 @@ impl<'a> Draw<'a> {
                     .collect(),
                 selected: self.agent,
                 fall: Vec::new(),
+                from: None,
             });
         }
         if self.agent().models.len() > 1 {
@@ -672,6 +769,7 @@ impl<'a> Draw<'a> {
                     .collect(),
                 selected: self.model,
                 fall: Vec::new(),
+                from: None,
             });
         }
         if let Some(effort) = self.effort
@@ -687,6 +785,7 @@ impl<'a> Draw<'a> {
                     .collect(),
                 selected: effort,
                 fall: self.fall.clone(),
+                from: self.from,
             });
         }
         dimensions.push(Selection {
@@ -699,6 +798,7 @@ impl<'a> Draw<'a> {
                 .collect(),
             selected: self.strategy,
             fall: Vec::new(),
+            from: None,
         });
         dimensions
     }
@@ -757,6 +857,119 @@ mod tests {
                     "{efforts} candidates, bin {k}: {count} vs {expected}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn walk_transitions_are_exact_and_leave_the_uniform_distribution_stationary() {
+        for count in 2..=7 {
+            // Each step is one fair coin, so a transition's chance is the
+            // number of coin faces leading to it, out of two.
+            let mut matrix = vec![vec![0u32; count]; count];
+            for (from, row) in matrix.iter_mut().enumerate() {
+                for up in [false, true] {
+                    let to = step(from, up, count);
+                    assert!(to.abs_diff(from) <= 1);
+                    row[to] += 1;
+                }
+            }
+            for row in 0..count {
+                // A row sums to the two faces; a column does too, so the matrix
+                // is doubly stochastic and the uniform distribution stationary.
+                assert_eq!(matrix[row].iter().sum::<u32>(), 2);
+                assert_eq!((0..count).map(|from| matrix[from][row]).sum::<u32>(), 2);
+                // Only the ends can stay, with chance 1/2.
+                let stays = matrix[row][row];
+                assert_eq!(stays, u32::from(row == 0 || row == count - 1));
+            }
+            // An effort repeats with chance 1/n under the stationary
+            // distribution, as with independent uniform draws.
+            let repeats: u32 = (0..count).map(|state| matrix[state][state]).sum();
+            assert_eq!(
+                f64::from(repeats) / (2.0 * count as f64),
+                1.0 / count as f64
+            );
+        }
+    }
+
+    #[test]
+    fn a_walk_steps_from_the_previous_effort_of_the_same_model_only() {
+        let mut catalog = ladder(4);
+        catalog.effort_policy = EffortPolicy::Walk;
+        let model = &catalog.agents[0].models[0];
+        for from in 0..4 {
+            let mut landed = [0u32; 4];
+            for seed in 0..400 {
+                let (effort, path) = catalog.draw_effort(model, seed, Some(from));
+                let effort = effort.unwrap();
+                assert_eq!(path.len(), 1);
+                assert_eq!(effort, step(from, path[0], 4));
+                landed[effort] += 1;
+            }
+            // Both directions occur, and nothing further than one level.
+            for (to, &count) in landed.iter().enumerate() {
+                let reachable = to == step(from, false, 4) || to == step(from, true, 4);
+                assert_eq!(count > 0, reachable, "from {from} to {to}: {landed:?}");
+            }
+        }
+        let prior = Prior {
+            model: "m",
+            effort: "e2",
+        };
+        for seed in 0..200 {
+            let draw = catalog.deal_after(seed, &[], &[], Some(prior)).unwrap();
+            assert_eq!(draw.from, Some(2));
+            assert_eq!(draw.effort, Some(step(2, draw.fall[0], 4)));
+            let dimension = crate::journal::dimensions(&draw)
+                .into_iter()
+                .find(|dimension| dimension.name == "effort")
+                .unwrap();
+            assert_eq!(dimension.walk(), Some((2, draw.fall[0])));
+            // A walk step is never mistaken for a one-row board.
+            assert!(dimension.fall().is_none());
+        }
+        // Another model, or an effort no longer offered, starts the walk
+        // from its stationary distribution: the uniform draw, seed for seed.
+        let mut uniform = ladder(4);
+        uniform.effort_policy = EffortPolicy::Uniform;
+        for prior in [
+            Prior {
+                model: "other",
+                effort: "e2",
+            },
+            Prior {
+                model: "m",
+                effort: "gone",
+            },
+        ] {
+            for seed in 0..200 {
+                let walk = catalog.deal_after(seed, &[], &[], Some(prior)).unwrap();
+                let even = uniform.sample(seed).unwrap();
+                assert_eq!((walk.effort, walk.from), (even.effort, None));
+                assert!(walk.fall.is_empty());
+            }
+        }
+        assert_ne!(catalog.fingerprint(), uniform.fingerprint());
+        assert_ne!(catalog.fingerprint(), ladder(4).fingerprint());
+    }
+
+    #[test]
+    fn a_walk_redraw_steps_again_from_where_it_started() {
+        let mut catalog = ladder(5);
+        catalog.effort_policy = EffortPolicy::Walk;
+        let prior = Prior {
+            model: "m",
+            effort: "e2",
+        };
+        for seed in 0..200 {
+            let draw = catalog.deal_after(seed, &[], &[], Some(prior)).unwrap();
+            let redraw = draw
+                .redraw(&[Dimension::Model, Dimension::Strategy])
+                .unwrap();
+            // From the middle, the only other proposal is the other neighbor.
+            assert_eq!(redraw.from, Some(2));
+            assert_eq!(redraw.effort.unwrap().abs_diff(2), 1);
+            assert_ne!(redraw.effort, draw.effort);
         }
     }
 

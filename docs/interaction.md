@@ -177,6 +177,37 @@ well, it reports the base chance and says that the redraw conditioned
 it. Paths up to 64 bounces are recorded and replayed; a board taller
 than the pane shows its path and result on one line.
 
+### Walk efforts
+
+`--effort-policy walk`, or `"effort_policy": "walk"` in a profile, makes
+a model's effort a random walk over its ordered efforts. Each request
+tosses a fair coin: the effort moves one level down or up from the effort
+last drawn for the same model in that session, and a step past either
+end stays there. Where there is no such effort, at a session's first
+request, after a different model was drawn, or when the previous effort
+is no longer offered, the walk starts from an even draw.
+
+Over a long session every effort is used equally often, exactly as with
+`uniform`, and an effort repeats the previous one with the same chance,
+1/n among n efforts. What changes is the sequence: the walk never jumps
+two or more levels, so efforts drift rather than scatter. Among four
+efforts, consecutive requests have correlation 7/10 instead of 0, and
+eight requests reach both the lowest and the highest effort with
+probability 0.34 instead of 0.80. `scripts/effort-sequences.py` prints
+these values exactly for any number of efforts and requests, and
+measures them from RDD's own sampler.
+
+The order is the agent's, as for Galton efforts, and an OpenCode profile
+lists each model's `efforts` in the order to walk. A held model with
+`effort_draws: every_request` walks at each request; a held effort does
+not move. A native effort change is not a step of the walk, which
+continues from the effort RDD last drew. Claude Code's subagent hook keeps
+no state between launches, so subagents start from an even draw. The
+journal records where the walk stood and the coin's face, and `rdd
+watch` replays them: the coin spins above the previous effort, then the
+marker moves one place or bumps against the end. A recorded step that
+does not lead to the recorded effort is shown as a plain reel.
+
 ## Strategy cards and decks
 
 Pi and OpenCode profiles can replace the six built-in strategies with your
