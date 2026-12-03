@@ -318,6 +318,34 @@ fn request_scope_and_native_effort_limit_apply_before_the_hold() {
         })),
         Value::Null
     );
+
+    fs::write(
+        &profile,
+        r#"{"models":[{"model":"gateway/sonnet","efforts":["low","medium","max"]}],
+        "draw_every_requests":0,"effort_every_requests":2}"#,
+    )
+    .unwrap();
+    let mut held = json!({
+        "force":true,
+        "max_effort":"medium",
+        "requests_since":7,
+        "effort_requests_since":1,
+        "retained":{"model":"gateway/sonnet","effort":"low"}
+    });
+    assert_eq!(request(held.clone()), Value::Null);
+    held["effort_requests_since"] = json!(2);
+    let scheduled = request(held.clone());
+    assert_eq!(scheduled["held"], true);
+    assert_eq!(
+        scheduled["dimensions"][0]["labels"],
+        json!(["low", "medium"])
+    );
+
+    held["effort_requests_since"] = json!(1);
+    held["retained"]["effort"] = json!("max");
+    let capped = request(held);
+    assert_eq!(capped["held"], true);
+    assert_eq!(capped["dimensions"][0]["labels"], json!(["low", "medium"]));
 }
 
 #[test]

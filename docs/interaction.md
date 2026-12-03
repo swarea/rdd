@@ -205,15 +205,30 @@ these values exactly for any number of efforts and requests, and
 measures them from RDD's own sampler.
 
 The order is the agent's, as for Galton efforts, and an OpenCode profile
-lists each model's `efforts` in the order to walk. A held model with
-`effort_draws: every_request` walks at each request; a held effort does
-not move. A native effort change is not a step of the walk, which
-continues from the effort RDD last drew. Claude Code's subagent hook keeps
+lists each model's `efforts` in the order to walk. Each new effort draw
+walks one step from the previous applied effort for the same model.
+Native changes leave the walk's position alone. Claude Code's subagent hook keeps
 no state between launches, so subagents start from an even draw. The
 journal records where the walk stood and the coin's face, and `rdd
 watch` replays them: the coin spins above the previous effort, then the
 marker moves one place or bumps against the end. A recorded step that
 does not lead to the recorded effort is shown as a plain reel.
+
+### Separate effort commitments
+
+Effort normally holds with the model. Set `"effort_every_requests": 2`
+to keep each effort for two requests while a model is held. This is
+Pi's thinking level, OpenCode's variant, and Claude Code or Codex effort.
+`"effort_draws": "every_request"` is the one-request shortcut. Use one
+field or the other.
+
+For example, `draw_every_requests: 5`, `effort_every_requests: 2`, and
+`strategy_every_requests: 3` draw effort on requests 1, 3, and 5, and
+strategy on 1 and 4. A model draw on 6 starts both commitments again,
+even if the same model comes up. The next card comes from the existing
+deck cycle. A change in the available efforts can end an effort hold
+early. If a native selection overrides a proposed effort, the proposal
+does not become the next walk's starting point.
 
 ## Random lifetimes
 
@@ -231,8 +246,8 @@ The roll happens only at a request boundary, never inside a request, tool
 call, or approval, and a draw the agent no longer offers is replaced
 without one. A redraw is a new draw, so it can land on the same model; a
 model pool takes a capsule only for a model draw actually applied, as
-before, and the gate alone takes none. `effort_draws` and `strategy_draws`
-still decide what a kept draw changes at each request. `0` for
+before, and the gate alone takes none. A keep still allows either
+independent cadence to draw at its usual request boundary. `0` for
 `draw_every_requests` holds a draw for the whole session and cannot be
 combined with a redraw chance. The journal records each roll, and `rdd
 watch` shows the die first, alone when it kept the draw and before the

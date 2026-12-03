@@ -73,6 +73,7 @@ pub struct Profile {
     strategy_every_requests: Option<u32>,
     /// Whether a held model also keeps its effort.
     effort_draws: Lifetime,
+    effort_every_requests: Option<u32>,
     /// Once a draw's fixed hold has lapsed, the chance in percent that each
     /// later request redraws it rather than keeping it.
     redraw_chance: Option<u8>,
@@ -130,9 +131,15 @@ impl Profile {
         if let Some(strategies) = &profile.strategies {
             crate::integrate::check_strategies(strategies)?;
         }
-        crate::integrate::check_strategy_cadence(
+        crate::integrate::check_cadence(
+            "strategy",
             profile.strategy_draws,
             profile.strategy_every_requests,
+        )?;
+        crate::integrate::check_cadence(
+            "effort",
+            profile.effort_draws,
+            profile.effort_every_requests,
         )?;
         if !profile.request_strategies
             && (profile.strategies.is_some()
@@ -260,6 +267,13 @@ impl Profile {
         }
         if !holds.is_empty() && self.effort_draws == Lifetime::EveryRequest {
             holds.push_str("Its effort is drawn again for every request. ");
+        }
+        if !holds.is_empty()
+            && let Some(interval) = self.effort_every_requests
+        {
+            holds.push_str(&format!(
+                "Its effort is drawn again after {interval} requests. "
+            ));
         }
         if !holds.is_empty()
             && self.request_strategies
@@ -553,6 +567,7 @@ struct Request {
     max_effort: Option<String>,
     requests_since: Option<u32>,
     strategy_requests_since: Option<u32>,
+    effort_requests_since: Option<u32>,
     elapsed_seconds: Option<f64>,
     retained: Option<Retained>,
     /// The module can send guidance with this request.
@@ -594,10 +609,17 @@ pub fn draw_request(profile: &Path, session_policy: bool, named: bool) -> io::Re
         pool = pool.cap(limit)?;
     }
     let wants_strategy = request.strategy && profile.request_strategies;
-    let effort_each = profile.effort_draws == Lifetime::EveryRequest;
-    // A per-request effort needs only the model to stay authorized.
+    let effort_due = crate::integrate::draw_due(
+        profile.effort_draws,
+        profile.effort_every_requests,
+        request.effort_requests_since,
+    );
+    let independent_effort =
+        profile.effort_draws == Lifetime::EveryRequest || profile.effort_every_requests.is_some();
+    // An independent effort can be replaced early if the host no longer
+    // authorizes it for the held model.
     let authorized = request.retained.as_ref().is_some_and(|held| {
-        if effort_each {
+        if independent_effort {
             pool.offers(&held.model)
         } else {
             pool.authorizes(&held.model, &held.effort)
@@ -626,7 +648,7 @@ pub fn draw_request(profile: &Path, session_policy: bool, named: bool) -> io::Re
         let mut answer = json!({ "held": true });
         let mut dimensions: Vec<crate::journal::Dimension> = gate.take().into_iter().collect();
         // The model stays; its effort is drawn again among those it offers.
-        if effort_each
+        if (effort_due || independent_effort && !pool.authorizes(&held.model, &held.effort))
             && let Some((effort, dimension)) = pool.draw_effort(
                 &held.model,
                 crate::entropy::random_seed()?,
@@ -645,7 +667,7 @@ pub fn draw_request(profile: &Path, session_policy: bool, named: bool) -> io::Re
                 .strategy
                 .as_ref()
                 .filter(|_| {
-                    !crate::integrate::strategy_due(
+                    !crate::integrate::draw_due(
                         profile.strategy_draws,
                         profile.strategy_every_requests,
                         request.strategy_requests_since,

@@ -15,8 +15,8 @@ type Decision = {
 };
 
 type Settings = { model: string; effort?: string | number };
-type Held = { decision: Decision; time: number; requests: number; strategyAt: number; native?: Settings };
-/** The sampler keeps the model and effort and supplies the strategy. */
+type Held = { decision: Decision; time: number; requests: number; effortAt: number; strategyAt: number; native?: Settings };
+/** The sampler kept the model and may supply a new effort or strategy. */
 type Kept = {
   held: true;
   /** A new effort for the held model, drawn for this request. */
@@ -28,6 +28,8 @@ type Kept = {
 };
 type Turn = {
   held: Held;
+  /** The walk origin and cadence to retain if a new effort is overridden. */
+  priorEffort?: { effort: Decision["effort"]; at: number };
   fresh: boolean;
   /** A card was dealt for this request although the model is held. */
   card?: boolean;
@@ -155,6 +157,7 @@ function decide(s: State, $: Context, strategy: boolean, alive: () => boolean) {
             force: activation !== "default",
             max_effort: typeof maximum === "string" ? maximum : undefined,
             requests_since: previous?.requests,
+            effort_requests_since: previous ? previous.requests - previous.effortAt + 1 : undefined,
             strategy_requests_since: previous ? previous.requests - previous.strategyAt + 1 : undefined,
             elapsed_seconds: previous ? Math.max(0, Date.now() - previous.time) / 1000 : undefined,
             retained: previous ? {
@@ -176,6 +179,7 @@ function decide(s: State, $: Context, strategy: boolean, alive: () => boolean) {
       if (answer === null || "held" in answer) {
         if (!previous) throw new Error("sampler held a draw that this session does not have");
         const card = answer?.dimensions !== undefined;
+        const newEffort = answer?.effort !== undefined;
         const decision: Decision = answer === null ? previous.decision : {
           ...previous.decision,
           ...("effort" in answer ? { effort: answer.effort ?? null } : {}),
@@ -186,12 +190,14 @@ function decide(s: State, $: Context, strategy: boolean, alive: () => boolean) {
         return {
           held: {
             ...previous, decision, requests: previous.requests + 1,
+            effortAt: newEffort ? previous.requests + 1 : previous.effortAt,
             strategyAt: answer?.seed !== undefined ? previous.requests + 1 : previous.strategyAt,
           },
           fresh: false, card, dealt: answer?.dealt,
+          ...(newEffort ? { priorEffort: { effort: previous.decision.effort, at: previous.effortAt } } : {}),
         };
       }
-      return { held: { decision: answer, time: Date.now(), requests: 1, strategyAt: 1 }, fresh: true, dealt: answer.dealt };
+      return { held: { decision: answer, time: Date.now(), requests: 1, effortAt: 1, strategyAt: 1 }, fresh: true, dealt: answer.dealt };
     } catch (error) {
       if (alive()) {
         $.ui.status(`RDD unmanaged · ${error instanceof Error ? error.message : "sampler unavailable"}`);
@@ -345,7 +351,6 @@ export const register: Register = (on) => {
     if (first) {
       turn.baseline = { model: e.model, effort: e.effort };
       if (turn.fresh) turn.held.native = turn.baseline;
-      s.held = turn.held;
       // A card is played once its guidance reaches a model request.
       if (turn.guided && turn.dealt) s.dealt = turn.dealt;
     }
@@ -355,13 +360,26 @@ export const register: Register = (on) => {
       && (baseline.model !== original.model || baseline.effort !== original.effort);
     // If the host changes the input model mid-turn, leave that path to it.
     const native = overridden || e.model !== baseline.model;
+    if (first) {
+      const prior = turn.priorEffort;
+      if (native && prior) {
+        // An unapplied effort cannot become the next walk's starting point.
+        turn.held.effortAt = prior.at;
+        turn.held.decision = { ...decision, effort: prior.effort };
+      }
+      s.held = turn.held;
+    }
     if (first || (native && !turn.overridden)) {
       // A renewal gate alone kept the draw; nothing new was requested.
       const gateOnly = !turn.fresh && turn.card === true && (decision.dimensions ?? [])
         .every((dimension) => (dimension as { name?: string }).name === "renewal");
       const state = native ? "overridden"
         : turn.fresh || (turn.card && !gateOnly) ? "requested" : "held";
-      const shown = state === "held" && !gateOnly ? { ...decision, dimensions: undefined } : decision;
+      const shown = native ? {
+        ...decision,
+        model: e.model,
+        effort: typeof e.effort === "string" ? e.effort as Decision["effort"] : null,
+      } : state === "held" && !gateOnly ? { ...decision, dimensions: undefined } : decision;
       $.ui.status(native ? "RDD · native override"
         : `RDD · ${turn.fresh ? "" : "held · "}${decision.model}${decision.effort ? ` · ${decision.effort}` : ""}`);
       record(() => $.session.id(), (stdin) =>

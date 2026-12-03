@@ -24,7 +24,7 @@ type Decision = {
   redraw_after_seconds?: number;
 };
 
-/** The sampler kept the model and effort and supplies the strategy. */
+/** The sampler kept the model and may supply a new variant or strategy. */
 type Kept = {
   held: true;
   /** A new variant for the held model, drawn for this request. */
@@ -38,7 +38,7 @@ type Kept = {
 };
 
 // `requests` counts the independent requests that have used the draw.
-type Commitment = { decision: Decision; time: number; requests: number; strategyAt: number };
+type Commitment = { decision: Decision; time: number; requests: number; effortAt: number; strategyAt: number };
 
 type Catalog = { provider: string; model: string; efforts: string[] };
 
@@ -246,7 +246,7 @@ export default {
       }
       if (request !== undefined && active.get(sessionID) !== request) return;
       if (!same(session.model, decision)) throw new Error("OpenCode reports different settings");
-      commitments.set(sessionID, { decision, time: performance.now(), requests: 1, strategyAt: 1 });
+      commitments.set(sessionID, { decision, time: performance.now(), requests: 1, effortAt: 1, strategyAt: 1 });
       // A card counts as dealt, and a model capsule as taken, only once
       // OpenCode confirms the drawn settings.
       dealt.set(sessionID, decision.dealt ?? []);
@@ -317,6 +317,7 @@ export default {
         const answer = await sample(sessionID, session, {
           elapsed_seconds: held ? (performance.now() - held.time) / 1000 : null,
           requests_since: held ? held.requests : null,
+          effort_requests_since: held ? held.requests - held.effortAt + 1 : null,
           strategy_requests_since: held ? held.requests - held.strategyAt + 1 : null,
           retained: held
             ? {
@@ -337,8 +338,7 @@ export default {
           if (!held) throw new Error("sampler held a draw that this session does not have");
           held.requests += 1;
           const native = !same(session.model, held.decision);
-          // The model and effort stay; the strategy is the held card with its
-          // current guidance, or a new card for this request.
+          // The model stays, with either held or newly drawn variant and strategy.
           const card = answer?.dimensions !== undefined && !native;
           if (answer) {
             // A native choice since the draw keeps its variant.
@@ -358,6 +358,7 @@ export default {
               ...(answer.strategy !== undefined && answer.guidance !== undefined
                 ? { strategy: answer.strategy, guidance: answer.guidance } : {}),
             };
+            if (effort !== undefined) held.effortAt = held.requests;
             // A card sent with the request is played, override or not.
             if (answer.dealt) dealt.set(sessionID, answer.dealt);
             if (answer.seed !== undefined) held.strategyAt = held.requests;

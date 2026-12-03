@@ -41,7 +41,7 @@ type Decision = {
   models_used?: string[];
 };
 
-/** The sampler kept the model and effort and supplies the strategy. */
+/** The sampler kept the model and may supply a new effort or strategy. */
 type Kept = {
   held: true;
   /** A new thinking level for the held model, drawn for this request. */
@@ -65,6 +65,7 @@ type Commitment = {
   time: number;
   // Independent requests that have used this draw.
   requests: number;
+  effortAt: number;
   strategyAt: number;
   state: State;
   // A native model or thinking selection changed the settings since the draw.
@@ -367,7 +368,7 @@ export default function rdd(pi: ExtensionAPI) {
       }
       return;
     }
-    commitment = { decision, time: performance.now(), requests: 1, strategyAt: 1, state: "committed", selected: false, mismatch: false };
+    commitment = { decision, time: performance.now(), requests: 1, effortAt: 1, strategyAt: 1, state: "committed", selected: false, mismatch: false };
     if (restoring) restore = previous;
     dealt = decision.dealt ?? [];
     modelsUsed = decision.models_used ?? [];
@@ -430,6 +431,7 @@ export default function rdd(pi: ExtensionAPI) {
         models: available.map(catalogEntry),
         elapsed_seconds: commitment ? (performance.now() - commitment.time) / 1000 : null,
         requests_since: commitment ? commitment.requests : null,
+        effort_requests_since: commitment ? commitment.requests - commitment.effortAt + 1 : null,
         strategy_requests_since: commitment ? commitment.requests - commitment.strategyAt + 1 : null,
         retained: held
           ? { provider: held.provider, model: held.model, effort: held.effort, strategy: held.strategy }
@@ -467,17 +469,17 @@ export default function rdd(pi: ExtensionAPI) {
           const restoring = commitment;
           commitment = undefined;
           // A newly drawn level replaces the held one, which may be gone.
-          await apply(ctx, kept?.effort !== undefined
-            ? { ...restoring.decision, effort: kept.effort } : restoring.decision, available);
+          const decision = kept?.effort !== undefined
+            ? { ...restoring.decision, effort: kept.effort } : restoring.decision;
+          await apply(ctx, decision, available);
           if (requestHistory !== history || ctx.signal?.aborted) return;
-          commitment = { ...restoring, state: "retained" };
+          commitment = { ...restoring, decision, state: "retained" };
         }
         commitment.mismatch = false;
       } else {
         throw new Error("sampler held a draw that this session does not have");
       }
-      // The model and effort stay; the strategy is the held card with its
-      // current guidance, or a new card for this request.
+      // The model stays, with either held or newly drawn effort and strategy.
       const card = kept?.dimensions !== undefined && commitment.state !== "overridden";
       if (kept) {
         // A native choice since the draw keeps its level.
@@ -492,6 +494,7 @@ export default function rdd(pi: ExtensionAPI) {
           ...(kept.strategy !== undefined && kept.guidance !== undefined
             ? { strategy: kept.strategy, guidance: kept.guidance } : {}),
         };
+        if (effort !== undefined) commitment.effortAt = commitment.requests;
         // A card sent with the request is played, override or not.
         if (kept.dealt) dealt = kept.dealt;
         if (kept.seed !== undefined) commitment.strategyAt = commitment.requests;
