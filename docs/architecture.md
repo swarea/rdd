@@ -30,7 +30,7 @@ flowchart LR
 | Commitment | The accepted draw stays binding until the next authorized boundary, for a fixed hold or, with a redraw chance, until a renewal gate at a request boundary redraws it. Extensions and codex-live keep it per session with its time, request count, dealt cards, and pool; a pool capsule or a walk's starting effort changes only when the host accepts the draw, never for a rejected or cancelled proposal. | `integrations/*.ts`, `integrate.rs`, `agent/codex_live.rs` |
 | Application | `rdd run` passes native launch options and replaces its process with the agent. Pi and OpenCode apply settings through their own setters and read them back. Claude Code hooks patch the Agent tool input or return advisory context. Permissions and approvals stay with the host. | `agent/mod.rs`, `integrations/`, `hook/` |
 | Lifecycle intervention | The recovery hook draws after an eligible failed build or test, with a per-session cooldown and limit. The OpenCode plugin can redraw a long request at the next tool boundary. | `hook.rs`, `integrations/opencode.ts` |
-| Recording | Each committed outcome is appended to a bounded local journal with its candidates, selected index, identifiers, and state, and with what decided it: a Galton path, a walk's start and coin, a pool's capsules, or a renewal gate's face. A gate that kept the draw is a held record. Prompts and task content are never recorded. | `journal.rs` |
+| Recording | Each committed outcome is appended to a bounded local journal with its candidates, selected index, identifiers, and state, and with what decided it: a Galton path, a walk's start and coin, a pool's capsules, or a renewal gate's face. A gate that keeps the draw with no fresh dimension produces a held record. Prompts and task content are never recorded. | `journal.rs` |
 | Presentation | Reels, the wheel, the deck, dice, the Galton board, capsule pools, the walk's coin and track, and the renewal die render from presentation data into frames, and the screen writes only the rows that changed, with autowrap off so a line drawn wider than measured cannot spill into the next row. Per-user preferences choose color, glyphs, motion, and legends without reaching the draw. The observer builds the same instruments from journal records and gives each session a lane. | `terminal/`, `dice.rs`, `galton.rs` |
 
 ## Boundaries and identity
@@ -66,7 +66,9 @@ against the currently authorized pool before it is reused.
 The Codex relay owns the App Server process and two local sockets. It sees
 thread state and provider IDs on the native session connection, uses
 separate request IDs for inventory queries, and forwards ordinary RPC
-messages in order per direction.
+messages in order per direction. A profile supplies the authorization for
+the life of the bridge. The model and reasoning effort can have separate
+holds, each advanced by accepted requests.
 
 ## Randomness and replay
 
