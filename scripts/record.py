@@ -38,6 +38,7 @@ SCENES = {
     "composition": "renewal-walk-and-deck",
     "recovery": "recovery",
     "watch": ["watch"],
+    "waiting": ["watch"],
 }
 PROFILES = {
     "desktop": (72, 18, "unicode", "nord"),
@@ -277,7 +278,7 @@ def main():
                            RDD_STATE_DIR=str(args.state_dir.resolve() if name == "watch" else root),
                            RDD_JOURNAL="off")
                 env.pop("NO_COLOR", None)
-                endpoint = "watch" if name == "watch" else "exit"
+                endpoint = {"watch": "watch", "waiting": "still"}.get(name, "exit")
                 if isinstance(command, str):
                     command = ["presentation", "--preview", "--example", command]
                     endpoint = "still" if still else "preview"

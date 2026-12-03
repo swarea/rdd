@@ -34,6 +34,9 @@ introduced it.
 
 ### Changed
 
+- Narrow observer history keeps the decision visible beside a shorter
+  host and state label. Enter opens the settings of a held or native
+  decision as well as replaying an instrument when there is one.
 - Strategy cards slide out of an overlapping stack and turn face up.
   Six-sided dice show pips, capsule draws move to a separate socket,
   and roomy compositions retain the result of the gate that preceded them.

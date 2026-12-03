@@ -62,6 +62,8 @@ For native captures, point `watch` recording at the same scratch
 python3 scripts/record.py watch --state-dir /path/to/scratch/journal --seconds 20
 ```
 
+Use the `waiting` scene to capture the observer before its first decision.
+
 For both panes in one capture, record a split terminal with asciinema
 in v2 format and render it with
 `python3 scripts/record.py --from-cast session.cast --format both`.
