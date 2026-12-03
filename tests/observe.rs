@@ -132,28 +132,49 @@ fn hooks_record_the_presented_decision_without_task_content() {
 #[test]
 fn integrations_submit_validated_records_concurrently() {
     let state = tempfile::tempdir().unwrap();
-    let children = (0..16)
-        .map(|index| {
-            let mut child = rdd(state.path())
+    let mut children = (0..16)
+        .map(|_| {
+            rdd(state.path())
                 .arg("__record")
                 .stdin(Stdio::piped())
+                .stderr(Stdio::piped())
                 .spawn()
-                .unwrap();
-            let record = pi_record(&format!("session-{index}"));
-            child
-                .stdin
-                .take()
                 .unwrap()
-                .write_all(record.to_string().as_bytes())
-                .unwrap();
-            child
         })
         .collect::<Vec<_>>();
-    for mut child in children {
-        assert!(child.wait().unwrap().success());
+    for (index, child) in children.iter_mut().enumerate() {
+        let record = pi_record(&format!("session-{index}"));
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(record.to_string().as_bytes())
+            .unwrap();
     }
+    let failures = children
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, child)| {
+            let output = child.wait_with_output().unwrap();
+            (!output.status.success()).then(|| {
+                format!(
+                    "session-{index} ({}): {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
     let records = journal(state.path());
-    assert_eq!(records.len(), 16);
+    let mut sessions = records
+        .iter()
+        .map(|record| record["session"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    sessions.sort_unstable();
+    let mut expected = (0..16).map(|i| format!("session-{i}")).collect::<Vec<_>>();
+    expected.sort_unstable();
+    assert_eq!(sessions, expected);
     assert!(
         records
             .iter()
@@ -169,6 +190,49 @@ fn integrations_submit_validated_records_concurrently() {
     command.arg("__record").env("RDD_JOURNAL", "off");
     assert!(send(command, &pi_record("session-y")).status.success());
     assert_eq!(journal(state.path()).len(), 16);
+}
+
+#[test]
+fn integrations_report_sustained_contention_and_can_record_after_release() {
+    use fs4::fs_std::FileExt;
+    use std::fs::File;
+    use std::time::{Duration, Instant};
+
+    let state = tempfile::tempdir().unwrap();
+    let lock = File::create(state.path().join("decisions.lock")).unwrap();
+    FileExt::lock_exclusive(&lock).unwrap();
+    let start = Instant::now();
+    let mut command = rdd(state.path());
+    command.arg("__record");
+    let output = send(command, &pi_record("contended"));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("journal lock remained busy"),
+        "{output:?}"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(start.elapsed() >= Duration::from_millis(750));
+    assert!(journal(state.path()).is_empty());
+
+    FileExt::unlock(&lock).unwrap();
+    let mut command = rdd(state.path());
+    command.arg("__record");
+    let output = send(command, &pi_record("recovered"));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(journal(state.path())[0]["session"], "recovered");
+}
+
+#[test]
+fn integrations_report_an_unavailable_journal_lock() {
+    let state = tempfile::tempdir().unwrap();
+    std::fs::create_dir(state.path().join("decisions.lock")).unwrap();
+    let mut command = rdd(state.path());
+    command.arg("__record");
+    let output = send(command, &pi_record("unavailable"));
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("could not open journal lock"),
+        "{output:?}"
+    );
 }
 
 #[test]

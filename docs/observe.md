@@ -93,6 +93,7 @@ selected identifiers, and the seed and fingerprint when available. Prompts,
 task text, tool content, and credentials are not recorded. The file is
 replaced by a fresh one after 256 KiB, keeping one previous file.
 
-Producers write under a short lock and wait up to about 300 ms for it.
-If the lock stays busy or the directory is unavailable, the record is
-dropped and the request continues.
+Producers wait up to 750 ms for the journal lock. If recording fails, the
+agent request continues. Treat journal counts as observed decisions when
+analyzing an experiment. Compare them with the expected request count
+or provider observations when completeness matters.

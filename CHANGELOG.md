@@ -8,6 +8,10 @@ introduced it.
 
 ### Fixed
 
+- Concurrent integrations get a bounded journal lock wait and report
+  submission failures internally while the agent request proceeds.
+  An interrupted append leaves later records readable, and an active
+  observer can finish reading the previous journal after rotation.
 - History replay leaves live observer lanes and queued decisions intact.
   Lane headings stay in place as instruments change.
 - The terminal no longer keeps residue from earlier frames. A line a
