@@ -17,6 +17,7 @@ pub struct Preferences {
     pub speed: Speed,
     pub settle_ms: Option<u16>,
     glyphs: Glyphs,
+    ambiguous_width: AmbiguousWidth,
     hints: bool,
     headings: Headings,
 }
@@ -71,6 +72,7 @@ impl Default for Preferences {
             speed: Speed::default(),
             settle_ms: None,
             glyphs: Glyphs::default(),
+            ambiguous_width: AmbiguousWidth::default(),
             hints: true,
             headings: Headings::default(),
         }
@@ -182,6 +184,14 @@ enum Glyphs {
     Ascii,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AmbiguousWidth {
+    #[default]
+    Narrow,
+    Wide,
+}
+
 /// Where the preferences come from.
 pub enum Source {
     /// The file `RDD_PRESENTATION` names.
@@ -249,10 +259,10 @@ impl Preferences {
 
     /// Use these preferences on the current thread and return its palette.
     pub fn prepare(self) -> Palette {
-        view::use_glyphs(match self.glyphs {
-            Glyphs::Unicode => &view::UNICODE,
-            Glyphs::Ascii => &view::ASCII,
-        });
+        view::use_style(
+            self.glyphs == Glyphs::Ascii,
+            self.ambiguous_width == AmbiguousWidth::Wide,
+        );
         let (result, motion, held, warning) = match self.theme {
             Theme::Classic => (Some(Color::Theme(36)), None, None, Some(Color::Theme(33))),
             Theme::Signal => (
@@ -301,8 +311,19 @@ impl Preferences {
             (
                 "glyphs",
                 match self.glyphs {
+                    Glyphs::Unicode if self.ambiguous_width == AmbiguousWidth::Wide => {
+                        "ascii (wide ambiguous width)"
+                    }
                     Glyphs::Unicode => "unicode",
                     Glyphs::Ascii => "ascii",
+                }
+                .into(),
+            ),
+            (
+                "ambiguous_width",
+                match self.ambiguous_width {
+                    AmbiguousWidth::Narrow => "narrow",
+                    AmbiguousWidth::Wide => "wide",
                 }
                 .into(),
             ),

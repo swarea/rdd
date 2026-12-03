@@ -4,9 +4,7 @@
 //! shows how many cards remained for this draw, and the settled card
 //! reports what is left before the deck is reshuffled.
 
-use unicode_width::UnicodeWidthStr;
-
-use super::view::{Frame, Palette, center, clean_label, clip, glyphs, place};
+use super::view::{Frame, Palette, center, clean_label, clip, columns, glyphs, place};
 
 pub struct Card {
     /// Cards that were still in the deck for this draw.
@@ -35,7 +33,7 @@ impl View {
         let inner = card
             .labels
             .iter()
-            .map(|label| label.width())
+            .map(|label| columns(label))
             .max()
             .unwrap_or(0)
             .clamp(10, 22)
@@ -221,7 +219,8 @@ mod tests {
                         assert!(frame.top as usize + frame.lines.len() <= rows as usize);
                         for line in &frame.lines {
                             assert!(
-                                frame.left as usize + line.width() < columns as usize,
+                                frame.left as usize + super::super::view::visible(line)
+                                    < columns as usize,
                                 "{line}"
                             );
                         }

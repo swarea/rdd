@@ -2,9 +2,7 @@
 //! capsules still in the pool and lifts out the recorded one, which stays out
 //! until the pool refills. The pool shown is the recorded state.
 
-use unicode_width::UnicodeWidthStr;
-
-use super::view::{Frame, Palette, center, clip, glyphs, place};
+use super::view::{Frame, Palette, center, clip, columns, glyphs, place};
 
 pub struct Pool {
     pub labels: Vec<String>,
@@ -164,7 +162,7 @@ impl View {
             .pool
             .labels
             .iter()
-            .map(|label| label.width())
+            .map(|label| columns(label))
             .max()
             .unwrap_or(0)
             .min(24);
@@ -201,7 +199,7 @@ impl View {
         let lit = (!lifted && elapsed.is_some() && !in_pool.is_empty())
             .then(|| in_pool[stir.wrapping_mul(7919) % in_pool.len()]);
 
-        let width = available.min(row_width.max(outcome.width()).max(hint.width()).max(24));
+        let width = available.min(row_width.max(columns(&outcome)).max(columns(hint)).max(24));
         let mut lines = Vec::new();
         if let Some(context) = &self.pool.context {
             lines.push(palette.dim(&clip(context, width)));
@@ -293,7 +291,10 @@ mod tests {
                 let frame = three.frame(size, time, Palette::plain(), false);
                 assert!(frame.lines.len() <= usize::from(size.1));
                 for line in &frame.lines {
-                    assert!(usize::from(frame.left) + line.width() < usize::from(size.0));
+                    assert!(
+                        usize::from(frame.left) + super::super::view::visible(line)
+                            < usize::from(size.0)
+                    );
                 }
             }
         }

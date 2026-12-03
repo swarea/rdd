@@ -39,11 +39,11 @@ and `%APPDATA%\rdd` on Windows. `RDD_PRESENTATION` names another file by
 absolute path. The same preferences apply to interactive draws and
 `rdd watch`. `rdd presentation` shows which file is in effect and the
 settings it produces, and reports an invalid file. `rdd presentation
---preview` plays each instrument and composition with those settings:
-reels, a model pool, a weighted model, a held model's effort, a deck, a
-strategy pool, and recovery. Its decisions are fixed examples on made-up
-models, composed as `rdd watch` composes recorded ones; nothing is
-drawn, started, or recorded. Enter or Space moves on, and Esc stops.
+--preview` opens a gallery with those settings. Use the arrow keys to
+browse, Enter or Space to settle the motion or replay the example, and
+Esc to close. Add `--tour` to play through once. The gallery shows fixed
+examples, including composed draws, using the instruments from `rdd
+watch`. It needs only a terminal.
 
 ```json
 {
@@ -73,7 +73,11 @@ still requires acceptance, and an explicit `--no-animation` takes
 priority over the file. `settle_ms` sets the display time after
 settling, from 0 to 5000 ms. Omit it for the standalone or observer
 default. `glyphs` set to `ascii` draws instruments with ASCII characters
-for terminals and fonts without box drawing. `hints` set to `false`
+for terminals and fonts without box drawing. If your terminal displays
+[East Asian ambiguous characters](https://www.unicode.org/reports/tr11/)
+as two columns, set `"ambiguous_width": "wide"`. RDD uses single-column
+ASCII rails and markers and measures labels at their wide display width.
+`hints` set to `false`
 hides key legends during automatic draws and in the observer; manual
 review keeps its keys. `headings` decides when titles such as
 `RDD / WATCH` appear above the instruments: `auto` (the default) shows
