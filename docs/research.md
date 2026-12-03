@@ -570,6 +570,41 @@ The Claude Code sampler measured 5.0 immediate repeats for the deck and
 The empirical variances were 0.497 and 4.609. The calculation assumes a
 fixed catalog and accepted draws throughout.
 
+### Effort and strategy draw together
+
+The two cadences can use independent draws and still align in time. At
+age `a` requests into a model commitment, counting its first request
+as zero, a cadence of length `k` draws when `a mod k = 0`. Both
+cadences draw when `a` is a multiple of their least common multiple.
+A replacement model commitment resets both ages to zero, including
+when the model draw lands on the same model.
+
+For a finite session, probability mass on age `a` stays with
+the model with probability `1 - q(a)`, then serves a request of age
+`a + 1`. The remaining mass goes to age zero. Here `q(a)` is zero
+during the fixed hold and the renewal chance thereafter. Summing the
+draw indicators over these transitions gives the exact expected counts,
+including the first and any censored final commitment.
+
+For 24 requests, effort every 2 and strategy every 3, a fixed model
+hold of 8 gives 12 effort draws, 9 strategy draws, and 6 joint draws.
+Holding the model for at least 5 requests and then renewing at 25%
+also gives a mean lifetime of 8. The exact expected counts become
+13.006, 9.127, and 5.319. At a request sampled uniformly from the
+session, the covariance of the two draw indicators falls from 0.0625
+to about 0.016. These count draw events, including repeated outcomes.
+
+```sh
+python3 scripts/renewal-lengths.py --every 5 --chance 25 --requests 24 \
+  --effort-every 2 --strategy-every 3 --rdd target/release/rdd --trials 250
+```
+
+Across 250 sessions of the Pi sampler, the random-lifetime averages
+were 13.012, 9.132, and 5.344. The calculation and sampler measurement
+both assume an authorized, applied decision at every independent
+request. Native overrides, rejected settings, and missing observations
+can change measured request-level exposure.
+
 ## Policies considered
 
 Further policies were analyzed before deciding whether to add them.

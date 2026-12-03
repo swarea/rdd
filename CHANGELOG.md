@@ -53,6 +53,9 @@ introduced it.
 
 ### Added
 
+- Pi, OpenCode, and Claude Code profiles support `effort_every_requests`
+  to hold the current model with a separate effort cadence. The model
+  draw restarts both effort and strategy commitments.
 - Pi, OpenCode, and Claude Code can hold a strategy for a fixed number of
   requests while the model draw continues. Use `strategy_every_requests`
   in a profile or configure it interactively.

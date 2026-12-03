@@ -54,7 +54,7 @@ jobs:
           python3 scripts/strategy-sequences.py --rdd target/release/rdd --trials 200
           python3 scripts/strategy-sequences.py --cards 2 --requests 10 --model-every 5 --strategy-every 2 --rdd target/release/rdd --trials 50
           python3 scripts/effort-sequences.py --efforts 4 --requests 8 --rdd target/release/rdd --trials 100
-          python3 scripts/renewal-lengths.py --chance 25 --requests 20 --rdd target/release/rdd --trials 100
+          python3 scripts/renewal-lengths.py --chance 25 --requests 20 --effort-every 2 --strategy-every 3 --rdd target/release/rdd --trials 100
           python3 scripts/renewal-lengths.py --capsules 3,2,1 --requests 24 --model-deck --rdd target/release/rdd --trials 50
           python3 scripts/outcome-pilot.py --rdd target/release/rdd --plan
 

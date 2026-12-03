@@ -298,9 +298,9 @@ guidance. If the held draw has no card, because a notification started
 it, or its card left the profile, the next prompt you submit gets a new
 card and keeps the model and effort. `"strategy_draws": "every_request"`
 deals a new card for every prompt even while `draw_every_requests` or
-`min_interval_seconds` holds the model, and `"effort_draws":
-"every_request"` draws the held model's effort again for every prompt,
-under the native effort limit. `strategies` replaces the
+`min_interval_seconds` holds the model. A
+[separate effort commitment](interaction.md#separate-effort-commitments)
+also stays within the native effort limit. `strategies` replaces the
 built-in cards and `strategy_deck` deals them without repeats within a
 conversation, as for Pi and OpenCode. A card leaves the deck once its
 guidance reaches a model request, even if you then cancel that request;

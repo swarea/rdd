@@ -216,6 +216,7 @@ root sampling and delegation require an explicit pool.
 | `request_strategies` | — | — | yes | Draw a strategy for each sampled root request |
 | `strategy_draws` | yes | yes | yes | `every_request` deals a new card per request while the model is held |
 | `strategy_every_requests` | yes | yes | yes | Number of requests to keep a strategy while the model draw holds |
+| `effort_every_requests` | yes | yes | yes | Number of requests to keep an effort while the model draw holds |
 | `effort_draws` | yes | yes | yes | `every_request` draws a new effort per request while the model is held |
 | `requests` | — | — | yes | `sample` draws before each request you submit |
 | `delegation` | — | yes | yes | `recursive` draws for each new subagent |

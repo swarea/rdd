@@ -461,6 +461,55 @@ fn held_draws_keep_or_replace_their_strategy_by_policy() {
 }
 
 #[test]
+fn held_models_draw_effort_and_strategy_at_different_ages() {
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("rdd.json");
+    fs::write(
+        &profile,
+        r#"{"draw_every_requests":5,"effort_every_requests":2,"strategy_every_requests":3,
+        "strategy_deck":true,"strategies":[
+        {"name":"First","guidance":"Read."},{"name":"Second","guidance":"Check."}]}"#,
+    )
+    .unwrap();
+    for host in ["pi", "opencode"] {
+        let mut request = snapshot(
+            false,
+            json!({"provider":"fixture","model":"m1","effort":"low","strategy":"First"}),
+        );
+        request["requests_since"] = json!(2);
+        request["effort_requests_since"] = json!(2);
+        request["strategy_requests_since"] = json!(2);
+        request["dealt"] = json!(["First"]);
+
+        let effort = decision(&draw(host, &profile, request.clone()));
+        assert_eq!(effort["held"], true);
+        assert_eq!(effort["strategy"], "First");
+        assert_eq!(effort["dimensions"][0]["name"], "effort");
+        assert!(effort.get("dealt").is_none());
+
+        request["requests_since"] = json!(3);
+        request["effort_requests_since"] = json!(1);
+        request["strategy_requests_since"] = json!(3);
+        let strategy = decision(&draw(host, &profile, request.clone()));
+        assert_eq!(strategy["held"], true);
+        assert_eq!(strategy["strategy"], "Second");
+        assert_eq!(strategy["dimensions"][0]["name"], "deck");
+        assert!(strategy.get("effort").is_none());
+
+        request["retained"]["effort"] = json!("removed");
+        let replaced = decision(&draw(host, &profile, request.clone()));
+        assert_eq!(replaced["held"], true);
+        assert_eq!(replaced["dimensions"][0]["name"], "effort");
+
+        request["requests_since"] = json!(5);
+        let renewed = decision(&draw(host, &profile, request));
+        assert_eq!(renewed["model"], "m1");
+        assert_eq!(renewed["strategy"], "Second");
+        assert!(renewed.get("effort").is_some());
+    }
+}
+
+#[test]
 fn a_capsule_pool_deals_its_whole_multiset_each_cycle() {
     let scratch = tempfile::tempdir().unwrap();
     let profile = scratch.path().join("rdd.json");

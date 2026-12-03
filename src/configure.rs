@@ -806,15 +806,36 @@ fn interview(
         return Ok(Some(()));
     }
 
-    let effort_each = held
-        && ask.yes(
-            "While the model is held, draw its effort again at every request",
-            fields.get("effort_draws").and_then(Value::as_str) == Some("every_request"),
-        )?;
+    let effort = match target {
+        Target::Pi => "thinking level",
+        Target::OpenCode => "variant",
+        _ => "effort",
+    };
+    let effort_every = if held {
+        let current = fields
+            .get("effort_every_requests")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| {
+                u64::from(fields.get("effort_draws") == Some(&json!("every_request")))
+            });
+        ask.number(
+            &format!("Requests per {effort} while the model is held (0 keeps it with the model)"),
+            current,
+            0,
+            10_000,
+        )?
+    } else {
+        0
+    };
     set(
         fields,
         "effort_draws",
-        effort_each.then(|| json!("every_request")),
+        (effort_every == 1).then(|| json!("every_request")),
+    );
+    set(
+        fields,
+        "effort_every_requests",
+        (effort_every > 1).then(|| json!(effort_every)),
     );
 
     // Strategies.
@@ -1094,7 +1115,7 @@ mod tests {
         });
         // Models kept, their efforts kept, Galton, once per session,
         // effort per request, deck, strategy per request.
-        let answers = "\n\n2\n3\ny\n2\n1\n";
+        let answers = "\n\n2\n3\n1\n2\n1\n";
         let mut ask = Ask {
             input: io::Cursor::new(answers),
         };
@@ -1167,13 +1188,14 @@ mod tests {
         // Keep the model, even efforts, every 4 requests, then a random
         // length at 30%, efforts held, independent strategies.
         let mut ask = Ask {
-            input: io::Cursor::new("\n\n1\n2\n4\ny\n30\nn\n1\n2\n"),
+            input: io::Cursor::new("\n\n1\n2\n4\ny\n30\n3\n1\n2\n"),
         };
         interview(Target::Pi, &mut ask, &mut profile, &Vec::new)
             .unwrap()
             .unwrap();
         assert_eq!(profile["draw_every_requests"], 4);
         assert_eq!(profile["redraw_chance"], 30);
+        assert_eq!(profile["effort_every_requests"], 3);
         assert_eq!(profile["strategy_every_requests"], 2);
         let summary = crate::integrate::review(Host::Pi, &profile).unwrap();
         assert!(
