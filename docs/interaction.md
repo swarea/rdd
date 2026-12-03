@@ -239,8 +239,9 @@ compares random and fixed lengths over a session exactly.
 
 ## Strategy cards and decks
 
-Pi and OpenCode profiles can replace the six built-in strategies with your
-own cards and deal them from a deck.
+Pi, OpenCode, and Claude Code profiles can replace the six built-in
+strategies with your own cards and deal them from a deck. Enable
+`request_strategies` for Claude Code.
 
 ```json
 {
@@ -254,15 +255,23 @@ own cards and deal them from a deck.
 ```
 
 List 1 to 24 cards with unique names of up to 24 characters and guidance
-of up to 400. Without `strategy_deck`, each request draws a card uniformly
+of up to 400. Without `strategy_deck`, a fresh strategy is drawn uniformly
 and independently. With it, each session deals cards without replacement:
 a card returns only after every card has been dealt, and then the whole
 deck is reshuffled. Without knowing the earlier cards, each draw is
 equally likely to be any card, but within one pass through the deck no
 card repeats. Only the first card
 after a reshuffle can match the last card before it, with probability
-1/n for n cards. A held draw deals no card. A new Pi or OpenCode session
-starts with a full deck.
+1/n for n cards. A new session starts with a full deck.
+
+A strategy ordinarily holds with the model. Set `strategy_every_requests`
+to renew it after that many requests using the same model commitment.
+For example, combine `"draw_every_requests": 6` with
+`"strategy_every_requests": 2` to use up to three cards while the first model
+draw holds. A fresh model draw starts a new strategy commitment and
+continues the existing deck cycle. A card removed from the profile is
+replaced early. `"strategy_draws": "every_request"` is the existing one-request
+shortcut. Use one of these fields.
 
 `rdd watch` shows a dealt card after the model and effort reels: the
 remaining stack, the card turning face up, and how many cards are left.

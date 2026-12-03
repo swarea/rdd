@@ -400,6 +400,14 @@ fn show(target: Target, path: &Path, profile: &Value, output: &mut impl Write) -
     if strategies && held && each("strategy_draws") {
         parts.push("strategy drawn again at every request".to_owned());
     }
+    if strategies
+        && held
+        && let Some(every) = get("strategy_every_requests").and_then(Value::as_u64)
+    {
+        parts.push(format!(
+            "strategy drawn again after {every} requests while the model is held"
+        ));
+    }
     writeln!(output, "{:<10}{}", "commits", parts.join("; "))?;
     let next = match target {
         Target::Codex => "select the profile with rdd codex-live --profile NAME",
@@ -830,19 +838,38 @@ fn interview(
             usize::from(fields.get("strategy_deck") == Some(&json!(true))),
         )?;
         set(fields, "strategy_deck", (deck == 1).then(|| json!(true)));
-        let each = held
-            && ask.yes(
-                "While the model is held, draw a new strategy at every request",
-                fields.get("strategy_draws").and_then(Value::as_str) == Some("every_request"),
-            )?;
+        let interval = fields
+            .get("strategy_every_requests")
+            .and_then(Value::as_u64);
+        let lifetime = match interval {
+            Some(n) => n,
+            None if fields.get("strategy_draws") == Some(&json!("every_request")) => 1,
+            None => 0,
+        };
+        let every = if held {
+            ask.number(
+                "Requests per strategy while the model is held (0 keeps it with the model)",
+                lifetime,
+                0,
+                10_000,
+            )?
+        } else {
+            0
+        };
         set(
             fields,
             "strategy_draws",
-            each.then(|| json!("every_request")),
+            (every == 1).then(|| json!("every_request")),
+        );
+        set(
+            fields,
+            "strategy_every_requests",
+            (every > 1).then(|| json!(every)),
         );
     } else {
         set(fields, "strategy_deck", None);
         set(fields, "strategy_draws", None);
+        set(fields, "strategy_every_requests", None);
     }
 
     // Claude Code's own switches.
@@ -1067,7 +1094,7 @@ mod tests {
         });
         // Models kept, their efforts kept, Galton, once per session,
         // effort per request, deck, strategy per request.
-        let answers = "\n\n2\n3\ny\n2\ny\n";
+        let answers = "\n\n2\n3\ny\n2\n1\n";
         let mut ask = Ask {
             input: io::Cursor::new(answers),
         };
@@ -1140,13 +1167,14 @@ mod tests {
         // Keep the model, even efforts, every 4 requests, then a random
         // length at 30%, efforts held, independent strategies.
         let mut ask = Ask {
-            input: io::Cursor::new("\n\n1\n2\n4\ny\n30\nn\n1\nn\n"),
+            input: io::Cursor::new("\n\n1\n2\n4\ny\n30\nn\n1\n2\n"),
         };
         interview(Target::Pi, &mut ask, &mut profile, &Vec::new)
             .unwrap()
             .unwrap();
         assert_eq!(profile["draw_every_requests"], 4);
         assert_eq!(profile["redraw_chance"], 30);
+        assert_eq!(profile["strategy_every_requests"], 2);
         let summary = crate::integrate::review(Host::Pi, &profile).unwrap();
         assert!(
             summary.contains("serves 6.3 requests on average"),

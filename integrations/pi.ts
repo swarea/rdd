@@ -65,6 +65,7 @@ type Commitment = {
   time: number;
   // Independent requests that have used this draw.
   requests: number;
+  strategyAt: number;
   state: State;
   // A native model or thinking selection changed the settings since the draw.
   selected: boolean;
@@ -366,7 +367,7 @@ export default function rdd(pi: ExtensionAPI) {
       }
       return;
     }
-    commitment = { decision, time: performance.now(), requests: 1, state: "committed", selected: false, mismatch: false };
+    commitment = { decision, time: performance.now(), requests: 1, strategyAt: 1, state: "committed", selected: false, mismatch: false };
     if (restoring) restore = previous;
     dealt = decision.dealt ?? [];
     modelsUsed = decision.models_used ?? [];
@@ -429,6 +430,7 @@ export default function rdd(pi: ExtensionAPI) {
         models: available.map(catalogEntry),
         elapsed_seconds: commitment ? (performance.now() - commitment.time) / 1000 : null,
         requests_since: commitment ? commitment.requests : null,
+        strategy_requests_since: commitment ? commitment.requests - commitment.strategyAt + 1 : null,
         retained: held
           ? { provider: held.provider, model: held.model, effort: held.effort, strategy: held.strategy }
           : null,
@@ -492,6 +494,7 @@ export default function rdd(pi: ExtensionAPI) {
         };
         // A card sent with the request is played, override or not.
         if (kept.dealt) dealt = kept.dealt;
+        if (kept.seed !== undefined) commitment.strategyAt = commitment.requests;
       }
       report(ctx, describe(commitment));
       if (card) {

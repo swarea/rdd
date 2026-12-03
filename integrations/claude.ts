@@ -15,7 +15,7 @@ type Decision = {
 };
 
 type Settings = { model: string; effort?: string | number };
-type Held = { decision: Decision; time: number; requests: number; native?: Settings };
+type Held = { decision: Decision; time: number; requests: number; strategyAt: number; native?: Settings };
 /** The sampler keeps the model and effort and supplies the strategy. */
 type Kept = {
   held: true;
@@ -155,6 +155,7 @@ function decide(s: State, $: Context, strategy: boolean, alive: () => boolean) {
             force: activation !== "default",
             max_effort: typeof maximum === "string" ? maximum : undefined,
             requests_since: previous?.requests,
+            strategy_requests_since: previous ? previous.requests - previous.strategyAt + 1 : undefined,
             elapsed_seconds: previous ? Math.max(0, Date.now() - previous.time) / 1000 : undefined,
             retained: previous ? {
               model: previous.decision.model, effort: previous.decision.effort,
@@ -183,11 +184,14 @@ function decide(s: State, $: Context, strategy: boolean, alive: () => boolean) {
           ...(card ? { dimensions: answer.dimensions, seed: answer.seed } : {}),
         };
         return {
-          held: { ...previous, decision, requests: previous.requests + 1 },
+          held: {
+            ...previous, decision, requests: previous.requests + 1,
+            strategyAt: answer?.seed !== undefined ? previous.requests + 1 : previous.strategyAt,
+          },
           fresh: false, card, dealt: answer?.dealt,
         };
       }
-      return { held: { decision: answer, time: Date.now(), requests: 1 }, fresh: true, dealt: answer.dealt };
+      return { held: { decision: answer, time: Date.now(), requests: 1, strategyAt: 1 }, fresh: true, dealt: answer.dealt };
     } catch (error) {
       if (alive()) {
         $.ui.status(`RDD unmanaged · ${error instanceof Error ? error.message : "sampler unavailable"}`);

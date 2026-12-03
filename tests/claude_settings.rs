@@ -418,6 +418,26 @@ fn request_strategies_are_opt_in_and_dealt_from_a_deck() {
             "retained":{"model":"sonnet","effort":null,"strategy":"Tests"}})),
         Value::Null
     );
+    fs::write(
+        &profile,
+        format!(
+            r#"{{{models},"request_strategies":true,"draw_every_requests":0,
+        "strategy_deck":true,"strategy_every_requests":2,"strategies":[
+        {{"name":"Tests","guidance":"Write the test first."}},
+        {{"name":"Sketch","guidance":"Sketch the change."}}]}}"#
+        ),
+    )
+    .unwrap();
+    let mut request = json!({"strategy":true,"requests_since":4,"strategy_requests_since":1,
+        "dealt":["Tests"],"retained":{"model":"sonnet","effort":null,"strategy":"Tests"}});
+    let kept = answer(request.clone());
+    assert_eq!(kept["strategy"]["name"], "Tests");
+    assert!(kept.get("dealt").is_none());
+    request["strategy_requests_since"] = json!(2);
+    let fresh = answer(request);
+    assert_eq!(fresh["strategy"]["name"], "Sketch");
+    assert_eq!(fresh["dimensions"][0]["name"], "deck");
+
     // Dealing every request keeps the model but never the card.
     fs::write(
         &profile,
