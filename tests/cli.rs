@@ -165,6 +165,10 @@ fn codex_profiles_authorize_one_candidate_set_for_a_bridge() {
             "model_deck=true",
             "--set",
             r#"effort_policy="walk""#,
+            "--set",
+            "draw_every_requests=6",
+            "--set",
+            "redraw_chance=35",
         ],
     ]
     .concat());
@@ -174,6 +178,10 @@ fn codex_profiles_authorize_one_candidate_set_for_a_bridge() {
     let shown = String::from_utf8(show.stdout).unwrap();
     assert!(shown.contains("finite pool of 3 capsules"), "{shown}");
     assert!(shown.contains("walk reasoning effort"), "{shown}");
+    assert!(
+        shown.contains("holds for 6 requests, then a 35% chance"),
+        "{shown}"
+    );
 
     let args = ["codex-live", "--profile", "walk", "--config-dir", dir];
     // With redirected streams a valid profile reaches the terminal check.

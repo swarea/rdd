@@ -361,16 +361,30 @@ fn show(target: Target, path: &Path, profile: &Value, output: &mut impl Write) -
     let interval = get("min_interval_seconds")
         .and_then(Value::as_u64)
         .unwrap_or(0);
-    let lifetime = match (every, interval) {
-        (Some(0), _) => "one draw per session".to_owned(),
-        (Some(n), 0) if n > 1 => format!("a new draw every {n} requests"),
-        (Some(n), seconds) if n > 1 => {
-            format!("a new draw every {n} requests, held at least {seconds} s")
+    let renewal = get("redraw_chance").and_then(Value::as_u64);
+    let lifetime = if let Some(chance) = renewal {
+        let requests = every.unwrap_or(1).max(1);
+        let unit = if requests == 1 { "request" } else { "requests" };
+        let time = if interval == 0 {
+            String::new()
+        } else {
+            format!(" and at least {interval} s")
+        };
+        format!(
+            "holds for {requests} {unit}{time}, then a {chance}% chance of redrawing on each request"
+        )
+    } else {
+        match (every, interval) {
+            (Some(0), _) => "one draw per session".to_owned(),
+            (Some(n), 0) if n > 1 => format!("a new draw every {n} requests"),
+            (Some(n), seconds) if n > 1 => {
+                format!("a new draw every {n} requests, held at least {seconds} s")
+            }
+            (_, 0) => "a new draw at every request".to_owned(),
+            (_, seconds) => format!("held at least {seconds} s"),
         }
-        (_, 0) => "a new draw at every request".to_owned(),
-        (_, seconds) => format!("held at least {seconds} s"),
     };
-    let held = every.is_some_and(|n| n != 1) || interval > 0;
+    let held = every.is_some_and(|n| n != 1) || interval > 0 || renewal.is_some();
     let each = |name: &str| get(name).and_then(Value::as_str) == Some("every_request");
     let mut parts = vec![lifetime];
     if held && each("effort_draws") {
