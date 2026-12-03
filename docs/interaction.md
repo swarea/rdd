@@ -41,8 +41,9 @@ absolute path. The same preferences apply to interactive draws and
 settings it produces, and reports an invalid file. `rdd presentation
 --preview` opens a gallery with those settings. Use the arrow keys to
 browse, Enter or Space to settle the motion or replay the example, and
-Esc to close. Add `--tour` to play through once or `--example deck` to
-open at a named example. The gallery shows fixed
+Esc to close. Add `--tour` to play through once, or `--example NAME` to
+open at one example. Its name is its title in lowercase with hyphens,
+such as `deck` or `renewal-walk-and-deck`. The gallery shows fixed
 examples, including composed draws, using the instruments from `rdd
 watch`. It needs only a terminal.
 

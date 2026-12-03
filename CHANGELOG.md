@@ -35,7 +35,8 @@ introduced it.
   and roomy compositions retain the result of the gate that preceded them.
 - The presentation gallery covers last and full decks, blocked walks,
   renewal keeps, and a renewal followed by a walk and a deck. Start at an
-  example with `rdd presentation --preview --example NAME`.
+  example with `rdd presentation --preview --example NAME`; an unknown
+  name lists the examples.
 
 - The presentation preview has a browsable gallery with an optional
   automatic tour. Narrow wheels show their weighted sectors and the

@@ -190,11 +190,20 @@ pub fn examples() -> Vec<(&'static str, Exhibit)> {
 /// Open the interactive gallery, or play it through once in tour mode.
 pub fn play(tour: bool, example: Option<&str>) -> io::Result<i32> {
     let examples = examples();
+    let names: Vec<String> = examples
+        .iter()
+        .map(|(title, _)| title.replace(' ', "-").to_lowercase())
+        .collect();
     let mut index = match example {
-        Some(name) => examples
+        Some(name) => names
             .iter()
-            .position(|(title, _)| title.replace(' ', "-").eq_ignore_ascii_case(name))
-            .ok_or_else(|| crate::agent::invalid(format!("unknown preview example {name:?}")))?,
+            .position(|known| known.eq_ignore_ascii_case(name))
+            .ok_or_else(|| {
+                crate::agent::invalid(format!(
+                    "unknown preview example {name:?}; choose one of {}",
+                    names.join(", ")
+                ))
+            })?,
         None => 0,
     };
     if !super::available() {
