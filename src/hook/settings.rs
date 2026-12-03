@@ -70,6 +70,7 @@ pub struct Profile {
     effort_policy: crate::sample::EffortPolicy,
     /// Whether a held model and effort also keep their strategy.
     strategy_draws: Lifetime,
+    strategy_every_requests: Option<u32>,
     /// Whether a held model also keeps its effort.
     effort_draws: Lifetime,
     /// Once a draw's fixed hold has lapsed, the chance in percent that each
@@ -129,10 +130,15 @@ impl Profile {
         if let Some(strategies) = &profile.strategies {
             crate::integrate::check_strategies(strategies)?;
         }
+        crate::integrate::check_strategy_cadence(
+            profile.strategy_draws,
+            profile.strategy_every_requests,
+        )?;
         if !profile.request_strategies
             && (profile.strategies.is_some()
                 || profile.strategy_deck
-                || profile.strategy_draws != Lifetime::WithModel)
+                || profile.strategy_draws != Lifetime::WithModel
+                || profile.strategy_every_requests.is_some())
         {
             return Err(invalid(
                 "set request_strategies to true to draw strategies for requests",
@@ -546,6 +552,7 @@ struct Request {
     force: bool,
     max_effort: Option<String>,
     requests_since: Option<u32>,
+    strategy_requests_since: Option<u32>,
     elapsed_seconds: Option<f64>,
     retained: Option<Retained>,
     /// The module can send guidance with this request.
@@ -637,7 +644,13 @@ pub fn draw_request(profile: &Path, session_policy: bool, named: bool) -> io::Re
             let kept = held
                 .strategy
                 .as_ref()
-                .filter(|_| profile.strategy_draws == Lifetime::WithModel)
+                .filter(|_| {
+                    !crate::integrate::strategy_due(
+                        profile.strategy_draws,
+                        profile.strategy_every_requests,
+                        request.strategy_requests_since,
+                    )
+                })
                 .and_then(|name| cards.iter().find(|card| &card.name == name));
             match kept {
                 Some(card) => {

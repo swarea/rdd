@@ -420,6 +420,24 @@ fn held_draws_keep_or_replace_their_strategy_by_policy() {
         assert_eq!(replaced["held"], true);
         assert_eq!(replaced["dimensions"][0]["name"], "strategy");
 
+        // The card's age can differ from the held model's age.
+        std::fs::write(
+            &profile,
+            format!(r#"{{"draw_every_requests":0,"strategy_every_requests":2,"strategy_deck":true,{cards}}}"#),
+        )
+        .unwrap();
+        let mut request = held(json!("Tests"));
+        request["requests_since"] = json!(7);
+        request["strategy_requests_since"] = json!(1);
+        request["dealt"] = json!(["Tests"]);
+        let kept = decision(&draw(host, &profile, request.clone()));
+        assert_eq!(kept["strategy"], "Tests");
+        assert!(kept.get("dealt").is_none());
+        request["strategy_requests_since"] = json!(2);
+        let fresh = decision(&draw(host, &profile, request));
+        assert_eq!(fresh["strategy"], "Sketch");
+        assert_eq!(fresh["dimensions"][0]["name"], "deck");
+
         // Every request deals from the deck while the model is held.
         std::fs::write(
             &profile,

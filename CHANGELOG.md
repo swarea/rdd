@@ -39,6 +39,10 @@ introduced it.
 
 ### Added
 
+- Pi, OpenCode, and Claude Code can hold a strategy for a fixed number of
+  requests while the model draw continues. Use `strategy_every_requests`
+  in a profile or configure it interactively.
+
 - `ambiguous_width: "wide"` fits instruments and labels to terminals that
   display East Asian ambiguous characters in two columns.
 - `rdd codex-live --effort-every N` and `effort_every_requests` in profiles

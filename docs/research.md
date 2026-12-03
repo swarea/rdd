@@ -503,7 +503,8 @@ number of requests that use the model is therefore
 
 $$
 p(1-p)\left[\sum_j l_j^2-
-\frac{2}{C-1}\sum_{j<k\;\text{in the same cycle}}l_jl_kight].
+\frac{2}{C-1}\sum_{j<k\;\text{in the same cycle}}l_jl_k
+ight].
 $$
 
 Independent draws have only the first term. In either case the
@@ -541,6 +542,33 @@ Over 500 sampler sessions per lifetime, the measured random pool had
 Every fixed pool session gave that model 12 requests. These are local
 sampler measurements. The calculation assumes every proposed draw is
 accepted and the same authorized models remain available.
+
+### Strategy cadence within a model hold
+
+A model renewal starts a fresh strategy commitment. A deck continues
+its cycle across that boundary. With a model hold of five requests
+and a strategy hold of two, ten requests have strategy commitment
+lengths of $2, 2, 1, 2, 2, 1$. The shorter commitments at the ends of
+model holds are part of the request exposure. Four adjacent repeats
+are fixed by the holds. At the remaining five boundaries, independent
+draws from two cards repeat with probability $1/2$. In a deck, only
+the two boundaries between cycles can repeat.
+
+Using the same within-cycle covariance as for model pools, the deck
+has a variance of $0.5$ requests squared for one card's count, compared
+with $4.5$ for independent draws. Both have an expected count of five.
+The deck still serves unequal numbers of requests in some sessions
+because its cards can occupy commitments of different lengths.
+
+```sh
+python3 scripts/strategy-sequences.py --cards 2 --requests 10 \
+  --model-every 5 --strategy-every 2 --rdd target/release/rdd --trials 350
+```
+
+The Claude Code sampler measured 5.0 immediate repeats for the deck and
+6.6 for independent draws, against exact expectations of 5.0 and 6.5.
+The empirical variances were 0.497 and 4.609. The calculation assumes a
+fixed catalog and accepted draws throughout.
 
 ## Policies considered
 

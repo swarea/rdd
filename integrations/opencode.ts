@@ -38,7 +38,7 @@ type Kept = {
 };
 
 // `requests` counts the independent requests that have used the draw.
-type Commitment = { decision: Decision; time: number; requests: number };
+type Commitment = { decision: Decision; time: number; requests: number; strategyAt: number };
 
 type Catalog = { provider: string; model: string; efforts: string[] };
 
@@ -246,7 +246,7 @@ export default {
       }
       if (request !== undefined && active.get(sessionID) !== request) return;
       if (!same(session.model, decision)) throw new Error("OpenCode reports different settings");
-      commitments.set(sessionID, { decision, time: performance.now(), requests: 1 });
+      commitments.set(sessionID, { decision, time: performance.now(), requests: 1, strategyAt: 1 });
       // A card counts as dealt, and a model capsule as taken, only once
       // OpenCode confirms the drawn settings.
       dealt.set(sessionID, decision.dealt ?? []);
@@ -317,6 +317,7 @@ export default {
         const answer = await sample(sessionID, session, {
           elapsed_seconds: held ? (performance.now() - held.time) / 1000 : null,
           requests_since: held ? held.requests : null,
+          strategy_requests_since: held ? held.requests - held.strategyAt + 1 : null,
           retained: held
             ? {
               provider: held.decision.provider, model: held.decision.model,
@@ -359,6 +360,7 @@ export default {
             };
             // A card sent with the request is played, override or not.
             if (answer.dealt) dealt.set(sessionID, answer.dealt);
+            if (answer.seed !== undefined) held.strategyAt = held.requests;
           }
           active.set(sessionID, Symbol());
           if (card) {

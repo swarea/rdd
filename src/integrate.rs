@@ -301,6 +301,7 @@ struct Profile {
     effort_policy: crate::sample::EffortPolicy,
     /// Whether a held model and effort also keep their strategy.
     strategy_draws: Lifetime,
+    strategy_every_requests: Option<u32>,
     /// Whether a held model also keeps its effort.
     effort_draws: Lifetime,
 }
@@ -316,9 +317,29 @@ pub(crate) enum Lifetime {
     EveryRequest,
 }
 
+pub(crate) fn check_strategy_cadence(mode: Lifetime, interval: Option<u32>) -> io::Result<()> {
+    if let Some(interval) = interval {
+        if mode != Lifetime::WithModel {
+            return Err(invalid("choose strategy_every_requests or strategy_draws"));
+        }
+        if !(1..=10_000).contains(&interval) {
+            return Err(invalid("strategy_every_requests takes 1 to 10000 requests"));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn strategy_due(mode: Lifetime, interval: Option<u32>, requests: Option<u32>) -> bool {
+    mode == Lifetime::EveryRequest
+        || interval
+            .zip(requests)
+            .is_some_and(|(interval, requests)| requests >= interval)
+}
+
 impl Profile {
     fn check(&self, host: Host) -> io::Result<()> {
         check_renewal(self.redraw_chance, self.draw_every_requests)?;
+        check_strategy_cadence(self.strategy_draws, self.strategy_every_requests)?;
         if host == Host::Pi && self.delegation != Delegation::Native {
             return Err(invalid("Pi profiles do not support delegation"));
         }
@@ -379,6 +400,11 @@ impl Profile {
         }
         if self.strategy_draws == Lifetime::EveryRequest {
             summary.push_str(". A held draw takes a new strategy for every request");
+        }
+        if let Some(interval) = self.strategy_every_requests {
+            summary.push_str(&format!(
+                ". Strategies last {interval} requests while the model holds"
+            ));
         }
         if self.effort_draws == Lifetime::EveryRequest {
             summary.push_str(". A held model takes a new effort for every request");
@@ -607,6 +633,7 @@ struct Snapshot {
     /// Independent requests since the held draw, this one included.
     #[serde(default)]
     requests_since: Option<u32>,
+    strategy_requests_since: Option<u32>,
     retained: Option<Retained>,
     #[serde(default)]
     child: bool,
@@ -777,6 +804,7 @@ pub fn draw(host: Host, path: &Path, named: bool) -> io::Result<i32> {
     }
     let elapsed = snapshot.elapsed_seconds;
     let snapshot_requests = snapshot.requests_since;
+    let strategy_requests = snapshot.strategy_requests_since;
     let retained = snapshot.retained.take();
     // A walk continues from the effort last drawn for the same model, whether
     // or not the draw is still held.
@@ -870,14 +898,21 @@ pub fn draw(host: Host, path: &Path, named: bool) -> io::Result<i32> {
                 }
             }
         }
+        let strategy_due = strategy_due(
+            profile.strategy_draws,
+            profile.strategy_every_requests,
+            strategy_requests,
+        );
         let kept = held
             .strategy
             .as_ref()
-            .filter(|_| profile.strategy_draws == Lifetime::WithModel)
+            .filter(|_| !strategy_due)
             .map(|name| catalog.strategies.iter().find(|card| &card.name == name));
         match kept {
             // An extension that does not report its card keeps it.
-            None if held.strategy.is_none() && profile.strategy_draws == Lifetime::WithModel => {}
+            None if held.strategy.is_none()
+                && !strategy_due
+                && profile.strategy_every_requests.is_none() => {}
             Some(Some(card)) => {
                 answer["strategy"] = serde_json::json!(card.name);
                 answer["guidance"] = serde_json::json!(card.guidance);
