@@ -54,6 +54,8 @@ builds to compare the same scene and profile. Profiles cover ordinary,
 narrow, shallow, ASCII, and light terminals. Use `--size`, `--resize`,
 `--keys`, or `--appearance` for a specific check. PNGs show the settled
 scene by default. `--format png --at 1.2` selects a frame by time.
+Compare raster and conventional graphics with `--graphics subcells`
+or `--graphics characters`.
 
 For native captures, point `watch` recording at the same scratch
 `RDD_STATE_DIR` as an agent running against a loopback provider:

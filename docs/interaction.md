@@ -45,7 +45,8 @@ Esc to close. Add `--tour` to play through once, or `--example NAME` to
 open at one example. Its name is its title in lowercase with hyphens,
 such as `deck` or `renewal-walk-and-deck`. The gallery shows fixed
 examples, including composed draws, using the instruments from `rdd
-watch`. It needs only a terminal.
+watch`. Press **g** to compare subcell and conventional graphics in
+the gallery without restarting the current example.
 
 ```json
 {
@@ -79,6 +80,11 @@ for terminals and fonts without box drawing. If your terminal displays
 [East Asian ambiguous characters](https://www.unicode.org/reports/tr11/)
 as two columns, set `"ambiguous_width": "wide"`. RDD uses single-column
 ASCII rails and markers and measures labels at their wide display width.
+`graphics` defaults to `subcells` where Unicode and space permit. The
+wheel and Galton board use Braille for their fine outlines and motion,
+and six-sided dice use filled quadrant characters for their projected
+faces. Set `"graphics": "characters"` to keep the conventional Unicode
+drawings. ASCII and wide ambiguous-width mode use character graphics.
 `hints` set to `false`
 hides key legends during automatic draws and in the observer; manual
 review keeps its keys. `headings` decides when titles such as

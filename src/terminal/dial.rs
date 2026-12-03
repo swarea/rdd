@@ -1,5 +1,6 @@
 use std::f64::consts::TAU;
 
+use super::raster::{Ink, Marker, Raster};
 use super::view::{Frame, Palette, center, clean_label, clip, columns, glyphs, place};
 
 pub struct Dial {
@@ -19,6 +20,9 @@ pub struct View {
 }
 
 const SPIN: f64 = 1.45;
+const WHEEL_COLUMNS: usize = 21;
+const WHEEL_ROWS: usize = 11;
+const SECTOR_MARKS: [char; 9] = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
 impl View {
     pub fn new(mut dial: Dial, delay: f64) -> Self {
@@ -98,6 +102,63 @@ impl View {
         }
     }
 
+    fn subcell_ring(
+        &self,
+        position: f64,
+        active: usize,
+        settled: bool,
+        palette: Palette,
+    ) -> Vec<String> {
+        let center_x = WHEEL_COLUMNS as f64 / 2.0;
+        let center_y = WHEEL_ROWS as f64;
+        let selected = if settled { Ink::Result } else { Ink::Motion };
+        let mut raster = Raster::sample(WHEEL_COLUMNS, WHEEL_ROWS, Marker::Braille, |x, y| {
+            let dx = x - center_x;
+            let dy = y - center_y;
+            let radius = dx.hypot(dy);
+            if radius > 10.35 {
+                return Ink::Empty;
+            }
+            if !(1.35..=9.85).contains(&radius) {
+                return Ink::Surface;
+            }
+            if radius < 3.1 {
+                return if radius > 2.6 { Ink::Dim } else { Ink::Empty };
+            }
+            let angle = dx.atan2(-dy);
+            let sector = self.sector(angle, position);
+            let angle = (angle - position).rem_euclid(TAU);
+            let edge_distance = (angle - self.start(sector)).min(self.boundaries[sector] - angle);
+            if self.boundaries.len() > 1 && edge_distance < 0.26 / radius {
+                Ink::Surface
+            } else if sector == active && radius > 7.8 && radius < 9.35 {
+                selected
+            } else if (8.6..9.1).contains(&radius) {
+                Ink::Dim
+            } else {
+                Ink::Empty
+            }
+        });
+        // Place a sector number only when its whole-cell anchor still lands
+        // inside that sector. Fine sectors retain their analytical readout.
+        for (sector, &end) in self.boundaries.iter().enumerate().take(9) {
+            let angle = (self.start(sector) + end) / 2.0 + position;
+            let column = (center_x + 6.0 * angle.sin()).floor() as usize;
+            let row = ((center_y - 6.0 * angle.cos()) / 2.0).floor() as usize;
+            let dx = column as f64 + 0.5 - center_x;
+            let dy = 2.0 * row as f64 + 1.0 - center_y;
+            if self.sector(dx.atan2(-dy), position) == sector {
+                raster.label(
+                    column,
+                    row,
+                    SECTOR_MARKS[sector],
+                    if sector == active { selected } else { Ink::Dim },
+                );
+            }
+        }
+        raster.lines(palette)
+    }
+
     pub fn frame(
         &self,
         size: (u16, u16),
@@ -107,6 +168,12 @@ impl View {
     ) -> Frame {
         let available = usize::from(size.0.saturating_sub(1));
         let glyph = glyphs();
+        let total: u64 = self
+            .dial
+            .weights
+            .iter()
+            .map(|&weight| u64::from(weight))
+            .sum();
         let full = available >= 42 && size.1 >= if observing { 13 } else { 14 };
         let width = if full {
             let legend = self
@@ -115,7 +182,11 @@ impl View {
                 .iter()
                 .zip(&self.dial.weights)
                 .map(|(label, weight)| {
-                    3 + columns(label) + columns(glyph.separator) + weight.to_string().len()
+                    3 + columns(label)
+                        + columns(glyph.separator)
+                        + weight.to_string().len()
+                        + 1
+                        + total.to_string().len()
                 })
                 .max()
                 .unwrap_or(0);
@@ -137,51 +208,75 @@ impl View {
         };
         let mut lines = vec![palette.dim(&clip(self.dial.title, width))];
         if full {
-            let marks = self
-                .boundaries
-                .iter()
-                .enumerate()
-                .map(|(i, &edge)| {
-                    let mid = (self.start(i) + edge) / 2.0 + position;
-                    (
-                        (8.8 * mid.sin()).round() as i32,
-                        (-4.4 * mid.cos()).round() as i32,
-                    )
-                })
-                .collect::<Vec<_>>();
-            lines.push(format!("          {}", glyph.pointer));
+            let subcells = palette
+                .subcells()
+                .then(|| self.subcell_ring(position, active, settled, palette));
+            let marks = subcells.is_none().then(|| {
+                self.boundaries
+                    .iter()
+                    .enumerate()
+                    .take(SECTOR_MARKS.len())
+                    .map(|(i, &edge)| {
+                        let mid = (self.start(i) + edge) / 2.0 + position;
+                        (
+                            (8.8 * mid.sin()).round() as i32,
+                            (-4.4 * mid.cos()).round() as i32,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let pointer = if settled {
+                palette.result(glyph.pointer)
+            } else {
+                glyph.pointer.to_owned()
+            };
+            lines.push(format!("          {pointer}"));
+            let legend_start = active
+                .saturating_sub(5)
+                .min(self.dial.labels.len().saturating_sub(WHEEL_ROWS));
             for y in -5_i32..=5 {
                 let mut ring = String::new();
-                for x in -10_i32..=10 {
-                    let dx = f64::from(x) / 2.0;
-                    let dy = f64::from(y);
-                    let radius = dx.hypot(dy);
-                    if (3.6..=5.2).contains(&radius) {
-                        let angle = dx.atan2(-dy);
-                        let sector = self.sector(angle, position);
-                        let local = (angle - position).rem_euclid(TAU);
-                        let mark = if marks[sector] == (x, y) {
-                            (b'1' + sector as u8) as char
-                        } else if (local - self.start(sector)).min(self.boundaries[sector] - local)
-                            < 0.075
-                        {
-                            ' '
-                        } else if sector == active {
-                            glyph.lit
+                if let Some(rendered) = &subcells {
+                    ring.push_str(&rendered[(y + 5) as usize]);
+                } else {
+                    for x in -10_i32..=10 {
+                        let dx = f64::from(x) / 2.0;
+                        let dy = f64::from(y);
+                        let radius = dx.hypot(dy);
+                        if (3.6..=5.2).contains(&radius) {
+                            let angle = dx.atan2(-dy);
+                            let sector = self.sector(angle, position);
+                            let local = (angle - position).rem_euclid(TAU);
+                            let mark = if marks.as_ref().and_then(|marks| marks.get(sector))
+                                == Some(&(x, y))
+                            {
+                                SECTOR_MARKS[sector]
+                            } else if (local - self.start(sector))
+                                .min(self.boundaries[sector] - local)
+                                < 0.075
+                            {
+                                ' '
+                            } else if sector == active {
+                                glyph.lit
+                            } else {
+                                glyph.track
+                            };
+                            let mark = mark.to_string();
+                            ring.push_str(&if sector == active {
+                                palette.aperture(&mark, settled, true)
+                            } else {
+                                palette.dim(&mark)
+                            });
                         } else {
-                            glyph.track
-                        };
-                        let mark = mark.to_string();
-                        ring.push_str(&if sector == active {
-                            palette.aperture(&mark, settled, true)
-                        } else {
-                            palette.dim(&mark)
-                        });
-                    } else {
-                        ring.push(if x == 0 && y == 0 { glyph.hub } else { ' ' });
+                            ring.push(if x == 0 && y == 0 { glyph.hub } else { ' ' });
+                        }
                     }
                 }
-                let index = (y + 4) as usize;
+                let index = if self.dial.labels.len() > 9 {
+                    legend_start + (y + 5) as usize
+                } else {
+                    (y + 4) as usize
+                };
                 let entry = self
                     .dial
                     .labels
@@ -192,15 +287,15 @@ impl View {
                         } else {
                             ' '
                         };
-                        let text = clip(
-                            &format!(
-                                "{marker}{} {label}{}{}",
-                                index + 1,
-                                glyph.separator,
-                                self.dial.weights[index]
-                            ),
-                            width - 25,
-                        );
+                        let name = format!("{marker}{} {label}", index + 1);
+                        let odds =
+                            format!("{}{}/{total}", glyph.separator, self.dial.weights[index]);
+                        let room = width - 25;
+                        let text = if columns(&odds) + 5 <= room {
+                            format!("{}{odds}", clip(&name, room - columns(&odds)))
+                        } else {
+                            clip(&name, room)
+                        };
                         if index == active && settled {
                             palette.result(&text)
                         } else if index == active {
@@ -236,8 +331,11 @@ impl View {
                     for index in cell..end {
                         let mark = if index == middle {
                             palette.aperture(glyph.pointer, settled, elapsed.is_some())
-                        } else if index == (cell + end - 1) / 2 && sector != active {
-                            palette.dim(&((b'1' + sector as u8) as char).to_string())
+                        } else if index == (cell + end - 1) / 2
+                            && sector != active
+                            && let Some(mark) = SECTOR_MARKS.get(sector)
+                        {
+                            palette.dim(&mark.to_string())
                         } else if sector == active && elapsed.is_some() {
                             palette.bold(&glyph.lit.to_string())
                         } else {
@@ -250,12 +348,6 @@ impl View {
                 lines.push(track);
             }
             let value = elapsed.map_or_else(String::new, |_| {
-                let total: u64 = self
-                    .dial
-                    .weights
-                    .iter()
-                    .map(|&weight| u64::from(weight))
-                    .sum();
                 let odds = format!("{}{}/{}", glyph.separator, self.dial.weights[active], total);
                 let label = format!("{} {}", active + 1, self.dial.labels[active]);
                 if columns(&odds) + 6 <= width {
@@ -314,6 +406,35 @@ mod tests {
             );
             assert_eq!(view.sector(0.0, view.position(view.stop())), selected);
             assert_eq!(view.position(view.stop() + 1.0), view.travel);
+        }
+    }
+
+    #[test]
+    fn large_catalogs_keep_the_landed_sector_in_the_legend() {
+        let view = View::new(
+            Dial {
+                title: "MODEL",
+                key: None,
+                held: false,
+                labels: (1..=256).map(|index| format!("m{index}")).collect(),
+                weights: vec![1; 256],
+                selected: 247,
+            },
+            0.0,
+        );
+        for subcells in [false, true] {
+            let palette = Palette {
+                subcells,
+                ..Palette::plain()
+            };
+            for size in [(58, 16), (27, 7)] {
+                let frame = view.frame(size, Some(view.stop()), palette, true);
+                let text = frame.lines.join("\n");
+                assert!(
+                    text.contains("248 m248") && text.contains("1/256"),
+                    "{text}"
+                );
+            }
         }
     }
 }

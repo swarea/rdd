@@ -33,6 +33,13 @@ flowchart LR
 | Recording | Each committed outcome is appended to a bounded local journal with its candidates, selected index, identifiers, and state, and with what decided it: a Galton path, a walk's start and coin, a pool's capsules, or a renewal gate's face. A gate that keeps the draw with no fresh dimension produces a held record. Prompts and task content are never recorded. | `journal.rs` |
 | Presentation | Reels, the wheel, the deck, dice, the Galton board, capsule pools, the walk's coin and track, and the renewal die render from presentation data into frames, and the screen writes only the rows that changed, with autowrap off so a line drawn wider than measured cannot spill into the next row. Per-user preferences choose color, glyphs, motion, and legends without reaching the draw. The observer builds the same instruments from journal records and gives each session a lane. | `terminal/`, `dice.rs`, `galton.rs` |
 
+The wheel, Galton board, and six-sided dice derive their geometry from
+the decision and the current elapsed time. A small raster samples it
+at a nominal 1:2 cell aspect ratio and emits Braille or quadrant
+characters into the same rows as text. Probability labels and the
+dominant die face's pips use whole cells. The scene compositor and
+row diff handle those rows alongside the conventional instruments.
+
 ## Boundaries and identity
 
 | Boundary | Detected by | Repeated delivery |

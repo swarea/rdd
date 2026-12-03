@@ -2,6 +2,7 @@
 //! value. The faces shown while tumbling are a display effect derived from
 //! time, not draws.
 
+use super::cube;
 use super::view::{Frame, Glyphs, Palette, center, center_lines, clip, glyphs, place};
 
 pub struct Roll {
@@ -144,6 +145,46 @@ impl View {
         let count = self.roll.values.len();
         let row = count * (self.width + 2) + count.saturating_sub(1);
         let outcome = self.outcome(settled);
+        let projected = count * cube::COLUMNS + count.saturating_sub(1);
+        if self.roll.faces == 6
+            && palette.subcells()
+            && available >= projected
+            && usize::from(size.1) >= cube::ROWS + 4
+        {
+            let mut lines = vec![String::new(); cube::ROWS];
+            for (index, &value) in self.roll.values.iter().enumerate() {
+                let phase =
+                    ((time - self.delay) / (self.settles(index) - self.delay)).clamp(0.0, 1.0);
+                let visible = if elapsed.is_some() {
+                    value
+                } else {
+                    1 + (index % 6) as u16
+                };
+                let die = cube::draw(visible, phase, index, phase == 1.0, palette);
+                for (line, row) in lines.iter_mut().zip(die) {
+                    if index > 0 {
+                        line.push(' ');
+                    }
+                    line.push_str(&row);
+                }
+            }
+            if !self.roll.title.is_empty() {
+                lines.insert(0, palette.dim(self.roll.title));
+            }
+            lines.push(if settled {
+                palette.result(&clip(&outcome, available))
+            } else {
+                palette.dim(&clip(&outcome, available))
+            });
+            if let Some(context) = self.roll.context.as_deref().filter(|_| settled) {
+                lines.push(palette.held(&clip(context, available)));
+            }
+            if !hint.is_empty() {
+                lines.push(palette.dim(&clip(hint, available)));
+            }
+            let width = center_lines(&mut lines, available);
+            return place(size, width, lines);
+        }
         if available < row.max(24) || size.1 < 7 {
             let width = available.min(60);
             let faces = (0..count)
@@ -268,23 +309,29 @@ impl View {
 
 /// A D6 keeps the diagonal, opposite corners, and center of a physical face.
 fn pips(face: u16, row: usize, dot: char) -> String {
-    let left = match row {
-        0 => face >= 2,
-        1 => face == 6,
-        _ => face >= 4,
-    };
-    let right = match row {
-        0 => face >= 4,
-        1 => face == 6,
-        _ => face >= 2,
-    };
     let spot = |present| if present { dot } else { ' ' };
-    format!(
-        "{} {} {}",
-        spot(left),
-        spot(row == 1 && face % 2 == 1),
-        spot(right)
-    )
+    pip_grid(face)
+        .skip(row * 3)
+        .take(3)
+        .map(|(_, on)| spot(on).to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(super) fn pip_grid(face: u16) -> impl Iterator<Item = (usize, bool)> {
+    [
+        face >= 2,
+        false,
+        face >= 4,
+        face == 6,
+        face % 2 == 1,
+        face == 6,
+        face >= 4,
+        false,
+        face >= 2,
+    ]
+    .into_iter()
+    .enumerate()
 }
 
 #[cfg(test)]

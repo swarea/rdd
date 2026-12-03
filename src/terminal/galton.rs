@@ -2,6 +2,7 @@
 //! bin. Beneath the pegs, the exact distribution over bins stands as a
 //! histogram, so the landing can be read against its chance.
 
+use super::raster::{Ink, Marker, Raster};
 use super::view::{Frame, Palette, center, center_lines, clip, columns, glyphs, place};
 
 pub struct Fall {
@@ -125,6 +126,61 @@ impl View {
         }
     }
 
+    fn ball_position(&self, time: f64) -> (f64, f64) {
+        let fall = self.falling();
+        let t = ((time - self.delay) / fall).clamp(0.0, 1.0);
+        let progress = self.rows() as f64 * (0.45 * t + 0.55 * t * t);
+        let row = progress.floor() as usize;
+        let x = f64::from(self.offset(2 * row));
+        if row == self.rows() {
+            let land = ((time - self.delay - fall) / LANDING).clamp(0.0, 1.0);
+            let rebound = 0.8 * (std::f64::consts::PI * land).sin() * (1.0 - land);
+            return (x, 2.0 * progress + 0.75 - rebound);
+        }
+        // The peg redirects the ball sideways. It accelerates down toward
+        // the next peg. Both positions are fixed by the recorded path.
+        let u = progress.fract();
+        let direction = if self.fall.path[row] { 1.0 } else { -1.0 };
+        let dx = f64::from(SPACING) / 2.0 * u * (2.0 - u);
+        (
+            x + direction * dx,
+            2.0 * (row as f64 + u * (0.45 + 0.55 * u)) + 0.75,
+        )
+    }
+
+    fn subcell_pegs(
+        &self,
+        width: usize,
+        elapsed: Option<f64>,
+        settled: bool,
+        palette: Palette,
+    ) -> Vec<String> {
+        let ball = elapsed.map(|time| self.ball_position(time));
+        let midpoint = width as f64 / 2.0;
+        let radius = 0.81;
+        Raster::sample(width, self.rows() + 1, Marker::Braille, |x, y| {
+            let x = x - midpoint;
+            if ball.is_some_and(|(bx, by)| (x - bx).powi(2) + (y - by).powi(2) < radius * radius) {
+                return if settled { Ink::Result } else { Ink::Motion };
+            }
+            let row = (y / 2.0).floor();
+            if row >= self.rows() as f64 {
+                return Ink::Empty;
+            }
+            let spacing = f64::from(SPACING);
+            let origin = -row * spacing / 2.0;
+            let peg = ((x - origin) / spacing).round().clamp(0.0, row);
+            let dx = x - (origin + peg * spacing + 0.25);
+            let dy = y - (row * 2.0 + 1.75);
+            if dx * dx + dy * dy < 0.23 * 0.23 {
+                Ink::Surface
+            } else {
+                Ink::Empty
+            }
+        })
+        .lines(palette)
+    }
+
     fn outcome(&self, settled: bool) -> String {
         let separator = glyphs().separator;
         if !settled {
@@ -162,7 +218,6 @@ impl View {
         let available = usize::from(size.0.saturating_sub(1));
         let time = elapsed.unwrap_or(0.0);
         let settled = elapsed.is_some_and(|time| time >= self.stop());
-        let landed = elapsed.is_some() && time >= self.delay + self.falling();
         let step = if elapsed.is_some() {
             self.step(time)
         } else {
@@ -214,27 +269,29 @@ impl View {
             // Centered on the board, as the result below it is.
             lines.push(palette.dim(&center(context, board.min(available))));
         }
-        for row in 0..=rows {
-            let mut cells = vec![String::from(" "); board];
-            if row < rows {
-                for peg in 0..=row as i32 {
-                    cells[column((2 * peg - row as i32) * SPACING / 2)] =
-                        palette.dim(&glyph.peg.to_string());
+        if palette.subcells() {
+            lines.extend(self.subcell_pegs(board, elapsed, settled, palette));
+        } else {
+            for row in 0..=rows {
+                let mut cells = vec![String::from(" "); board];
+                if row < rows {
+                    for peg in 0..=row as i32 {
+                        cells[column((2 * peg - row as i32) * SPACING / 2)] =
+                            palette.dim(&glyph.peg.to_string());
+                    }
                 }
+                if let Some((step, at)) = ball
+                    && step / 2 == row
+                {
+                    let mark = glyph.ball.to_string();
+                    cells[at] = if settled {
+                        palette.result(&mark)
+                    } else {
+                        palette.bold(&mark)
+                    };
+                }
+                lines.push(cells.concat());
             }
-            if let Some((step, at)) = ball
-                && step / 2 == row
-            {
-                let mark = glyph.ball.to_string();
-                cells[at] = if landed && !settled {
-                    palette.bold(&mark)
-                } else if settled {
-                    palette.result(&mark)
-                } else {
-                    palette.bold(&mark)
-                };
-            }
-            lines.push(cells.concat());
         }
         let peak = self
             .fall
@@ -370,6 +427,22 @@ mod tests {
             assert_eq!(board.offset(12), (2 * bin - 6) * SPACING / 2);
             assert_eq!(board.step(board.stop()), 12);
             assert_eq!(board.step(0.0), 0);
+            let time_at = |row: f64| {
+                let p = row / 6.0;
+                board.falling() * ((0.45_f64.powi(2) + 2.2 * p).sqrt() - 0.45) / 1.1
+            };
+            for row in 0..6 {
+                let time = time_at(row as f64 + 0.5);
+                let (x, y) = board.ball_position(time);
+                let start = f64::from(board.offset(2 * row));
+                let end = f64::from(board.offset(2 * row + 2));
+                assert!(x > start.min(end) && x < start.max(end));
+                assert!(y > 2.0 * row as f64 + 0.75 && y < 2.0 * (row + 1) as f64 + 0.75);
+            }
+            assert_eq!(
+                board.ball_position(board.stop()).0,
+                f64::from(board.offset(12))
+            );
         }
     }
 

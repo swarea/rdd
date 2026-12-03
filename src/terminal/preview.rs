@@ -180,6 +180,14 @@ pub fn examples() -> Vec<(&'static str, Exhibit)> {
                 "selection": {"outcome": "Trace"},
             }),
         ),
+        (
+            "DICE",
+            json!({
+                "v": 1, "time_ms": 0, "host": "preview", "event": "request",
+                "state": "configured", "instrument": "dice",
+                "roll": {"faces": 6, "values": [2, 5]}
+            }),
+        ),
     ];
     examples
         .into_iter()
@@ -281,6 +289,10 @@ pub fn play(tour: bool, example: Option<&str>) -> io::Result<i32> {
                         index = (index + gallery.len() - 1) % gallery.len()
                     }
                     KeyCode::Right | KeyCode::Down => index = (index + 1) % gallery.len(),
+                    KeyCode::Char('g') if std::ptr::eq(glyphs(), &super::view::UNICODE) => {
+                        screen.palette.subcells = !screen.palette.subcells;
+                        continue;
+                    }
                     KeyCode::Enter | KeyCode::Char(' ') if animated && !settled => {
                         skipped = true;
                         continue;
@@ -334,7 +346,12 @@ fn gallery_frame(
         } else {
             format!("Arrows browse{separator}q quit")
         };
-        let hint = if super::view::columns(&hint) <= width {
+        let graphics = format!("{hint}{separator}g graphics");
+        let hint = if std::ptr::eq(glyphs(), &super::view::UNICODE)
+            && super::view::columns(&graphics) <= width
+        {
+            graphics
+        } else if super::view::columns(&hint) <= width {
             hint
         } else if animated {
             let action = if settled { "replay" } else { "settle" };

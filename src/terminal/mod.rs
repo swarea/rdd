@@ -1,11 +1,13 @@
 mod capsules;
 mod card;
+mod cube;
 mod dial;
 mod dice;
 mod galton;
 mod platform;
 mod preferences;
 mod preview;
+mod raster;
 #[cfg(test)]
 mod rendering_tests;
 mod scene;
