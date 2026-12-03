@@ -21,7 +21,7 @@ ENTER = "\x1b[?1049h"
 EXIT = "\x1b[?1049l"
 PAINTED = "\x1b[?2026l"
 KEYS = {"left": b"\x1b[D", "right": b"\x1b[C", "up": b"\x1b[A",
-        "down": b"\x1b[B", "enter": b"\r", "tab": b"\t", "esc": b"\x1b"}
+        "down": b"\x1b[B", "enter": b"\r", "tab": b"\t", "esc": b"\x1b", "graphics": b"g"}
 SCENES = {
     "reel": ["spin", "--seed", "42"],
     "wheel": ["wheel", "--seed", "42"],
@@ -37,6 +37,7 @@ SCENES = {
     "renewal": "renewal-keep",
     "composition": "renewal-walk-and-deck",
     "recovery": "recovery",
+    "weighted-model": "weighted-model",
     "watch": ["watch"],
     "waiting": ["watch"],
 }
@@ -221,6 +222,8 @@ def main():
     parser.add_argument("--keys", nargs="+", choices=KEYS, help="keys to send on the first frame")
     parser.add_argument("--sheet", type=Path, help="combine generated PNGs in a two-column sheet")
     parser.add_argument("--appearance", choices=("classic", "signal", "terminal", "mono"), default="classic")
+    parser.add_argument("--graphics", choices=("subcells", "characters"),
+                        help="select subcell graphics or conventional glyphs")
     parser.add_argument("--font", default="DejaVu Sans Mono,Menlo,Consolas",
                         help="agg font families; the first one installed is used")
     parser.add_argument("--hold", type=float, default=1.0, help="cap long idle gaps in seconds")
@@ -271,9 +274,12 @@ def main():
                 still = (isinstance(command, str) and args.format == "png"
                          and args.at is None and not args.resize and not args.keys)
                 prefs = root / "presentation.json"
-                prefs.write_text(json.dumps({"glyphs": glyphs, "theme": args.appearance,
-                                             "hints": not still, "settle_ms": 650,
-                                             "speed": "off" if still else "normal"}))
+                settings = {"glyphs": glyphs, "theme": args.appearance,
+                            "hints": not still, "settle_ms": 650,
+                            "speed": "off" if still else "normal"}
+                if args.graphics:
+                    settings["graphics"] = args.graphics
+                prefs.write_text(json.dumps(settings))
                 env = dict(os.environ, TERM="xterm-256color", RDD_PRESENTATION=str(prefs),
                            RDD_STATE_DIR=str(args.state_dir.resolve() if name == "watch" else root),
                            RDD_JOURNAL="off")

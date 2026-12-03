@@ -17,6 +17,7 @@ pub struct Preferences {
     pub speed: Speed,
     pub settle_ms: Option<u16>,
     glyphs: Glyphs,
+    graphics: Graphics,
     ambiguous_width: AmbiguousWidth,
     hints: bool,
     headings: Headings,
@@ -72,6 +73,7 @@ impl Default for Preferences {
             speed: Speed::default(),
             settle_ms: None,
             glyphs: Glyphs::default(),
+            graphics: Graphics::default(),
             ambiguous_width: AmbiguousWidth::default(),
             hints: true,
             headings: Headings::default(),
@@ -186,6 +188,14 @@ enum Glyphs {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
+enum Graphics {
+    #[default]
+    Subcells,
+    Characters,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum AmbiguousWidth {
     #[default]
     Narrow,
@@ -265,6 +275,9 @@ impl Preferences {
         let result = self.accent.map_or(result, Accent::color);
         let color = |role: Option<Color>| role.filter(|_| !no_color());
         Palette {
+            subcells: self.graphics == Graphics::Subcells
+                && self.glyphs == Glyphs::Unicode
+                && self.ambiguous_width == AmbiguousWidth::Narrow,
             accent: color(result),
             motion: color(motion),
             held: color(held),
@@ -289,6 +302,18 @@ impl Preferences {
         }
         vec![
             ("theme", self.theme.describe().into()),
+            (
+                "graphics",
+                if self.graphics == Graphics::Subcells
+                    && self.glyphs == Glyphs::Unicode
+                    && self.ambiguous_width == AmbiguousWidth::Narrow
+                {
+                    "subcells"
+                } else {
+                    "characters"
+                }
+                .into(),
+            ),
             ("accent", accent),
             ("speed", self.speed.describe().into()),
             (
@@ -382,9 +407,18 @@ mod tests {
         let preferences = parse(r#"{"glyphs":"ascii","hints":false}"#).unwrap();
         let palette = preferences.prepare();
         assert!(!palette.hints);
+        assert!(!palette.subcells());
         assert_eq!(view::glyphs().rule, "-");
         assert_eq!(view::clip("abcdef", 4), "abc~");
         Preferences::default().prepare();
+        assert_eq!(view::glyphs().rule, "─");
+        assert!(Preferences::default().prepare().subcells());
+        assert!(
+            !parse(r#"{"graphics":"characters"}"#)
+                .unwrap()
+                .prepare()
+                .subcells()
+        );
         assert_eq!(view::glyphs().rule, "─");
         assert!(parse(r#"{"glyphs":"braille"}"#).is_err());
         // Headings follow the room unless chosen.

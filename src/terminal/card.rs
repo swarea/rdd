@@ -289,6 +289,7 @@ mod tests {
     #[test]
     fn settled_card_keeps_one_outline_color() {
         let palette = Palette {
+            subcells: true,
             accent: Some(Color::Theme(36)),
             motion: None,
             held: None,

@@ -21,8 +21,7 @@ journaled model for each request. It is rendered from the cast with
 Claude Code 2.1.331 session against a loopback fixture provider. Its
 profile authorizes two models, a 35% redraw chance, and a new walk effort
 on every request. The recording includes a redraw to a different model.
-It and the standalone reel and wheel recordings, which use seed 42, were
-rendered with agg 1.9.0 at 17px. The observer recording shortens pauses
+It was rendered with agg 1.9.0 at 17px. The recording shortens pauses
 over 0.95 seconds.
 
 `mark.svg` is the artwork as drawn: one ink colour, `#1d232c`, on a

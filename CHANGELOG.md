@@ -37,6 +37,10 @@ introduced it.
 - Narrow observer history keeps the decision visible beside a shorter
   host and state label. Enter opens the settings of a held or native
   decision as well as replaying an instrument when there is one.
+- The full wheel draws rotating weighted sectors on a Braille rim.
+  Galton balls move between recorded pegs at subcell resolution, and
+  six-sided dice tumble as projected cubes on roomier screens.
+  `graphics: "characters"` keeps conventional Unicode instruments.
 - Strategy cards slide out of an overlapping stack and turn face up.
   Six-sided dice show pips, capsule draws move to a separate socket,
   and roomy compositions retain the result of the gate that preceded them.

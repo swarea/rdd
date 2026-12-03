@@ -14,6 +14,7 @@ fn replay(sizes: &[(u16, u16)], ambiguous_wide: bool, wide_layout: bool) -> usiz
     super::view::use_style(false, wide_layout);
     let mut clears = 0;
     let color = Palette {
+        subcells: true,
         accent: Some(Color::Theme(36)),
         motion: Some(Color::Rgb(36, 96, 214)),
         held: Some(Color::Rgb(122, 134, 168)),

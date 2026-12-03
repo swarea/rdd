@@ -124,7 +124,7 @@ pub struct Glyphs {
     pub bars: [&'static str; 8],
 }
 
-pub const UNICODE: Glyphs = Glyphs {
+pub static UNICODE: Glyphs = Glyphs {
     rule: "─",
     side: "│",
     corners: ["┌", "┐", "└", "┘"],
@@ -151,7 +151,7 @@ pub const UNICODE: Glyphs = Glyphs {
 };
 
 /// For terminals and fonts without box drawing or symbols.
-pub const ASCII: Glyphs = Glyphs {
+pub static ASCII: Glyphs = Glyphs {
     rule: "-",
     side: "|",
     corners: ["+", "+", "+", "+"],
@@ -229,6 +229,8 @@ impl Color {
 
 #[derive(Clone, Copy)]
 pub struct Palette {
+    /// Use subcell graphics where the instrument and glyph policy allow.
+    pub subcells: bool,
     /// Accent for a settled result. NO_COLOR clears every color.
     pub accent: Option<Color>,
     /// The aperture of an instrument in motion.
@@ -247,6 +249,17 @@ pub struct Palette {
 }
 
 impl Palette {
+    pub fn subcells(self) -> bool {
+        self.subcells && std::ptr::eq(glyphs(), &UNICODE)
+    }
+
+    pub fn moving(self, text: &str) -> String {
+        match self.motion {
+            Some(color) => self.style(&format!("1;{}", color.sgr()), text),
+            None => self.bold(text),
+        }
+    }
+
     pub fn dim(self, text: &str) -> String {
         self.style("2", text)
     }
@@ -297,6 +310,7 @@ impl Palette {
     #[cfg(test)]
     pub fn plain() -> Self {
         Self {
+            subcells: true,
             accent: None,
             motion: None,
             held: None,
@@ -636,6 +650,7 @@ mod tests {
     #[test]
     fn no_color_keeps_the_attributes_that_mark_state() {
         let mono = Palette {
+            subcells: true,
             accent: None,
             motion: None,
             held: None,
@@ -647,6 +662,7 @@ mod tests {
         assert_eq!(mono.aperture("x", true, true), "\x1b[1;7mx\x1b[0m");
         assert_eq!(mono.dim("x"), "\x1b[2mx\x1b[0m");
         let color = Palette {
+            subcells: true,
             accent: Some(Color::Theme(36)),
             motion: None,
             held: None,
