@@ -4,12 +4,10 @@
 import argparse
 import codecs
 import errno
-import fcntl
 import json
 import math
 import os
 from pathlib import Path
-import pty
 import re
 import select
 import shutil
@@ -17,7 +15,6 @@ import signal
 import struct
 import subprocess
 import tempfile
-import termios
 import time
 
 ENTER = "\x1b[?1049h"
@@ -53,6 +50,9 @@ GALLERY = ("reel", "wheel", "dice", "galton", "walk", "deck", "pool", "renewal")
 
 
 def resize(fd, columns, rows):
+    import fcntl
+    import termios
+
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
 
 
@@ -73,6 +73,10 @@ def stop(pid):
 
 
 def capture(argv, env, size, cast, *, endpoint, final_size, duration, keys=b""):
+    import fcntl
+    import pty
+    import termios
+
     master, slave = pty.openpty()
     resize(slave, *size)
     pid = os.fork()
@@ -237,6 +241,8 @@ def main():
     scenarios = tuple(dict.fromkeys(
         scene for name in args.scenes for scene in (GALLERY if name == "gallery" else (name,))
     ))
+    if scenarios and os.name != "posix":
+        parser.error("direct recording requires a POSIX PTY; use --from-cast to render an existing capture")
     if not scenarios and not args.from_cast:
         parser.error("name a scene, or use --list")
     if "watch" in scenarios and not args.state_dir:
