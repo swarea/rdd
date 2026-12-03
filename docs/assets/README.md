@@ -1,16 +1,27 @@
 # Assets
 
 `mark.png` is the repository mark the README displays at 96×96, and
-`mark.svg` is the vector artwork it is rendered from. `composition.gif` is a fixed gallery example of a renewal, reel, walk, and
-deck. `instruments.png` combines eight settled terminal captures.
+`mark.svg` is the vector artwork it is rendered from.
+
+`composition.gif` is a fixed gallery example of a renewal, reel, walk,
+and deck. `instruments.png` combines eight settled terminal captures.
 `deck.gif` shows a deal, the card turning, and the remaining stack.
-`watch.gif` and `watch-walk.gif` were recorded beside native sessions.
+They are recorded with `scripts/record.py` as described in
+[CONTRIBUTING](../../CONTRIBUTING.md#record-the-instruments) and rendered
+with agg 1.9.0 in DejaVu Sans Mono at 15px.
+
+`watch.gif` shows Pi 1.7.0 above `rdd watch` in a 100×40 terminal
+during four requests against a loopback fixture provider. Its profile
+authorizes two models with `low` and `high` thinking and deals the
+built-in strategy deck on every request. The provider received the
+journaled model for each request. It is rendered from the cast with
+`scripts/record.py --from-cast`.
 
 `watch-walk.gif` shows `rdd watch` at 88×18 during five requests in one
 Claude Code 2.1.331 session against a loopback fixture provider. Its
 profile authorizes two models, a 35% redraw chance, and a new walk effort
 on every request. The recording includes a redraw to a different model.
-The standalone reel and wheel recordings use seed 42. The captures were
+It and the standalone reel and wheel recordings, which use seed 42, were
 rendered with agg 1.9.0 at 17px. The observer recording shortens pauses
 over 0.95 seconds.
 
