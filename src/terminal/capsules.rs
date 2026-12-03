@@ -2,7 +2,7 @@
 //! capsules still in the pool and lifts out the recorded one, which stays out
 //! until the pool refills. The pool shown is the recorded state.
 
-use super::view::{Frame, Palette, center, clip, columns, glyphs, place};
+use super::view::{Frame, Palette, center, clean_label, clip, columns, glyphs, place};
 
 pub struct Pool {
     pub labels: Vec<String>,
@@ -26,7 +26,9 @@ impl Pool {
                 left.clone_from(&self.capsules);
             }
             states.push(left.clone());
-            left[drawn] = left[drawn].saturating_sub(1);
+            if let Some(left) = left.get_mut(drawn) {
+                *left = left.saturating_sub(1);
+            }
         }
         states
     }
@@ -50,8 +52,8 @@ impl Pool {
 }
 
 /// Stirring before each capsule lifts out, and the pause after it.
-const STIR: f64 = 0.7;
-const LIFT: f64 = 0.35;
+const STIR: f64 = 0.59;
+const LIFT: f64 = 0.38;
 const PAUSE: f64 = 0.25;
 
 pub struct View {
@@ -61,7 +63,10 @@ pub struct View {
 }
 
 impl View {
-    pub fn new(pool: Pool, delay: f64) -> Self {
+    pub fn new(mut pool: Pool, delay: f64) -> Self {
+        for label in &mut pool.labels {
+            *label = clean_label(label);
+        }
         let states = pool.states();
         Self {
             pool,
@@ -167,8 +172,18 @@ impl View {
             .unwrap_or(0)
             .min(24);
         let most = *self.pool.capsules.iter().max().unwrap_or(&1) as usize;
-        let row_width = name_width + 2 + most * 2;
-        let outcome = self.outcome(settled, index, out);
+        let outlet = most * 2 + 2;
+        let row_width = name_width + 2 + outlet + 1;
+        let refilled = index > 0 && self.states[index - 1].iter().sum::<u32>() == 1;
+        let outcome = if refilled && within < STIR / 2.0 {
+            format!(
+                "Pool refilled{}{} capsules",
+                glyph.separator,
+                state.iter().sum::<u32>()
+            )
+        } else {
+            self.outcome(settled, index, out)
+        };
         if available < row_width.max(20) || usize::from(size.1) < self.pool.labels.len() + 4 {
             let width = available.min(60);
             let line = if out || settled {
@@ -190,7 +205,8 @@ impl View {
 
         // Stirring lights one capsule in the pool at a time. It is a display
         // effect derived from time; the draw is already recorded.
-        let stir = (within * 22.0) as usize;
+        let progress = (within / STIR).clamp(0.0, 1.0);
+        let stir = (12.0 * (1.0 - (1.0 - progress).powi(2))) as usize;
         let in_pool: Vec<(usize, usize)> = state
             .iter()
             .enumerate()
@@ -207,23 +223,31 @@ impl View {
         for (row, label) in self.pool.labels.iter().enumerate() {
             let full = self.pool.capsules[row] as usize;
             let left = state[row] as usize;
-            let mut cells = Vec::new();
-            for slot in 0..full {
-                let present = slot < left;
-                // The drawn capsule is the last one left in its row.
-                let this = row == drawn && slot + 1 == left;
-                let mark = if !present || this && out {
-                    palette.dim(&glyph.hollow.to_string())
-                } else if this && lifted {
+            let extraction = (row == drawn && lifted).then(|| {
+                let origin = (left - 1) * 2;
+                let progress = ((within - STIR) / LIFT).clamp(0.0, 1.0);
+                let ease = progress * progress * (3.0 - 2.0 * progress);
+                origin + ((outlet - origin) as f64 * ease).round() as usize
+            });
+            let mut track = String::new();
+            for col in 0..=outlet {
+                let slot = col / 2;
+                let dot = if extraction == Some(col) {
                     palette.result(&glyph.ball.to_string())
+                } else if col % 2 != 0 || slot >= full {
+                    " ".to_owned()
+                } else if slot >= left || extraction.is_some() && slot + 1 == left {
+                    palette.dim(&glyph.hollow.to_string())
                 } else if lit == Some((row, slot)) {
                     palette.bold(&glyph.ball.to_string())
                 } else {
                     glyph.ball.to_string()
                 };
-                cells.push(mark);
+                track.push_str(&dot);
             }
-            let name = format!("{:<name_width$}", clip(label, name_width));
+            let name = clip(label, name_width);
+            let padding = " ".repeat(name_width - columns(&name));
+            let name = format!("{name}{padding}");
             let name = if row == drawn && settled {
                 palette.result(&name)
             } else if row == drawn && out {
@@ -231,7 +255,7 @@ impl View {
             } else {
                 palette.dim(&name)
             };
-            lines.push(format!("{name}  {}", cells.join(" ")));
+            lines.push(format!("{name}  {}", track.trim_end()));
         }
         lines.push(String::new());
         let outcome = center(&outcome, width);
@@ -259,6 +283,33 @@ mod tests {
             draws,
             context: None,
         }
+    }
+
+    #[test]
+    fn wide_and_combining_labels_begin_their_rows_at_the_same_socket() {
+        super::super::view::use_style(false, true);
+        let mut pool = pool(vec![1], vec![3, 2, 1]);
+        pool.labels = ["漢字", "한·e\u{301}", "A"].map(String::from).into();
+        let view = View::new(pool, 0.0);
+        let frame = view.frame((50, 16), Some(0.1), Palette::plain(), true);
+        let starts: Vec<_> = frame
+            .lines
+            .iter()
+            .filter(|line| {
+                ["漢字", "한", "A"]
+                    .iter()
+                    .any(|name| line.starts_with(name))
+            })
+            .filter_map(|line| {
+                line.split_once(glyphs().ball)
+                    .map(|(label, _)| columns(label))
+            })
+            .collect();
+        assert_eq!(starts.len(), 3);
+        assert!(
+            starts.windows(2).all(|pair| pair[0] == pair[1]),
+            "{starts:?}"
+        );
     }
 
     #[test]

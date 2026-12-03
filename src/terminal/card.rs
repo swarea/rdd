@@ -1,10 +1,7 @@
-//! A deck instrument: a card leaves the remaining deck and turns face up.
-//!
-//! The deck expresses sampling without replacement. Its face-down stack
-//! shows how many cards remained for this draw, and the settled card
-//! reports what is left before the deck is reshuffled.
+//! A deal moves the recorded top card away from the remaining deck.
+//! The screen stack encodes depth and the caption gives the exact count.
 
-use super::view::{Frame, Palette, center, clean_label, clip, columns, glyphs, place};
+use super::view::{Frame, Palette, center, clean_label, columns, glyphs, place};
 
 pub struct Card {
     /// Cards that were still in the deck for this draw.
@@ -16,10 +13,10 @@ pub struct Card {
     pub context: Option<String>,
 }
 
-const SHUFFLE: f64 = 0.75;
-const SLIDE: f64 = 0.3;
-const FLIP: f64 = 0.4;
-const SLIDE_COLUMNS: usize = 4;
+const PAUSE: f64 = 0.12;
+const DEAL: f64 = 0.48;
+const TURN: f64 = 0.38;
+const HEIGHT: usize = 5;
 
 pub struct View {
     card: Card,
@@ -35,9 +32,7 @@ impl View {
             .iter()
             .map(|label| columns(label))
             .max()
-            .unwrap_or(0)
-            .clamp(10, 22)
-            + 4;
+            .unwrap_or(0);
         Self { card, inner, delay }
     }
 
@@ -46,18 +41,23 @@ impl View {
     }
 
     pub fn stop(&self) -> f64 {
-        self.delay + SHUFFLE + SLIDE + FLIP
+        self.delay + PAUSE + DEAL + TURN
     }
 
     pub fn selected_label(&self) -> &str {
         &self.card.labels[self.card.selected]
     }
 
-    fn left_after(&self) -> String {
-        match self.card.labels.len() - 1 {
-            0 => "Last card. The deck reshuffles next".to_owned(),
-            1 => format!("1 card left of {}", self.card.total),
-            left => format!("{left} cards left of {}", self.card.total),
+    fn remaining(&self, dealt: bool) -> String {
+        let total = self.card.total;
+        let left = self.card.labels.len() - usize::from(dealt);
+        match (left, dealt) {
+            (0, _) => format!("Deck empty{}refills next draw", glyphs().separator),
+            (1, false) => format!("Last card of {total}"),
+            (_, false) if left == total => {
+                format!("Full deck{}{total} cards", glyphs().separator)
+            }
+            (_, _) => format!("{left} of {total} left"),
         }
     }
 
@@ -71,168 +71,197 @@ impl View {
         let available = usize::from(size.0.saturating_sub(1));
         let time = elapsed.map_or(0.0, |time| (time - self.delay).max(0.0));
         let settled = elapsed.is_some_and(|time| time >= self.stop());
-        let hint = match (observing, settled, elapsed.is_some()) {
-            (true, _, _) => "",
-            (false, true, _) => "Draw complete",
-            (false, false, true) => "Enter / Space  Skip     Esc  Cancel",
-            (false, false, false) => "Enter / Space  Deal     Esc  Cancel",
-        };
-        let status = if settled {
-            self.left_after()
+        let slide = ((time - PAUSE) / DEAL).clamp(0.0, 1.0);
+        let turn = ((time - PAUSE - DEAL) / TURN).clamp(0.0, 1.0);
+        let face_up = turn > 0.5 || settled;
+        let remaining = self.remaining(slide >= 1.0);
+        let hint = if observing || settled {
+            ""
+        } else if elapsed.is_some() {
+            palette.hint("Enter skip  Esc cancel")
         } else {
-            format!(
-                "{} of {} cards in the deck",
-                self.card.labels.len(),
-                self.card.total
-            )
+            palette.hint("Enter deal  Esc cancel")
         };
-        let full = self.inner + 2 + SLIDE_COLUMNS + 3;
-        if available < full || size.1 < 8 {
-            // Compact: the drawn name appears once the card turns.
-            let width = available.min(48);
-            let turned = settled || time >= SHUFFLE + SLIDE + FLIP / 2.0;
-            let label = if turned {
-                format!(" {} ", self.selected_label())
+        let rows = usize::from(size.1);
+        if available < 22 || rows < 8 {
+            let width = available.min(40);
+            let face = if face_up {
+                self.selected_label()
             } else {
-                glyphs().card_back.repeat(self.inner)
+                "Face down"
             };
-            let label = clip(&label, width.saturating_sub(5));
-            let face = if turned {
-                palette.aperture(&label, settled, true)
+            let mut lines = Vec::new();
+            if rows >= 5 && width >= 11 {
+                let face_width = (self.inner + 6).clamp(11, 24).min(width);
+                let label = face_up.then_some(face);
+                for row in [0, 2, 4] {
+                    let card = center(&card_row(row, face_width, label), width);
+                    lines.push(if row == 2 && settled {
+                        palette.result(&card)
+                    } else {
+                        palette.bold(&card)
+                    });
+                }
             } else {
-                palette.dim(&label)
-            };
-            let mut lines = vec![if width < 5 {
-                palette.bold(&clip("DECK", width))
-            } else {
-                format!("{} {face}", palette.bold("DECK"))
-            }];
-            if size.1 >= 2 {
-                lines.push(palette.dim(&clip(&status, width)));
+                lines.push(palette.aperture(&center(face, width), settled, face_up));
+            }
+            if rows > lines.len() {
+                let status =
+                    if slide >= 1.0 && self.card.labels.len() == 1 && width < columns(&remaining) {
+                        "Empty; refill next"
+                    } else {
+                        &remaining
+                    };
+                lines.push(palette.dim(&center(status, width)));
+            }
+            if rows > lines.len()
+                && let Some(context) = &self.card.context
+            {
+                lines.insert(0, palette.dim(&center(context, width)));
+            }
+            if rows > lines.len() && !hint.is_empty() {
+                lines.push(palette.dim(&center(hint, width)));
             }
             return place(size, width, lines);
         }
 
-        let width = available.min(full.max(40));
-        let mut lines = Vec::new();
-        if let Some(text) = &self.card.context {
-            lines.push(palette.dim(&clip(text, width)));
-        }
-        // Phase positions: shuffle, slide the top card out, then turn it.
-        let slide = ((time - SHUFFLE) / SLIDE).clamp(0.0, 1.0);
-        let turn = ((time - SHUFFLE - SLIDE) / FLIP).clamp(0.0, 1.0);
-        let offset = (slide * SLIDE_COLUMNS as f64).round() as usize;
-        let face_up = settled || turn >= 0.5;
-        let span = if settled {
-            self.inner
+        let inner = (self.inner + 4).clamp(12, 22);
+        // The deck and dealt card can stand apart on a wide table. A narrow
+        // one deals down and across, leaving the stack's corner in view.
+        let apart = available >= 2 * (inner + 2) + 7;
+        let inner = if apart {
+            inner
         } else {
-            ((self.inner as f64) * (1.0 - 2.0 * turn).abs())
-                .round()
-                .max(1.0) as usize
+            inner.min(available - 12)
         };
-        let indent = (self.inner - span) / 2;
-        let depth = self.card.labels.len().saturating_sub(1).min(3);
-        let phase = (time * 18.0) as usize;
-        let glyph = glyphs();
-        let [top_left, top_right, bottom_left, bottom_right] = glyph.corners;
-        let back = |row: usize| -> String {
-            (0..span)
-                .map(|column| {
-                    if (column + row + if time < SHUFFLE { phase } else { 0 }).is_multiple_of(2) {
-                        glyph.hatch
-                    } else {
-                        ' '
-                    }
-                })
-                .collect()
+        let card_width = inner + 2;
+        let layers = (self.card.labels.len() - 1)
+            .min(3)
+            .min(rows - HEIGHT - usize::from(!apart));
+        let deck_top = layers.saturating_sub(1);
+        let deck_left = 2 * deck_top;
+        let (destination_x, destination_y) = if apart {
+            (card_width + 2 * deck_top + 5, deck_top)
+        } else {
+            ((deck_left + 9).min(available - card_width), deck_top + 1)
         };
-        for row in 0..5 {
-            let inside = match row {
-                0 => format!("{top_left}{}{top_right}", glyph.rule.repeat(span)),
-                4 => format!("{bottom_left}{}{bottom_right}", glyph.rule.repeat(span)),
-                2 if face_up => {
-                    let label = clip(self.selected_label(), span);
-                    let text = center(&label, span);
-                    let text = if settled { palette.result(&text) } else { text };
-                    format!("{}{text}{}", glyph.side, glyph.side)
+        let width = destination_x + card_width;
+        let ease = slide * slide * (3.0 - 2.0 * slide);
+        let x = deck_left + ((destination_x - deck_left) as f64 * ease).round() as usize;
+        let y = deck_top + ((destination_y - deck_top) as f64 * ease).round() as usize;
+        // Turn about the center of the card, moving through a single edge.
+        let face_width = (card_width as f64 * (std::f64::consts::PI * turn).cos().abs())
+            .round()
+            .max(1.0) as usize;
+        let x = x + (card_width - face_width) / 2;
+
+        let mut table = vec![vec![' '; width]; destination_y + HEIGHT];
+        for layer in 0..layers {
+            for row in 0..HEIGHT {
+                let line = card_row(row, card_width, None);
+                for (cell, mark) in table[layer + row][2 * layer..].iter_mut().zip(line.chars()) {
+                    *cell = mark;
                 }
-                _ if face_up => format!("{}{}{}", glyph.side, " ".repeat(span), glyph.side),
-                _ => format!("{}{}{}", glyph.side, palette.dim(&back(row)), glyph.side),
-            };
-            // Before the deal, the rest of the deck sits behind the top card.
-            // Once the card slides out, the remaining stack stays at its origin.
-            let edge = |count: usize| match row {
-                0 => top_left.repeat(count),
-                4 => bottom_left.repeat(count),
-                _ => glyph.side.repeat(count),
-            };
-            let line = if offset == 0 {
-                let behind = match row {
-                    0 => top_right.repeat(depth),
-                    4 => bottom_right.repeat(depth),
-                    _ => glyph.side.repeat(depth),
-                };
-                format!("{}{inside}{behind}", " ".repeat(indent))
-            } else {
-                let rest = palette.dim(&edge(depth));
-                format!("{rest}{}{inside}", " ".repeat(offset + indent))
-            };
-            lines.push(line);
+            }
         }
-        lines.push(String::new());
-        lines.push(palette.dim(&clip(&status, width)));
-        if !hint.is_empty() {
-            lines.push(palette.dim(&clip(hint, width)));
+        let mut lines = Vec::new();
+        let has_context = rows >= table.len() + 2 && self.card.context.is_some();
+        if has_context {
+            lines.push(palette.dim(&center(self.card.context.as_deref().unwrap(), width)));
+        }
+        for (row, cells) in table.iter().enumerate() {
+            let under = |cells: &[char]| palette.dim(cells.iter().collect::<String>().trim_end());
+            let Some(card_y) = row.checked_sub(y).filter(|&row| row < HEIGHT) else {
+                lines.push(under(cells));
+                continue;
+            };
+            let left: String = cells[..x].iter().collect();
+            let right = &cells[x + face_width..];
+            let label = face_up.then_some(self.selected_label());
+            let card = card_row(card_y, face_width, label);
+            let card = if settled && card_y == 2 {
+                palette.result(&card)
+            } else {
+                palette.bold(&card)
+            };
+            lines.push(format!("{}{card}{}", palette.dim(&left), under(right)));
+        }
+        if lines.len() < rows {
+            lines.push(palette.dim(&center(&remaining, width)));
+        }
+        if lines.len() < rows && !hint.is_empty() {
+            lines.push(palette.dim(&center(hint, width)));
         }
         place(size, width, lines)
     }
 }
 
+/// Each structural glyph in the chosen alphabet occupies one cell. Card
+/// faces use display-cell clipping and padding for the printed label.
+fn card_row(row: usize, width: usize, label: Option<&str>) -> String {
+    let g = glyphs();
+    if width == 1 {
+        return g.side.to_owned();
+    }
+    let inside = width - 2;
+    match row {
+        0 => format!("{}{}{}", g.corners[0], g.rule.repeat(inside), g.corners[1]),
+        4 => format!("{}{}{}", g.corners[2], g.rule.repeat(inside), g.corners[3]),
+        _ => {
+            let content = match (label, row) {
+                (Some(label), 2) => center(label, inside),
+                (Some(_), _) => " ".repeat(inside),
+                (None, 2) => center(&format!("{}{}{}", g.hatch, g.hub, g.hatch), inside),
+                (None, _) if inside >= 6 => {
+                    center(&g.rule.repeat(inside.saturating_sub(6)), inside)
+                }
+                _ => " ".repeat(inside),
+            };
+            format!("{}{content}{}", g.side, g.side)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::view::visible;
     use super::*;
 
-    fn view(labels: &[&str], selected: usize) -> View {
+    fn deck(labels: &[&str]) -> View {
         View::new(
             Card {
-                labels: labels.iter().map(|label| label.to_string()).collect(),
-                selected,
+                labels: labels.iter().map(|&label| label.to_owned()).collect(),
+                selected: labels.len() - 1,
                 total: 6,
-                context: Some("gamma · low".into()),
+                context: Some("Merlin · Low".into()),
             },
-            0.5,
+            0.0,
         )
     }
 
     #[test]
-    fn deck_frames_fit_and_settle_face_up_on_the_drawn_card() {
-        let palette = Palette::plain();
-        for labels in [
-            &["Minimal"][..],
-            &["Direct", "Explore", "A much longer custom card"][..],
-        ] {
-            let view = view(labels, labels.len() - 1);
-            for columns in 1..80 {
-                for rows in 1..20 {
-                    for time in [None, Some(0.6), Some(1.4), Some(1.7), Some(9.0)] {
-                        let frame = view.frame((columns, rows), time, palette, true);
-                        assert!(frame.top as usize + frame.lines.len() <= rows as usize);
-                        for line in &frame.lines {
-                            assert!(
-                                frame.left as usize + super::super::view::visible(line)
-                                    < columns as usize,
-                                "{line}"
-                            );
-                        }
-                    }
+    fn card_turn_and_deck_occlusion_fit_at_each_size() {
+        let view = deck(&["Direct", "Explore", "確認・e\u{301} Plan"]);
+        for size in [(80, 20), (30, 10), (22, 7), (18, 3), (1, 1)] {
+            for tick in 0..=40 {
+                let frame = view.frame(size, Some(tick as f64 / 40.0), Palette::plain(), true);
+                assert!(usize::from(frame.top) + frame.lines.len() <= usize::from(size.1));
+                for line in &frame.lines {
+                    assert!(
+                        usize::from(frame.left) + visible(line) < usize::from(size.0),
+                        "{size:?} {line}"
+                    );
                 }
             }
-            let settled = view.frame((80, 20), Some(9.0), palette, true);
-            let text = settled.lines.join("\n");
-            assert!(text.contains(labels[labels.len() - 1]));
-            assert!(text.contains(&view.left_after()));
         }
-        assert!(view(&["Minimal"], 0).left_after().contains("reshuffles"));
-        assert_eq!(view(&["A", "B", "C"], 0).left_after(), "2 cards left of 6");
+
+        let wide = view.frame((70, 20), Some(view.stop()), Palette::plain(), true);
+        let text = wide.lines.join("\n");
+        assert!(text.contains("確認・e\u{301} Plan") && text.contains("2 of 6 left"));
+        assert!(text.contains("◉"));
+        assert!(wide.lines.iter().any(|line| line.matches("┌").count() >= 2));
+        let last = deck(&["Minimal"]);
+        assert_eq!(last.remaining(false), "Last card of 6");
+        assert_eq!(last.remaining(true), "Deck empty · refills next draw");
     }
 }

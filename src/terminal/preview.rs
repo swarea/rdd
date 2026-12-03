@@ -119,6 +119,56 @@ pub fn examples() -> Vec<(&'static str, Exhibit)> {
             ),
         ),
         (
+            "WALK TRACK",
+            base(
+                json!([{"name":"effort","labels":["Low","Mid","High","Max"],"selected":2,
+                        "path":"R","from":1}]),
+                json!({"model":"Merlin","effort":"High"}),
+            ),
+        ),
+        (
+            "LAST CARD",
+            base(
+                json!([{"name":"deck", "labels":["Test First"], "selected":0,"total":6}]),
+                json!({"model":"Merlin","effort":"Low","strategy":"Test First"}),
+            ),
+        ),
+        (
+            "FULL DECK",
+            base(
+                json!([{"name":"deck", "labels":strategies, "selected":4,"total":6}]),
+                json!({"model":"Merlin","effort":"Low","strategy":"Creative"}),
+            ),
+        ),
+        (
+            "BOUNDARY STAY",
+            base(
+                json!([{"name":"effort","labels":efforts,"selected":3,"path":"R","from":3}]),
+                json!({"model":"Merlin","effort":"Max"}),
+            ),
+        ),
+        (
+            "RENEWAL KEEP",
+            base(
+                json!([{"name":"renewal","labels":["keep","redraw"],"selected":0,
+                        "weights":[75,25],"roll":72}]),
+                json!({"model":"Merlin","effort":"Max"}),
+            ),
+        ),
+        (
+            "RENEWAL WALK AND DECK",
+            base(
+                json!([
+                    {"name":"renewal","labels":["keep","redraw"],"selected":1,
+                     "weights":[75,25],"roll":18},
+                    {"name":"model","labels":models,"selected":2},
+                    {"name":"effort","labels":efforts,"selected":2,"path":"L","from":3},
+                    {"name":"deck","labels":["Minimal","Careful"],"selected":0,"total":6},
+                ]),
+                json!({"model":"Merlin","effort":"High","strategy":"Minimal"}),
+            ),
+        ),
+        (
             "RECOVERY",
             json!({
                 "v": 1, "time_ms": 0, "host": "preview", "event": "recovery",
@@ -138,7 +188,15 @@ pub fn examples() -> Vec<(&'static str, Exhibit)> {
 }
 
 /// Open the interactive gallery, or play it through once in tour mode.
-pub fn play(tour: bool) -> io::Result<i32> {
+pub fn play(tour: bool, example: Option<&str>) -> io::Result<i32> {
+    let examples = examples();
+    let mut index = match example {
+        Some(name) => examples
+            .iter()
+            .position(|(title, _)| title.replace(' ', "-").eq_ignore_ascii_case(name))
+            .ok_or_else(|| crate::agent::invalid(format!("unknown preview example {name:?}")))?,
+        None => 0,
+    };
     if !super::available() {
         return Err(crate::agent::invalid(
             "rdd presentation --preview needs an interactive terminal",
@@ -155,11 +213,10 @@ pub fn play(tour: bool) -> io::Result<i32> {
     let mut screen = super::Screen::enter(preferences.prepare())?;
     interrupts.exit_when_stuck(Duration::from_millis(500));
 
-    let gallery: Vec<_> = examples()
+    let gallery: Vec<_> = examples
         .into_iter()
         .map(|(title, exhibit)| (title, Scene::observed(exhibit)))
         .collect();
-    let mut index = 0;
     let mut start = Instant::now();
     let mut skipped = false;
     let mut settle_at = None;
@@ -244,7 +301,7 @@ fn gallery_frame(
     if rows > 0 {
         lines[0] = palette.bold(&clip(&format!("{} / {count}   {title}", index + 1), width));
     }
-    let footer = rows >= 5;
+    let footer = rows >= 5 && palette.hints;
     let frame = scene.frame(
         (columns, rows.saturating_sub(1 + u16::from(footer))),
         Some(time),
@@ -268,6 +325,14 @@ fn gallery_frame(
         } else {
             format!("Arrows browse{separator}q quit")
         };
+        let hint = if super::view::columns(&hint) <= width {
+            hint
+        } else if animated {
+            let action = if settled { "replay" } else { "settle" };
+            format!("Arrows  Enter {action}  q")
+        } else {
+            "Arrows browse  q quit".to_owned()
+        };
         *lines.last_mut().unwrap() = palette.dim(&clip(&hint, width));
     }
     Frame {
@@ -281,6 +346,24 @@ fn gallery_frame(
 mod tests {
     use super::super::view::Palette;
     use super::*;
+
+    #[test]
+    fn a_renewed_composition_keeps_the_gate_result_with_the_landed_card() {
+        let (_, example) = examples()
+            .into_iter()
+            .find(|(name, _)| *name == "RENEWAL WALK AND DECK")
+            .unwrap();
+        let scene = Scene::observed(example);
+        let frame = scene.frame(
+            (60, 15),
+            Some(scene.stop()),
+            "",
+            Layout::Auto,
+            Palette::plain(),
+        );
+        assert!(frame.lines[0].contains("18") && frame.lines[0].contains("redraws"));
+        assert!(frame.lines.iter().any(|line| line.contains("Minimal")));
+    }
 
     #[test]
     fn every_example_composes_and_settles_in_small_and_large_panes() {

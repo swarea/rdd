@@ -335,6 +335,23 @@ impl Scene {
             return gate.frame(size, elapsed, palette, self.observing);
         }
         let elapsed = elapsed.map(|time| time - self.gate_end);
+        let receipt = self.gate.as_ref().filter(|_| size.1 >= 13);
+        if let Some(receipt) = receipt {
+            return context_frame(size, &receipt.outcome(true), palette, |size| {
+                self.after_gate(size, elapsed, title, layout, palette)
+            });
+        }
+        self.after_gate(size, elapsed, title, layout, palette)
+    }
+
+    fn after_gate(
+        &self,
+        size: (u16, u16),
+        elapsed: Option<f64>,
+        title: &str,
+        layout: Layout,
+        palette: Palette,
+    ) -> Frame {
         if let Some(lead) = &self.lead
             && (self.rest() == 1 || elapsed.is_none_or(|time| time < self.lead_end))
         {
@@ -441,6 +458,14 @@ impl Scene {
         if let Some(dial) = &self.dial
             && (self.reels.is_empty() || elapsed.is_some_and(|time| time >= dial.delay()))
         {
+            if let Some(die) = &self.dice
+                && size.1 >= 15
+                && elapsed.is_some_and(|time| time >= die.stop())
+            {
+                return context_frame(size, &die.outcome(true), palette, |size| {
+                    dial.frame(size, elapsed, palette, self.observing)
+                });
+            }
             return dial.frame(size, elapsed, palette, self.observing);
         }
         super::view::frame(
@@ -613,6 +638,26 @@ impl Scene {
 /// One frame above another, `offset` rows lower. The result keeps their
 /// common left edge and top, so what is laid out around it, such as a lane's
 /// caption, stays aligned with the instruments.
+/// Keep the first result visible across a handoff when the pane has room.
+fn context_frame(
+    (cols, rows): (u16, u16),
+    context: &str,
+    palette: Palette,
+    render: impl FnOnce((u16, u16)) -> Frame,
+) -> Frame {
+    let frame = render((cols, rows - 1));
+    let width = usize::from(cols.saturating_sub(1));
+    let mut lines = vec![palette.dim(&super::view::center(context, width))];
+    lines.resize(1 + usize::from(frame.top), String::new());
+    let pad = " ".repeat(usize::from(frame.left));
+    lines.extend(frame.lines.into_iter().map(|line| format!("{pad}{line}")));
+    Frame {
+        left: 0,
+        top: 0,
+        lines,
+    }
+}
+
 fn stacked(upper: Frame, offset: u16, lower: Frame) -> Frame {
     let left = upper.left.min(lower.left);
     let top = upper.top.min(offset + lower.top);

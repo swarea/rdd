@@ -28,6 +28,13 @@ introduced it.
 
 ### Changed
 
+- Strategy cards slide out of an overlapping stack and turn face up.
+  Six-sided dice show pips, capsule draws move to a separate socket,
+  and roomy compositions retain the result of the gate that preceded them.
+- The presentation gallery covers last and full decks, blocked walks,
+  renewal keeps, and a renewal followed by a walk and a deck. Start at an
+  example with `rdd presentation --preview --example NAME`.
+
 - The presentation preview has a browsable gallery with an optional
   automatic tour. Narrow wheels show their weighted sectors and the
   exact chance under the pointer. Reels and wheels settle at a more
