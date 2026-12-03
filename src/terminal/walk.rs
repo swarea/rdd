@@ -2,9 +2,7 @@
 //! lands on one level down or up; the marker then moves along the ordered
 //! efforts, and a step past either end bumps against it and stays.
 
-use unicode_width::UnicodeWidthStr;
-
-use super::view::{Frame, Palette, center, center_lines, clip, glyphs, place};
+use super::view::{Frame, Palette, center, center_lines, clip, columns, glyphs, place};
 
 pub struct Step {
     /// The dimension this walk decides, for an effort.
@@ -139,7 +137,7 @@ impl View {
             .step
             .labels
             .iter()
-            .map(|label| label.width())
+            .map(|label| columns(label))
             .max()
             .unwrap_or(1)
             .max(3)
@@ -238,7 +236,10 @@ impl View {
         }
         lines.push(names);
         let outcome = self.outcome(settled);
-        let width = track.max(outcome.width()).max(hint.width()).min(available);
+        let width = track
+            .max(columns(&outcome))
+            .max(columns(hint))
+            .min(available);
         lines.push(String::new());
         let outcome = center(&outcome, width);
         lines.push(if settled {
@@ -310,7 +311,8 @@ mod tests {
                     assert!(frame.lines.len() <= usize::from(size.1));
                     for line in &frame.lines {
                         assert!(
-                            usize::from(frame.left) + line.width() < usize::from(size.0),
+                            usize::from(frame.left) + super::super::view::visible(line)
+                                < usize::from(size.0),
                             "{size:?} {line:?}"
                         );
                     }

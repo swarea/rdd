@@ -8,6 +8,8 @@ introduced it.
 
 ### Fixed
 
+- History replay leaves live observer lanes and queued decisions intact.
+  Lane headings stay in place as instruments change.
 - The terminal no longer keeps residue from earlier frames. A line a
   terminal draws wider than measured, as consoles in a CJK locale draw
   the instruments' ambiguous-width glyphs, wrapped into the next row
@@ -26,6 +28,10 @@ introduced it.
 
 ### Changed
 
+- The presentation preview has a browsable gallery with an optional
+  automatic tour. Narrow wheels show their weighted sectors and the
+  exact chance under the pointer. Reels and wheels settle at a more
+  readable pace, including reels that wait on a parent decision.
 - The repository mark is a monochrome dial drawn as vector artwork,
   `docs/assets/mark.svg`, from which `mark.png` is rendered.
 - The `mark` presentation theme is named `signal`, since its red and
@@ -33,6 +39,8 @@ introduced it.
 
 ### Added
 
+- `ambiguous_width: "wide"` fits instruments and labels to terminals that
+  display East Asian ambiguous characters in two columns.
 - `rdd codex-live --capsules N` weights the preceding `--model`, and
   `--model-deck` deals Codex models from a finite pool per conversation,
   spending a capsule only when Codex accepts the draw.

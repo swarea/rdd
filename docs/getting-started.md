@@ -30,6 +30,7 @@ the reels move, so motion never changes the outcome.
 ```sh
 rdd spin --manual            # A accept, R redraw, P replay the motion, 1-4 hold, B bypass
 rdd spin --layout focused    # also: auto, stacked
+rdd presentation --preview   # browse all the instruments
 rdd wheel                    # a weighted recovery wheel
 rdd dice 3d6                 # three dice and the exact chance of their total
 rdd --json --seed 42         # a reproducible draw as JSON

@@ -1,6 +1,6 @@
 use std::f64::consts::TAU;
 
-use super::view::{Frame, Palette, center, clean_label, clip, glyphs, place};
+use super::view::{Frame, Palette, center, clean_label, clip, columns, glyphs, place};
 
 pub struct Dial {
     pub title: &'static str,
@@ -18,7 +18,7 @@ pub struct View {
     travel: f64,
 }
 
-const SPIN: f64 = 1.75;
+const SPIN: f64 = 1.45;
 
 impl View {
     pub fn new(mut dial: Dial, delay: f64) -> Self {
@@ -72,9 +72,15 @@ impl View {
             return self.travel;
         }
         let fraction = ((elapsed - self.delay) / SPIN).clamp(0.0, 1.0);
-        // Integrate a smooth bell-shaped velocity for a settled stop.
-        let ease = fraction * fraction * fraction * (10.0 + fraction * (-15.0 + 6.0 * fraction));
-        self.travel * ease
+        // A short impulse sets the wheel in motion, then a steady drag
+        // slows it down. The speed joins continuously at the handoff.
+        let impulse = 0.18;
+        let distance = if fraction < impulse {
+            fraction * fraction / impulse
+        } else {
+            1.0 - (1.0 - fraction).powi(2) / (1.0 - impulse)
+        };
+        self.travel * distance
     }
 
     fn sector(&self, angle: f64, position: f64) -> usize {
@@ -100,7 +106,23 @@ impl View {
         observing: bool,
     ) -> Frame {
         let available = usize::from(size.0.saturating_sub(1));
-        let width = available.min(56);
+        let glyph = glyphs();
+        let full = available >= 42 && size.1 >= if observing { 13 } else { 14 };
+        let width = if full {
+            let legend = self
+                .dial
+                .labels
+                .iter()
+                .zip(&self.dial.weights)
+                .map(|(label, weight)| {
+                    3 + columns(label) + columns(glyph.separator) + weight.to_string().len()
+                })
+                .max()
+                .unwrap_or(0);
+            available.min((25 + legend).clamp(42, 56))
+        } else {
+            available.min(40)
+        };
         let position = self.position(elapsed.unwrap_or(self.delay));
         let active = self.sector(0.0, position);
         let settled = elapsed.is_some_and(|time| time >= self.stop());
@@ -113,9 +135,8 @@ impl View {
         } else {
             palette.hint("Enter / Space  Spin     Esc  Cancel")
         };
-        let glyph = glyphs();
         let mut lines = vec![palette.dim(&clip(self.dial.title, width))];
-        if width >= 42 && size.1 >= if observing { 13 } else { 14 } {
+        if full {
             let marks = self
                 .boundaries
                 .iter()
@@ -191,15 +212,59 @@ impl View {
                 lines.push(format!("{ring}    {entry}"));
             }
         } else {
-            if size.1 >= 4 {
-                lines.push(center(glyph.pointer, width));
+            let track_width = (width.min(33).saturating_sub(1)) | 1;
+            if track_width >= 9 && usize::from(size.1) >= 3 + usize::from(!hint.is_empty()) {
+                let middle = track_width / 2;
+                // Unroll the same weighted sectors around the fixed pointer.
+                // The display samples the circumference; the exact sector
+                // under the pointer and its weight stay in the readout.
+                let sectors: Vec<_> = (0..track_width)
+                    .map(|cell| {
+                        let angle = (cell as f64 - middle as f64) * TAU / track_width as f64;
+                        self.sector(angle, position)
+                    })
+                    .collect();
+                let mut track = " ".repeat((width - track_width) / 2);
+                let mut cell = 0;
+                while cell < track_width {
+                    let sector = sectors[cell];
+                    let end = cell
+                        + sectors[cell..]
+                            .iter()
+                            .take_while(|&&item| item == sector)
+                            .count();
+                    for index in cell..end {
+                        let mark = if index == middle {
+                            palette.aperture(glyph.pointer, settled, elapsed.is_some())
+                        } else if index == (cell + end - 1) / 2 && sector != active {
+                            palette.dim(&((b'1' + sector as u8) as char).to_string())
+                        } else if sector == active && elapsed.is_some() {
+                            palette.bold(&glyph.lit.to_string())
+                        } else {
+                            palette.dim(&glyph.track.to_string())
+                        };
+                        track.push_str(&mark);
+                    }
+                    cell = end;
+                }
+                lines.push(track);
             }
-            let value = if elapsed.is_some() {
-                &self.dial.labels[active]
-            } else {
-                ""
-            };
-            lines.push(palette.aperture(&center(value, width.min(26)), settled, elapsed.is_some()));
+            let value = elapsed.map_or_else(String::new, |_| {
+                let total: u64 = self
+                    .dial
+                    .weights
+                    .iter()
+                    .map(|&weight| u64::from(weight))
+                    .sum();
+                let odds = format!("{}{}/{}", glyph.separator, self.dial.weights[active], total);
+                let label = format!("{} {}", active + 1, self.dial.labels[active]);
+                if columns(&odds) + 6 <= width {
+                    format!("{}{}", clip(&label, width - columns(&odds)), odds)
+                } else {
+                    self.dial.labels[active].clone()
+                }
+            });
+            lines.push(palette.aperture(&center(&value, width), settled, elapsed.is_some()));
         }
         if !hint.is_empty() {
             lines.push(palette.dim(&clip(hint, width)));
@@ -211,6 +276,27 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_wheel_shows_the_landed_sector_and_exact_weight() {
+        let view = View::new(
+            Dial {
+                title: "MODEL",
+                key: None,
+                held: false,
+                labels: vec!["Alpha".into(), "Beta".into()],
+                weights: vec![3, 1],
+                selected: 1,
+            },
+            0.0,
+        );
+        let render = |time| view.frame((26, 6), Some(time), Palette::plain(), true);
+        let landed = render(view.stop());
+        let (before, after) = landed.lines[1].split_once(glyphs().pointer).unwrap();
+        assert!(before.ends_with(glyphs().lit) && after.starts_with(glyphs().lit));
+        assert!(landed.lines[2].contains("2 Beta") && landed.lines[2].contains("1/4"));
+        assert_ne!(render(0.0).lines[1], landed.lines[1]);
+    }
 
     #[test]
     fn every_weighted_sector_stops_below_the_pointer() {

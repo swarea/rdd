@@ -38,18 +38,22 @@ model already in use, which then continues its walk. A recorded Galton
 path, walk step, pool, or gate face that does not agree with the recorded
 selection is shown as an ordinary reel instead.
 
-The history lists recent decisions with their host, session, selection,
-and state. Held draws, native overrides, and unmanaged requests appear
-there without motion. Decisions with a single candidate in every
-dimension also appear in history. An override or unmanaged record clears
-the earlier instrument in that session's lane, as does an explicit native
-transition such as Pi restoration. A lane shows the latest recorded
-instrument. It can outlast the request that produced it. Older
-asynchronous events remain in history when they arrive late. Use Up and Down
-to select an entry and Enter to replay it. Tab and Shift-Tab move between
-lanes; the focused lane stays in view when others do not fit, and Enter
-or Space then skips only its motion. Enter or Space also skips the
-current motion. Esc or `q` closes the pane. Closing it affects no agent.
+The history lists recent decisions with their host, session, state, and
+selection. Ordinary held requests, native overrides, and unmanaged
+requests appear there without motion. A held record with a renewal roll
+also plays its die in the lane. An override, unmanaged request, or explicit
+native transition such as Pi restoration clears that session's instrument.
+A settled instrument can outlast the request that produced it. Late
+asynchronous events remain available in history.
+
+- **Up / Down** selects a history entry. **Enter** opens its replay, when
+  it has an instrument. Live lanes keep tracking new decisions during the
+  replay. **Esc** returns to the live view.
+- **Tab / Shift-Tab** focuses a live lane. The focused lane stays in view
+  when others do not fit. **Enter / Space** settles that lane's motion, or
+  all lanes when none is focused.
+- **q** closes the observer. **Esc** also closes it from the live view
+  when history has no selection.
 
 `--focus` shows only the newest lane at full width, and `--host pi` (or
 `opencode`, `claude`, `codex`) limits the pane to one agent.

@@ -10,7 +10,8 @@ use super::{Layout, paint, preview};
 /// second, with a resize part way, and compare every frame with a clean
 /// render of it, optionally on a terminal that draws ambiguous characters
 /// wide. Returns how many updates cleared the whole screen.
-fn replay(sizes: &[(u16, u16)], ambiguous_wide: bool) -> usize {
+fn replay(sizes: &[(u16, u16)], ambiguous_wide: bool, wide_layout: bool) -> usize {
+    super::view::use_style(false, wide_layout);
     let mut clears = 0;
     let color = Palette {
         accent: Some(Color::Theme(36)),
@@ -48,7 +49,11 @@ fn replay(sizes: &[(u16, u16)], ambiguous_wide: bool) -> usize {
                     }
                     let time = step as f64 / 30.0;
                     let frame = scene.frame(size, Some(time), title, Layout::Auto, palette);
-                    for line in frame.lines.iter().filter(|_| !ambiguous_wide) {
+                    for line in frame
+                        .lines
+                        .iter()
+                        .filter(|_| !ambiguous_wide || wide_layout)
+                    {
                         assert!(
                             usize::from(frame.left) + visible(line) <= usize::from(size.0),
                             "{title} {size:?} at {time:.2}s overflows: {line:?}"
@@ -80,7 +85,7 @@ const SIZES: [(u16, u16); 5] = [(100, 24), (80, 24), (44, 12), (30, 10), (120, 4
 
 #[test]
 fn incremental_frames_equal_clean_frames_for_every_composition() {
-    assert_eq!(replay(&SIZES, false), 0);
+    assert_eq!(replay(&SIZES, false, false), 0);
 }
 
 /// A console in a CJK locale draws East Asian ambiguous characters, which
@@ -89,7 +94,46 @@ fn incremental_frames_equal_clean_frames_for_every_composition() {
 /// into the next row and stay there, and no update may clear the screen.
 #[test]
 fn lines_drawn_wider_than_measured_leave_nothing_behind() {
-    assert_eq!(replay(&SIZES[..4], true), 0);
+    assert_eq!(replay(&SIZES[..4], true, false), 0);
+}
+
+#[test]
+fn wide_layout_fits_and_preserves_label_and_aperture_cells() {
+    use super::{Exhibit, Strip};
+
+    assert_eq!(replay(&SIZES, true, true), 0);
+    let scene = Scene::observed(Exhibit {
+        strips: vec![Strip {
+            key: 1,
+            title: "MODEL",
+            labels: vec!["다른".into(), "漢·e\u{301}·語".into()],
+            selected: 1,
+            held: false,
+            follows: None,
+        }],
+        ..Exhibit::default()
+    });
+    let (width, height) = (24, 10);
+    let frame = scene.frame(
+        (width, height),
+        Some(scene.stop()),
+        "",
+        Layout::Auto,
+        Palette::plain(),
+    );
+    let mut terminal = Terminal::new(width, height);
+    terminal.ambiguous_wide = true;
+    terminal.feed(super::ENTER);
+    terminal.feed(&paint(None, &frame));
+    let text = terminal.text();
+    let aperture = text.iter().find(|line| line.contains('[')).unwrap();
+    assert!(aperture.contains("漢·e\u{301}·語"));
+    assert_eq!(aperture.find('['), Some(usize::from(frame.left)));
+    assert!(aperture.trim_end().ends_with(']'));
+    assert!(
+        text.iter()
+            .any(|line| line.trim() == "----------------------")
+    );
 }
 
 #[test]

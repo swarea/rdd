@@ -24,7 +24,7 @@ impl Reel {
             .iter()
             .map(|label| clean_label(label))
             .collect();
-        let label_width = labels.iter().map(|label| label.width()).max().unwrap_or(0);
+        let label_width = labels.iter().map(|label| columns(label)).max().unwrap_or(0);
         let motion = if strip.held {
             Motion::fixed(strip.selected)
         } else {
@@ -182,15 +182,32 @@ pub const ASCII: Glyphs = Glyphs {
 
 thread_local! {
     // Presentation is rendered on the thread that loaded the preferences.
-    static GLYPHS: std::cell::Cell<&'static Glyphs> = const { std::cell::Cell::new(&UNICODE) };
+    static STYLE: std::cell::Cell<(&'static Glyphs, bool)> =
+        const { std::cell::Cell::new((&UNICODE, false)) };
 }
 
 pub fn glyphs() -> &'static Glyphs {
-    GLYPHS.with(std::cell::Cell::get)
+    STYLE.get().0
 }
 
-pub fn use_glyphs(glyphs: &'static Glyphs) {
-    GLYPHS.with(|cell| cell.set(glyphs));
+pub fn use_style(ascii: bool, ambiguous_wide: bool) {
+    // The instruments use single-cell structural glyphs. On terminals that
+    // widen ambiguous characters, use ASCII rails and markers while measuring
+    // arbitrary labels with the terminal's wide policy.
+    let glyphs = if ascii || ambiguous_wide {
+        &ASCII
+    } else {
+        &UNICODE
+    };
+    STYLE.set((glyphs, ambiguous_wide));
+}
+
+pub fn columns(text: &str) -> usize {
+    if STYLE.get().1 {
+        text.width_cjk()
+    } else {
+        text.width()
+    }
 }
 
 /// An accent as an SGR foreground parameter.
@@ -529,7 +546,7 @@ pub(super) fn visible(text: &str) -> usize {
             plain.push(c);
         }
     }
-    plain.width()
+    columns(&plain)
 }
 
 pub fn clean_label(label: &str) -> String {
@@ -563,7 +580,7 @@ pub fn center_lines(lines: &mut [String], width: usize) -> usize {
 
 pub fn center(text: &str, width: usize) -> String {
     let text = clip(text, width);
-    let padding = width - text.width();
+    let padding = width - columns(&text);
     format!(
         "{}{text}{}",
         " ".repeat(padding / 2),
@@ -572,7 +589,7 @@ pub fn center(text: &str, width: usize) -> String {
 }
 
 pub fn clip(text: &str, width: usize) -> String {
-    if text.width() <= width {
+    if columns(text) <= width {
         return text.to_owned();
     }
     let ellipsis = glyphs().ellipsis;
@@ -583,7 +600,7 @@ pub fn clip(text: &str, width: usize) -> String {
     let prefix: String = text
         .graphemes(true)
         .take_while(|part| {
-            used += part.width();
+            used += columns(part);
             used < width
         })
         .collect();

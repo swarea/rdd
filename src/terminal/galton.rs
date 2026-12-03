@@ -2,9 +2,7 @@
 //! bin. Beneath the pegs, the exact distribution over bins stands as a
 //! histogram, so the landing can be read against its chance.
 
-use unicode_width::UnicodeWidthStr;
-
-use super::view::{Frame, Palette, center, center_lines, clip, glyphs, place};
+use super::view::{Frame, Palette, center, center_lines, clip, columns, glyphs, place};
 
 pub struct Fall {
     /// The dimension this board decides and its hold key, for an effort.
@@ -318,8 +316,8 @@ impl View {
         let outcome = self.outcome(settled);
         let width = width
             .max(board)
-            .max(outcome.width())
-            .max(hint.width())
+            .max(columns(&outcome))
+            .max(columns(hint))
             .min(available);
         lines.push(String::new());
         let outcome = center(&outcome, width);
@@ -429,7 +427,8 @@ mod tests {
                     assert!(frame.lines.len() <= usize::from(size.1));
                     for line in &frame.lines {
                         assert!(
-                            usize::from(frame.left) + line.width() < usize::from(size.0),
+                            usize::from(frame.left) + super::super::view::visible(line)
+                                < usize::from(size.0),
                             "{size:?} {line:?}"
                         );
                     }

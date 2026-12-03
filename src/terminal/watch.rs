@@ -13,7 +13,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 
 use super::preferences::{Preferences, Speed};
 use super::scene::Scene;
-use super::view::{Frame, Glyphs, Palette, clip, glyphs, visible};
+use super::view::{Frame, Glyphs, Palette, clip, columns as text_width, glyphs, visible};
 use super::{
     Card, Dial, Exhibit, FRAME_INTERVAL, Fall, IDLE_POLL, Layout, Lead, Pool, Roll, Screen, Step,
     Strip,
@@ -97,6 +97,7 @@ impl Lane {
 #[derive(Default)]
 struct Stage {
     lanes: Vec<Lane>,
+    replay: Option<Showing>,
     /// The lane keys act on, by host and session, so retiring lanes does
     /// not move it.
     focused: Option<(String, Option<String>)>,
@@ -174,14 +175,9 @@ impl Stage {
         });
     }
 
-    /// Replay an earlier decision immediately in its session's lane.
+    /// Inspect an earlier decision while live lanes keep advancing.
     fn replay(&mut self, record: Record) {
-        if let Some(lane) = self.lanes.iter_mut().find(|lane| lane.holds(&record)) {
-            lane.showing = Showing::new(record, self.no_animation, self.preferences);
-            lane.next = None;
-        } else {
-            self.offer(record);
-        }
+        self.replay = Some(Showing::new(record, self.no_animation, self.preferences));
     }
 
     fn advance(&mut self) {
@@ -195,7 +191,10 @@ impl Stage {
     }
 
     fn moving(&self) -> bool {
-        self.lanes.iter().any(|lane| lane.showing.moving())
+        self.replay.as_ref().map_or_else(
+            || self.lanes.iter().any(|lane| lane.showing.moving()),
+            Showing::moving,
+        )
     }
 
     fn focused_index(&self) -> Option<usize> {
@@ -292,6 +291,10 @@ pub fn watch(interrupts: &Interrupts, view: &Watch) -> io::Result<i32> {
         match event::read()? {
             Event::Resize(_, _) => screen.resize()?,
             Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
+                KeyCode::Esc if stage.replay.is_some() || cursor.is_some() => {
+                    stage.replay = None;
+                    cursor = None;
+                }
                 KeyCode::Esc | KeyCode::Char('q') => return Ok(0),
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     return Ok(0);
@@ -304,16 +307,19 @@ pub fn watch(interrupts: &Interrupts, view: &Watch) -> io::Result<i32> {
                     };
                 }
                 KeyCode::Down => cursor = cursor.and_then(|index| index.checked_sub(1)),
-                KeyCode::Tab => stage.cycle(true),
-                KeyCode::BackTab => stage.cycle(false),
+                KeyCode::Tab | KeyCode::BackTab => {
+                    stage.replay = None;
+                    cursor = None;
+                    stage.cycle(key.code == KeyCode::Tab);
+                }
                 KeyCode::Enter | KeyCode::Char(' ') => {
-                    if let Some(record) = cursor
-                        .and_then(|index| history.get(index))
-                        .filter(|record| presentable(record))
-                    {
-                        // Inspect an earlier decision. Replay never draws again.
-                        stage.replay(record.clone());
-                        cursor = None;
+                    if let Some(record) = cursor.and_then(|index| history.get(index)) {
+                        if presentable(record) {
+                            stage.replay(record.clone());
+                            cursor = None;
+                        }
+                    } else if let Some(replay) = &mut stage.replay {
+                        replay.skip();
                     } else if let Some(index) = stage.focused_index() {
                         stage.lanes[index].showing.skip();
                     } else {
@@ -734,7 +740,6 @@ pub fn line(record: &Record, now: u64) -> String {
     )
 }
 
-/// Display width of styled text, skipping ANSI escape sequences.
 /// How many lanes fit side by side.
 fn capacity(columns: u16, stage: usize) -> usize {
     if stage < 8 {
@@ -761,12 +766,13 @@ fn compose(
             lines,
         };
     }
-    let shown = if rows >= 10 {
-        history.len().min((rows / 3).max(3))
+    let history_rows = if rows >= 10 {
+        (rows / 4).max(3)
     } else {
-        0
+        usize::from(rows >= 3 && cursor.is_some())
     };
-    let height = rows.saturating_sub(1 + usize::from(shown > 0) + shown);
+    let shown = history.len().min(history_rows);
+    let height = rows.saturating_sub(1 + usize::from(history_rows > 0) + history_rows);
     // The newest lanes fit first. Each lane renders into its own column.
     let fit = if stage.focus {
         1
@@ -787,23 +793,33 @@ fn compose(
     };
     // The heading names the tool; the count stays, as it says what the
     // history holds.
-    let heading = if palette.heading(rows, 20) {
+    let heading = if stage.replay.is_some() {
+        "REPLAY  Esc live"
+    } else if palette.heading(rows, 20) {
         "RDD / WATCH"
     } else {
         ""
     };
-    lines[0] = if width >= heading.len() + count.len() + 2 {
+    lines[0] = if width >= text_width(heading) + text_width(&count) + 2 {
         format!(
             "{}{}{}",
             palette.bold(heading),
-            " ".repeat(width - heading.len() - count.len()),
+            " ".repeat(width - text_width(heading) - text_width(&count)),
             palette.dim(&count)
         )
     } else {
         palette.bold(&clip(heading, width))
     };
 
-    if visible_lanes.is_empty() {
+    let live = visible_lanes.iter().map(|lane| {
+        let selected = focused.is_some_and(|focus| std::ptr::eq(focus, *lane));
+        (&lane.showing, selected)
+    });
+    let instruments: Vec<_> = match &stage.replay {
+        Some(replay) => vec![(replay, false)],
+        None => live.collect(),
+    };
+    if instruments.is_empty() {
         if height >= 1 {
             let note = if history.is_empty() {
                 "Waiting for decisions from integrated agents"
@@ -812,50 +828,46 @@ fn compose(
             };
             lines[1 + height / 2] = palette.dim(&super::view::center(note, width));
         }
-    } else {
-        let slot = (width + 1) / visible_lanes.len();
-        for (index, lane_ref) in visible_lanes.iter().enumerate() {
-            let current = &lane_ref.showing;
+    } else if height > 0 {
+        let slots = instruments.len();
+        let slot = (width + 1) / slots;
+        for (index, (current, selected)) in instruments.into_iter().enumerate() {
             let frame = current.scene.frame(
-                (slot as u16, height as u16),
+                (slot as u16, (height - 1) as u16),
                 Some(current.elapsed()),
                 &current.title,
                 Layout::Auto,
                 palette,
             );
-            let mut column = vec![String::new(); height + 1];
-            let pad = " ".repeat(usize::from(frame.left));
-            let top = 1 + usize::from(frame.top);
-            let below = top + frame.lines.len();
-            for (offset, text) in frame.lines.into_iter().enumerate() {
-                column[top + offset - 1] = format!("{pad}{text}");
-            }
-            let marker = if focused.is_some_and(|lane| std::ptr::eq(lane, *lane_ref)) {
-                glyphs().focus
-            } else {
-                ""
-            };
-            let caption = format!(
-                "{marker}{}{}{}",
-                session(&current.record),
-                glyphs().separator,
-                current.record.state.label()
+            let mut column = vec![String::new(); height];
+            let marker = if selected { glyphs().focus } else { "" };
+            let caption = super::view::center(
+                &format!(
+                    "{marker}{}{}{}",
+                    session(&current.record),
+                    glyphs().separator,
+                    current.record.state.label()
+                ),
+                slot.saturating_sub(1),
             );
-            if below <= height {
-                let caption = clip(&caption, slot.saturating_sub(pad.len() + 1));
-                // The state colors what did not come from a fresh draw.
-                let caption = match current.record.state {
-                    State::Held => palette.held(&caption),
-                    State::Overridden | State::Unmanaged => palette.warning(&caption),
-                    _ => palette.dim(&caption),
-                };
-                column[below - 1] = format!("{pad}{caption}");
+            column[0] = match current.record.state {
+                State::Held => palette.held(&caption),
+                State::Overridden | State::Unmanaged => palette.warning(&caption),
+                _ if selected => palette.bold(&caption),
+                _ => palette.dim(&caption),
+            };
+
+            let pad = " ".repeat(usize::from(frame.left));
+            for (line, text) in column
+                .iter_mut()
+                .skip(1 + usize::from(frame.top))
+                .zip(frame.lines)
+            {
+                *line = format!("{pad}{text}");
             }
-            let last = index + 1 == visible_lanes.len();
-            for (row, text) in column.into_iter().take(height).enumerate() {
-                let line = &mut lines[1 + row];
+            for (line, text) in lines.iter_mut().skip(1).zip(column) {
                 line.push_str(&text);
-                if !last {
+                if index + 1 < slots {
                     let fill = slot.saturating_sub(visible(&text));
                     line.push_str(&" ".repeat(fill));
                 }
@@ -863,8 +875,8 @@ fn compose(
         }
     }
 
-    if shown > 0 {
-        let start = rows - shown;
+    if history_rows > 0 {
+        let start = rows - history_rows;
         let Glyphs {
             rule, separator, ..
         } = glyphs();
@@ -872,12 +884,13 @@ fn compose(
             " {} history{separator}Enter replay{separator}Tab lane{separator}q quit ",
             glyphs().history_keys
         );
-        let rule = if palette.hints && width >= hints.chars().count() + 4 {
-            format!(
-                "{}{hints}{}",
-                rule.repeat(2),
-                rule.repeat(width - hints.chars().count() - 2)
-            )
+        let hint = if width >= text_width(&hints) + 4 {
+            hints.as_str()
+        } else {
+            " Up/Down history  Tab lane  q quit "
+        };
+        let rule = if palette.hints && width >= text_width(hint) + 2 {
+            format!("{rule}{hint}{}", rule.repeat(width - text_width(hint) - 1))
         } else {
             rule.repeat(width)
         };
@@ -891,7 +904,19 @@ fn compose(
             .take(shown)
             .enumerate()
         {
-            let text = clip(&line(record, now), width);
+            let text = if width >= 72 {
+                line(record, now)
+            } else {
+                format!(
+                    "{} {} {} {}  {}",
+                    age(record, now),
+                    clip(&record.host, 8),
+                    session(record),
+                    record.state.label(),
+                    summary(record),
+                )
+            };
+            let text = clip(&text, width);
             lines[start + row] = if cursor == Some(index) {
                 palette.aperture(&text, false, true)
             } else if presentable(record) {
@@ -1180,6 +1205,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn replay_keeps_live_decisions_and_labels_history_in_short_panes() {
+        let mut stage = Stage::default();
+        let mut record = Record::new("pi", Event::Request, State::Configured, Instrument::Reels);
+        record.session = Some("fixture".into());
+        record.dimensions.push(Reel {
+            name: "model".into(),
+            labels: vec!["first".into(), "second".into()],
+            selected: 0,
+            ..Reel::default()
+        });
+        stage.offer(record.clone());
+        stage.replay(record.clone());
+        record.dimensions[0].selected = 1;
+        stage.offer(record.clone());
+        assert_eq!(
+            stage.lanes[0].next.as_ref().unwrap().dimensions[0].selected,
+            1
+        );
+
+        let frame = compose(
+            (44, 8),
+            Palette::plain(),
+            &stage,
+            &VecDeque::from([record]),
+            Some(0),
+        );
+        assert!(frame.lines[0].contains("REPLAY"));
+        assert!(frame.lines[1].contains("fixture"));
+        assert!(frame.lines[7].contains("configured"));
+        assert_eq!(
+            stage.replay.as_ref().unwrap().record.dimensions[0].selected,
+            0
+        );
     }
 
     #[test]

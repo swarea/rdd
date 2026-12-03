@@ -7,20 +7,25 @@ pub struct Motion {
 
 impl Motion {
     pub fn new(count: usize, selected: usize, index: usize, opens_after: Option<f64>) -> Self {
-        let delay = opens_after.unwrap_or(index as f64 * 0.05);
-        let stop = 0.88 + index as f64 * 0.36;
-        let travel = if opens_after.is_some() {
-            3
-        } else {
-            7 + index * 3
-        };
-        // Choose a visible starting stop independent of the sample's destination.
+        if count == 1 {
+            return Self {
+                stop: opens_after.unwrap_or(0.0),
+                ..Self::fixed(selected)
+            };
+        }
+        let delay = opens_after.unwrap_or(index as f64 * 0.06);
+        // Start at a mark independent of the result. Give a dependent reel
+        // its own braking time once its parent's candidate set is known.
         let start = index % count;
-        let first = start + travel;
+        let minimum = if opens_after.is_some() { 2 } else { 4 + index };
+        let first = start + minimum;
         let remaining = (selected + count - first % count) % count;
+        let target = first + remaining;
+        let duration = if opens_after.is_some() { 0.49 } else { 0.68 };
+        let stop = delay + duration + (((target - start) as f64) * 0.025).min(0.60);
         Self {
             start,
-            target: first + remaining,
+            target,
             delay,
             stop,
         }
@@ -36,7 +41,7 @@ impl Motion {
     }
 
     pub fn position(&self, elapsed: f64) -> f64 {
-        if self.stopped(elapsed) {
+        if self.stopped(elapsed) || self.start == self.target {
             return self.target as f64;
         }
         let time = ((elapsed - self.delay) / (self.stop - self.delay)).clamp(0.0, 1.0);
@@ -77,7 +82,7 @@ mod tests {
                 let motion = Motion::new(13, selected, index, prior);
                 let mut last = motion.position(0.0);
                 for tick in 1..300 {
-                    let position = motion.position(tick as f64 * 0.01);
+                    let position = motion.position(tick as f64 * motion.stop() / 200.0);
                     assert!(position >= last);
                     last = position;
                 }
