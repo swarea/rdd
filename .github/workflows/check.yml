@@ -42,6 +42,9 @@ jobs:
       - run: rustup toolchain install 1.88.0 --profile minimal
       - run: cargo +1.88.0 test --locked
       - run: cargo +1.88.0 build --locked --release
+      - name: Record the instrument gallery in a PTY
+        if: runner.os != 'Windows'
+        run: python3 scripts/record.py deck --format cast --size 32x11
       # The research scripts compute exact sequence properties and measure
       # the sampler through the CLI; a short run keeps both working.
       - name: Research scripts

@@ -14,6 +14,7 @@ Rust 1.88 is the minimum supported version, and the checks run on it.
 | Lints | `cargo +1.88.0 clippy --locked --all-targets -- -D warnings` | Linux |
 | Tests | `cargo +1.88.0 test --locked` | Linux, macOS, Windows |
 | Release build | `cargo +1.88.0 build --locked --release` | Linux, macOS, Windows |
+| Terminal capture | `python3 scripts/record.py deck --format cast --size 32x11` after a release build | Linux, macOS |
 | Integrations | `tsc --strict` on the Pi and OpenCode extensions; a syntax check of the Claude Code module | Linux |
 | Research scripts | `scripts/pool-sequences.py`, `scripts/strategy-sequences.py`, `scripts/effort-sequences.py`, `scripts/renewal-lengths.py`, and `scripts/outcome-pilot.py --plan` against the release build | Linux |
 
@@ -29,6 +30,40 @@ enable` against a test directory. Type-check them with `tsc --strict`.
 The Pi extension needs `@earendil-works/pi-coding-agent` and
 `@earendil-works/pi-ai` installed beside it. The OpenCode plugin declares the small part of OpenCode's API it
 uses, so it type-checks on its own.
+
+## Record the instruments
+
+Build with `cargo build --release --locked`. The recorder uses a real
+PTY on Linux or macOS and writes asciicast v2. Install
+[agg 1.9](https://docs.asciinema.org/manual/agg/) to export GIFs and
+[Pillow](https://pillow.readthedocs.io/) to export PNGs.
+
+```sh
+python3 scripts/record.py --list
+python3 scripts/record.py deck --profile narrow --format both
+python3 scripts/record.py gallery --size 48x15 --format png \
+  --sheet target/recordings/instruments.png
+python3 scripts/record.py composition --size 54x16
+```
+
+Outputs go to `target/recordings` by default. Use `--rdd` with two local
+builds to compare the same scene and profile. Profiles cover ordinary,
+narrow, shallow, ASCII, and light terminals. Use `--size`, `--resize`,
+`--keys`, or `--appearance` for a specific check. PNGs show the settled
+scene by default. `--format png --at 1.2` selects a frame by time.
+
+For native captures, point `watch` recording at the same scratch
+`RDD_STATE_DIR` as an agent running against a loopback provider:
+
+```sh
+python3 scripts/record.py watch --state-dir /path/to/scratch/journal --seconds 20
+```
+
+For both panes in one capture, record a split terminal with asciinema
+in v2 format and render it with
+`python3 scripts/record.py --from-cast session.cast --format both`.
+The gallery uses fixed decisions. Captures of the observer replay
+what the native integration actually recorded.
 
 ## Verify against real agents
 
