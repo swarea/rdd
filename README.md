@@ -23,21 +23,18 @@ applied. Recorded against a local fixture provider.*
 
 </div>
 
-Working with a coding agent involves many decisions: which agent, which
-model, how much reasoning effort, which approach. RDD (Roulette-Driven Development) lets
-chance make the ones you hand to it, at the boundaries where they matter:
-when a session starts, before each request you submit, when an agent
-starts a subagent, or after a build fails. RDD makes each draw, applies
-it through the agent's own settings, keeps it until the next boundary,
-and can show it on a terminal instrument: reels, a weighted wheel, dice,
-a Galton board, a deck of strategy cards, or a pool of capsules.
+Choose the agents, models, reasoning settings, and strategies you want to
+try. Roulette-Driven Development (RDD) draws among them at the boundaries
+you choose, from starting a session to submitting a request in an open
+agent. The host applies the draw through its native settings. In a spare
+terminal pane, reels, wheels, cards, and other instruments show how each
+decision landed.
 
-The randomness is the point. RDD does not look for the best model or the
-cheapest run; it treats the configuration as an experimental variable.
-It draws only from the candidates you authorize, applies the result
-faithfully, and shows you what it decided. [Research notes](docs/research.md)
-cover the sampling semantics, what building it has revealed about agent
-lifecycles, and the open questions.
+You can hold a model across several requests, walk its reasoning effort
+one step at a time, or deal models from a finite pool. RDD explores how
+those choices and their timing change the experience of working with an
+agent. [Research notes](docs/research.md) describe what each mechanism
+does and what has been measured.
 
 **Let entropy decide.**
 
@@ -60,7 +57,7 @@ rdd dice 2d6           # dice, with the exact chance of the total
 rdd galton --labels low,medium,high   # a Galton board over an ordered choice
 rdd capsules A:3,B:2,C --draws 3      # a finite pool, drawn without replacement
 rdd spin --effort-policy galton       # efforts that favor the middle
-rdd presentation --preview            # every instrument, walks and renewal gates included
+rdd presentation --preview            # browse instruments and replay each example
 rdd --json --seed 42   # the same draw as JSON, reproducibly
 ```
 
@@ -94,13 +91,10 @@ rdd integrate claude install    # add model candidates to rdd.json, then use /rd
 Fresh installs leave request sampling off. Once enabled, Pi and OpenCode
 draw from the current model by default. Claude Code uses an explicit
 pool and offers separate profile switches for subagents and recovery.
-`rdd configure <claude|pi|opencode>` sets up the profile, `rdd.json`,
-through a few questions: the model pool, how efforts are chosen, how
-long a draw holds, whether effort and strategy are drawn again while the
-model is held, and strategy decks or capsule pools. Named profiles sit
-beside it, and a conversation can switch to one with `/rdd profile NAME`
-without affecting others. `rdd codex-live
-control` changes sampling in a running Codex session.
+`rdd configure` sets candidates and draw lifetimes through a short interview.
+Pi, OpenCode, and Claude Code can switch profiles within a conversation.
+Select a Codex profile when launching the [experimental bridge](docs/agents.md#save-a-bridge-profile),
+then use `rdd codex-live control` to change sampling in a running session.
 [Getting started](docs/getting-started.md) walks through each step.
 
 ## Watch
@@ -118,12 +112,11 @@ than drawn again is named, not spun. Agent sessions get their own lanes. The
 pane replays committed decisions and never draws, so closing it affects
 nothing. [Observer](docs/observe.md)
 
-<img src="docs/assets/watch-walk.gif" alt="rdd watch: the first request spins model, effort, and strategy reels. Each later request rolls a percentile die that keeps the draw above 35 or redraws at 35 or less, then a coin moves the effort one level along a track, staying at an end." width="736">
+<img src="docs/assets/watch-walk.gif" alt="The observer rolls a percentile die to decide whether to keep or redraw a model. When it keeps the model, a coin moves the reasoning effort along its track." width="790">
 
-*`rdd watch` beside a Pi 1.7.0 session against a local fixture provider,
-with walk efforts, a new effort for each request, and a 35% redraw chance.
-After the first draw, each request rolls the renewal die; the coin then
-steps the effort one level from the last.*
+*`rdd watch` during five Claude Code 2.1.331 requests against a local fixture
+provider, with a 35% chance to redraw the model and a new effort on every
+request. A keep continues the effort walk on the held model.*
 
 ## How a draw works
 

@@ -5,17 +5,18 @@ inside a running agent session.
 
 ## 1. Install
 
-RDD has not been released yet. Build it from a checkout with Rust 1.88 or
-later:
+Build RDD with Rust 1.88 or later:
 
 ```sh
+git clone https://github.com/swarea/rdd.git
+cd rdd
 cargo install --locked --path .
 rdd --version
 ```
 
-This installs `rdd` into Cargo's bin directory. Integrations record that
-path, so after moving or rebuilding RDD, re-run each `rdd integrate … install`
-you use.
+This installs `rdd` into Cargo's bin directory. The binary contains the
+integration scripts. After upgrading or moving it, re-run
+`rdd integrate … install` for each integration you use.
 
 ## 2. Spin without an agent
 
@@ -81,7 +82,9 @@ Open the agent as usual. Use `/rdd on` in Pi or `/rdd-on` in OpenCode.
 For one independent request, use `/rdd once` or `/rdd-once`. Once active,
 RDD keeps the current model by default and draws its thinking level
 or variant and a strategy. Tool calls, retries, and queued input in the
-same request keep the draw. `rdd integrate <pi|opencode> enable` opts in
+same request keep the draw. OpenCode also offers `/rdd-restore` to sample
+one request and restore its earlier settings when idle.
+`rdd integrate <pi|opencode> enable` opts in
 to sampling by default. [Pi](pi.md) · [OpenCode](opencode.md)
 
 Codex has an [experimental bridge](agents.md#experimental-codex-sessions)
@@ -250,8 +253,11 @@ into your user settings rather than a project's.
 | | Pause | Remove |
 | --- | --- | --- |
 | Pi | `/rdd off` in the session | `rdd integrate pi disable` |
-| OpenCode | — | `rdd integrate opencode disable` |
-| Claude Code | delete or rename `rdd.json` | `rdd integrate claude disable` |
+| OpenCode | `/rdd-off` in the session | `rdd integrate opencode disable` |
+| Claude Code | `/rdd off` for requests or `/rdd pause` for all RDD activity in the session | `rdd integrate claude disable` |
+
+In Codex, `rdd codex-live control off` pauses the bridge's sampling. A
+normal `codex` launch uses the native settings.
 
 Removal deletes only RDD's own extension, plugin, or hooks. Your settings
 and profiles stay. Restart an open Pi or OpenCode session afterwards. To

@@ -4,13 +4,13 @@
 `mark.svg` is the vector artwork it is rendered from. `watch.gif` and
 `watch-walk.gif` are the terminal recordings the README shows.
 
-`watch-walk.gif` is `rdd watch` at 92×18 with default presentation
-settings, recorded in a pseudo-terminal while a native Pi 1.7.0 session
-in RPC mode sent seven requests to a local fixture provider. Its profile
-draws between two models with walk efforts, a new effort for every
-request, and a 35% redraw chance. Each frame is the observer's own
-output; the recording was rendered with agg 1.9.0 at 16px with pauses over
-1.5 seconds shortened.
+`watch-walk.gif` shows `rdd watch` at 88×18 during five requests in one
+Claude Code 2.1.331 session against a loopback fixture provider. Its
+profile authorizes two models, a 35% redraw chance, and a new walk effort
+on every request. The recording includes a redraw to a different model.
+The standalone reel and wheel recordings use seed 42. The captures were
+rendered with agg 1.9.0 at 17px. The observer recording shortens pauses
+over 0.95 seconds.
 
 `mark.svg` is the artwork as drawn: one ink colour, `#1d232c`, on a
 1024 × 1024 canvas with no ground of its own. Its arcs are a dial's
