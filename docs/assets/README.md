@@ -1,8 +1,10 @@
 # Assets
 
 `mark.png` is the repository mark the README displays at 96×96, and
-`mark.svg` is the vector artwork it is rendered from. `watch.gif` and
-`watch-walk.gif` are the terminal recordings the README shows.
+`mark.svg` is the vector artwork it is rendered from. `composition.gif` is a fixed gallery example of a renewal, reel, walk, and
+deck. `instruments.png` combines eight settled terminal captures.
+`deck.gif` shows a deal, the card turning, and the remaining stack.
+`watch.gif` and `watch-walk.gif` were recorded beside native sessions.
 
 `watch-walk.gif` shows `rdd watch` at 88×18 during five requests in one
 Claude Code 2.1.331 session against a loopback fixture provider. Its

@@ -15,11 +15,9 @@
 ![status: pre-release](https://img.shields.io/badge/status-pre--release-0e7c86)
 [![license: MIT](https://img.shields.io/badge/license-MIT-1c1e22)](LICENSE)
 
-<img src="docs/assets/watch.gif" alt="Pi in the top pane receives two requests. Below, rdd watch spins model and effort reels to the drawn settings, then deals a strategy card." width="820">
+<img src="docs/assets/composition.gif" alt="A renewal die opens a fresh draw, a model reel settles, a coin steps the effort along its track, and a strategy card is dealt." width="506">
 
-*Pi in the top pane, `rdd watch` below. Each request draws a model, an
-effort, and a strategy card, and the observer replays the decision Pi
-applied. Recorded against a local fixture provider.*
+*One decision in the credential-free presentation gallery.*
 
 </div>
 
@@ -60,6 +58,14 @@ rdd spin --effort-policy galton       # efforts that favor the middle
 rdd presentation --preview            # browse instruments and replay each example
 rdd --json --seed 42   # the same draw as JSON, reproducibly
 ```
+
+### Instruments
+
+[<img src="docs/assets/instruments.png" alt="Eight terminal captures showing reels, a weighted wheel, dice, a Galton board, an effort walk, a strategy deck, a capsule pool, and a renewal gate." width="680">](docs/assets/instruments.png)
+
+Open the gallery with `rdd presentation --preview`, or go straight to
+a scene such as `rdd presentation --preview --example deck`.
+[Presentation settings](docs/interaction.md#presentation)
 
 ## Use it with an agent
 
@@ -110,7 +116,7 @@ card or a capsule pool for the strategy; a percentile die for a renewal
 gate, and a die then a wheel for recovery. A setting that was held rather
 than drawn again is named, not spun. Agent sessions get their own lanes. The
 pane replays committed decisions and never draws, so closing it affects
-nothing. [Observer](docs/observe.md)
+nothing. [Observer](docs/observe.md) · [Pi and the observer side by side](docs/assets/watch.gif)
 
 <img src="docs/assets/watch-walk.gif" alt="The observer rolls a percentile die to decide whether to keep or redraw a model. When it keeps the model, a coin moves the reasoning effort along its track." width="790">
 

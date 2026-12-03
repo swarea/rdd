@@ -41,7 +41,8 @@ absolute path. The same preferences apply to interactive draws and
 settings it produces, and reports an invalid file. `rdd presentation
 --preview` opens a gallery with those settings. Use the arrow keys to
 browse, Enter or Space to settle the motion or replay the example, and
-Esc to close. Add `--tour` to play through once. The gallery shows fixed
+Esc to close. Add `--tour` to play through once or `--example deck` to
+open at a named example. The gallery shows fixed
 examples, including composed draws, using the instruments from `rdd
 watch`. It needs only a terminal.
 
@@ -275,6 +276,9 @@ shortcut. Use one of these fields.
 
 `rdd watch` shows a dealt card after the model and effort reels: the
 remaining stack, the card turning face up, and how many cards are left.
+The stack reads as full when every card is available, including the
+first draw after a refill. The last deal leaves an empty deck until
+the next draw. [Watch a deal](assets/deck.gif)
 
 ### Capsule pools
 
