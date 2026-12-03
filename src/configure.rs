@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
-use crate::agent::invalid;
+use crate::agent::{codex_live::profile as codex_profile, invalid};
 use crate::integrate::Host;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -20,6 +20,7 @@ pub enum Target {
     Pi,
     OpenCode,
     Claude,
+    Codex,
 }
 
 pub struct Options {
@@ -42,6 +43,7 @@ impl Target {
             "pi" => Some(Self::Pi),
             "opencode" => Some(Self::OpenCode),
             "claude" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
             _ => None,
         }
     }
@@ -49,7 +51,7 @@ impl Target {
     pub fn location_flag(self) -> &'static str {
         match self {
             Self::Pi => "--agent-dir",
-            Self::OpenCode => "--config-dir",
+            Self::OpenCode | Self::Codex => "--config-dir",
             Self::Claude => "--settings",
         }
     }
@@ -59,6 +61,7 @@ impl Target {
             Self::Pi => "pi",
             Self::OpenCode => "opencode",
             Self::Claude => "claude",
+            Self::Codex => "codex",
         }
     }
 
@@ -67,6 +70,7 @@ impl Target {
             Self::Pi => "Pi",
             Self::OpenCode => "OpenCode",
             Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
         }
     }
 
@@ -74,11 +78,14 @@ impl Target {
         match self {
             Self::Pi => Some(Host::Pi),
             Self::OpenCode => Some(Host::OpenCode),
-            Self::Claude => None,
+            Self::Claude | Self::Codex => None,
         }
     }
 
     fn path(self, location: Option<PathBuf>) -> io::Result<PathBuf> {
+        if self == Self::Codex {
+            return codex_profile::path(location);
+        }
         match self.host() {
             Some(host) => crate::integrate::profile_path(host, location),
             None => crate::hook::settings::profile_path(location),
@@ -86,11 +93,32 @@ impl Target {
     }
 
     fn review(self, profile: &Value) -> io::Result<String> {
+        if self == Self::Codex {
+            return codex_profile::review(profile);
+        }
         match self.host() {
             Some(host) => crate::integrate::review(host, profile),
             None => crate::hook::settings::review(profile),
         }
     }
+}
+
+pub(crate) fn user_directory() -> Option<PathBuf> {
+    let absolute = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let base = if cfg!(windows) {
+        absolute("APPDATA")?
+    } else if cfg!(target_os = "macos") {
+        std::env::home_dir()?
+            .join("Library")
+            .join("Application Support")
+    } else {
+        absolute("XDG_CONFIG_HOME").or_else(|| Some(std::env::home_dir()?.join(".config")))?
+    };
+    Some(base.join("rdd"))
 }
 
 pub fn run(options: Options) -> io::Result<i32> {
@@ -115,7 +143,7 @@ pub fn run(options: Options) -> io::Result<i32> {
     let before = fs::read(&path).ok();
     let current = read(&path)?;
     if options.show {
-        if path != default && before.is_none() {
+        if (path != default || target == Target::Codex) && before.is_none() {
             return Err(invalid(format!(
                 "no profile {}; create it with rdd configure {} --profile {}",
                 path.display(),
@@ -220,16 +248,29 @@ pub fn run(options: Options) -> io::Result<i32> {
         return Ok(2);
     }
     write(&path, &next)?;
-    eprintln!("Written. Integrations read it at the next request.");
+    if target == Target::Codex {
+        eprintln!("Written. Select it when starting a bridge with rdd codex-live --profile NAME.");
+    } else {
+        eprintln!("Written. Integrations read it at the next request.");
+    }
     Ok(0)
 }
 
 /// The default profile and the named ones beside it, each in one line.
 fn list(target: Target, default: &Path, output: &mut impl Write) -> io::Result<()> {
-    let describe = |path: &Path| match read(path).and_then(|profile| target.review(&profile)) {
-        Ok(summary) if path.exists() => summary,
-        Ok(_) => "not created; defaults apply".to_owned(),
-        Err(error) => format!("invalid: {error}"),
+    let describe = |path: &Path| {
+        if !path.exists() {
+            return if target == Target::Codex {
+                "not created"
+            } else {
+                "not created; defaults apply"
+            }
+            .to_owned();
+        }
+        match read(path).and_then(|profile| target.review(&profile)) {
+            Ok(summary) => summary,
+            Err(error) => format!("invalid: {error}"),
+        }
     };
     let names = crate::integrate::profile_names(default);
     let width = names.iter().map(String::len).max().unwrap_or(0).max(7) + 2;
@@ -238,10 +279,17 @@ fn list(target: Target, default: &Path, output: &mut impl Write) -> io::Result<(
         let path = crate::integrate::named_profile(default, &name)?;
         writeln!(output, "{name:<width$}{}", describe(&path))?;
     }
+    if target == Target::Codex {
+        return writeln!(
+            output,
+            "\nChoose one when starting rdd codex-live --profile NAME."
+        );
+    }
     let selection = match target {
         Target::Pi => "/rdd profile NAME",
         Target::OpenCode => "/rdd-profile-NAME",
         Target::Claude => "/rdd profile NAME",
+        Target::Codex => unreachable!(),
     };
     writeln!(
         output,
@@ -298,7 +346,7 @@ fn show(target: Target, path: &Path, profile: &Value, output: &mut impl Write) -
         })
         .filter(|text| !text.is_empty());
     let candidates = models.unwrap_or_else(|| match target {
-        Target::Claude => "none listed".to_owned(),
+        Target::Claude | Target::Codex => "none listed".to_owned(),
         _ => "the session's current model".to_owned(),
     });
     writeln!(output, "{:<10}{candidates}", "models")?;
@@ -328,12 +376,19 @@ fn show(target: Target, path: &Path, profile: &Value, output: &mut impl Write) -
     if held && each("effort_draws") {
         parts.push("effort drawn again at every request".to_owned());
     }
-    let strategies = target != Target::Claude || get("request_strategies") == Some(&json!(true));
+    if let Some(every) = get("effort_every_requests").and_then(Value::as_u64) {
+        parts.push(format!(
+            "effort drawn again after {every} requests while the model is held"
+        ));
+    }
+    let strategies = target != Target::Codex
+        && (target != Target::Claude || get("request_strategies") == Some(&json!(true)));
     if strategies && held && each("strategy_draws") {
         parts.push("strategy drawn again at every request".to_owned());
     }
     writeln!(output, "{:<10}{}", "commits", parts.join("; "))?;
     let next = match target {
+        Target::Codex => "select the profile with rdd codex-live --profile NAME",
         Target::Claude => {
             if get("requests").and_then(Value::as_str) == Some("sample") {
                 "the next prompt you submit is sampled; /rdd off or /rdd pause stops it per conversation"
@@ -411,6 +466,12 @@ fn interview(
     }
     let mut listed_models = Vec::new();
     let prompt = match target {
+        Target::Codex => {
+            eprintln!(
+                "Use model IDs from rdd catalog codex with the same native options as codex-live."
+            );
+            "Models"
+        }
         Target::Claude => {
             eprintln!(
                 "Models: aliases such as haiku, sonnet, opus, or exact model IDs. Claude Code \
@@ -478,18 +539,21 @@ fn interview(
         Target::Pi => {
             Some("off, minimal, low, medium, high, xhigh, max; empty allows each it supports")
         }
-        Target::OpenCode => None,
+        Target::OpenCode | Target::Codex => None,
     };
     let mut entries = Vec::new();
     for model in &models {
         let hint = scale.unwrap_or("variant IDs in order; empty allows each it offers");
         let default = efforts_before.get(model).cloned().unwrap_or_default();
-        let efforts: Vec<String> = ask
-            .line(&format!("Efforts for {model} ({hint})"), &default)?
-            .split(',')
-            .map(|item| item.trim().to_owned())
-            .filter(|item| !item.is_empty())
-            .collect();
+        let efforts: Vec<String> = if target == Target::Codex {
+            Vec::new()
+        } else {
+            ask.line(&format!("Efforts for {model} ({hint})"), &default)?
+                .split(',')
+                .map(|item| item.trim().to_owned())
+                .filter(|item| !item.is_empty())
+                .collect()
+        };
         let mut entry = entries_before
             .get(model)
             .and_then(Value::as_object)
@@ -497,7 +561,7 @@ fn interview(
             .unwrap_or_default();
         entry.remove("efforts");
         match (target, model.split_once('/')) {
-            (Target::Claude, _) => {
+            (Target::Claude | Target::Codex, _) => {
                 entry.insert("model".into(), json!(model));
             }
             (_, Some((provider, id))) => {
@@ -590,6 +654,22 @@ fn interview(
         fields.insert("models".into(), Value::Array(entries));
     }
 
+    if target == Target::Codex {
+        let fixed = fields
+            .get("effort")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let effort = ask.line(
+            "Fixed reasoning effort (empty uses the policy below)",
+            fixed,
+        )?;
+        set(
+            fields,
+            "effort",
+            (!effort.is_empty()).then(|| json!(effort)),
+        );
+    }
+
     // How efforts are drawn.
     const POLICIES: [&str; 3] = ["uniform", "galton", "walk"];
     let current = fields
@@ -673,6 +753,37 @@ fn interview(
         set(fields, "redraw_chance", None);
     }
     let held = lifetime != 0 || random;
+    if target == Target::Codex {
+        let default = fields
+            .get("effort_every_requests")
+            .and_then(Value::as_u64)
+            .or_else(|| {
+                (fields.get("effort_draws").and_then(Value::as_str) == Some("every_request"))
+                    .then_some(1)
+            });
+        let interval = if held
+            && ask.yes(
+                "Draw reasoning effort separately while the model is held",
+                default.is_some(),
+            )? {
+            Some(ask.number("Requests per effort draw", default.unwrap_or(1), 1, 10_000)?)
+        } else {
+            None
+        };
+        fields.remove("effort_draws");
+        set(
+            fields,
+            "effort_every_requests",
+            interval.map(|count| json!(count)),
+        );
+        let once = ask.yes(
+            "Sample only the first managed request of the bridge and restore afterward",
+            fields.get("once") == Some(&json!(true)),
+        )?;
+        set(fields, "once", once.then(|| json!(true)));
+        return Ok(Some(()));
+    }
+
     let effort_each = held
         && ask.yes(
             "While the model is held, draw its effort again at every request",

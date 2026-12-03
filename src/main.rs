@@ -32,8 +32,10 @@ Usage: rdd [spin] [OPTIONS]
        rdd codex-live --model ID [--capsules N] [--model ID ...] [--model-deck]
                       [--effort ID] [--every N]
                       [--min-interval SECONDS] [--once] [--effort-policy POLICY]
-                      [--effort-draws with_model|every_request]
+                      [--effort-every N | --effort-draws with_model|every_request]
                       [--redraw-chance PERCENT] [--resume UUID] [-- NATIVE_OPTIONS]
+       rdd codex-live --profile NAME [--config-dir PATH] [--resume UUID]
+                      [-- NATIVE_OPTIONS]
        rdd codex-live control [--thread UUID] [--json] [status|on|off|once|default]
        rdd catalog codex [--json] [-- NATIVE_OPTIONS]
        rdd wheel [--sectors FILE] [OPTIONS]
@@ -42,7 +44,7 @@ Usage: rdd [spin] [OPTIONS]
        rdd capsules A:3,B:2,C [--draws N] [--seed N] [--json] [--no-animation]
        rdd agents [--json]
        rdd presentation [--preview [--tour]]
-       rdd configure <claude|pi|opencode> [--profile NAME] [--from NAME] [--show]
+       rdd configure <codex|claude|pi|opencode> [--profile NAME] [--from NAME] [--show]
                      [--set FIELD=JSON] [--unset FIELD] [--list]
                      [--settings|--agent-dir|--config-dir PATH]
        rdd watch [--focus] [--host NAME] [--no-animation|--json]
@@ -600,7 +602,7 @@ fn parse_configure(mut args: impl Iterator<Item = OsString>) -> io::Result<Comma
         return Ok(Command::Help);
     }
     let target = configure::Target::parse(&target)
-        .ok_or_else(|| invalid("use rdd configure claude, pi, or opencode"))?;
+        .ok_or_else(|| invalid("use rdd configure codex, claude, pi, or opencode"))?;
     let mut options = configure::Options {
         target,
         location: None,
@@ -689,8 +691,34 @@ fn parse_codex_live(mut args: impl Iterator<Item = OsString>) -> io::Result<Comm
         resume: None,
         native: Vec::new(),
     };
+    let mut profile = None;
+    let mut directory = None;
+    let mut inline = false;
+    let mut effort_lifetime = false;
     while let Some(arg) = args.next() {
+        inline |= matches!(
+            arg.to_str(),
+            Some(
+                "--model"
+                    | "--capsules"
+                    | "--model-deck"
+                    | "--effort"
+                    | "--every"
+                    | "--min-interval"
+                    | "--once"
+                    | "--redraw-chance"
+                    | "--effort-draws"
+                    | "--effort-every"
+                    | "--effort-policy"
+            )
+        );
         match arg.to_str() {
+            Some("--profile") if profile.is_none() => {
+                profile = Some(utf8(next(&mut args, "--profile")?, "profile name")?);
+            }
+            Some("--config-dir") if directory.is_none() => {
+                directory = Some(PathBuf::from(next(&mut args, "--config-dir")?));
+            }
             Some("--model") => {
                 let model = utf8(next(&mut args, "--model")?, "model")?;
                 if !agent::valid_id(&model) {
@@ -748,17 +776,32 @@ fn parse_codex_live(mut args: impl Iterator<Item = OsString>) -> io::Result<Comm
                         .ok_or_else(|| invalid("--redraw-chance takes 1 to 99 percent"))?,
                 );
             }
-            Some("--effort-draws") => {
-                options.policy.effort_each =
+            Some("--effort-every") if !effort_lifetime => {
+                effort_lifetime = true;
+                let count = utf8(next(&mut args, "--effort-every")?, "effort request count")?;
+                options.policy.effort_every = Some(
+                    count
+                        .parse()
+                        .ok()
+                        .filter(|n| (1..=10_000).contains(n))
+                        .ok_or_else(|| invalid("--effort-every takes 1 to 10000 requests"))?,
+                );
+            }
+            Some("--effort-draws") if !effort_lifetime => {
+                effort_lifetime = true;
+                options.policy.effort_every =
                     match utf8(next(&mut args, "--effort-draws")?, "lifetime")?.as_str() {
-                        "every_request" => true,
-                        "with_model" => false,
+                        "every_request" => Some(1),
+                        "with_model" => None,
                         _ => {
                             return Err(invalid(
                                 "--effort-draws takes with_model or every_request",
                             ));
                         }
                     };
+            }
+            Some("--effort-every" | "--effort-draws") => {
+                return Err(invalid("choose one Codex effort lifetime"));
             }
             Some("--effort-policy") => {
                 options.policy.effort_policy = sample::EffortPolicy::parse(&utf8(
@@ -782,18 +825,27 @@ fn parse_codex_live(mut args: impl Iterator<Item = OsString>) -> io::Result<Comm
             _ => return Err(invalid(format!("unknown codex-live option {arg:?}"))),
         }
     }
-    if options.models.is_empty() || options.models.len() > 32 {
-        return Err(invalid(
-            "codex-live requires 1 to 32 authorized --model entries",
-        ));
-    }
-    if options.policy.model_deck && options.models.len() < 2 {
-        return Err(invalid("--model-deck needs at least two --model entries"));
-    }
-    if options.policy.redraw_chance.is_some() && options.policy.every == Some(0) {
-        return Err(invalid(
-            "--redraw-chance cannot end a draw held for the whole session; drop --every 0",
-        ));
+    use agent::codex_live::profile as profiles;
+
+    if let Some(name) = profile {
+        if inline {
+            return Err(invalid("choose --profile or explicit sampling options"));
+        }
+        let sampling = profiles::read(&profiles::path(directory)?, &name)?;
+        options.models = sampling.models;
+        options.capsules = sampling.capsules;
+        options.effort = sampling.effort;
+        options.policy = sampling.policy;
+    } else {
+        if directory.is_some() {
+            return Err(invalid("--config-dir requires --profile"));
+        }
+        profiles::validate(
+            &options.models,
+            &options.capsules,
+            options.effort.as_deref(),
+            options.policy,
+        )?;
     }
     Ok(Command::CodexLive(options))
 }

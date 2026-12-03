@@ -20,6 +20,7 @@ use crate::sample::{Agent, Catalog, Harness, Model, builtin_strategies};
 use super::{Forwarded, LivePolicy as Policy, codex::Page, invalid};
 
 mod process;
+pub(crate) mod profile;
 mod socket;
 use process::{Process, Terminal};
 use socket::{Listener, Stream};
@@ -671,6 +672,8 @@ struct Held {
     time: Instant,
     /// Accepted requests that ran on this draw, the drawing request included.
     requests: u32,
+    /// Accepted request on which the current effort was drawn.
+    effort_at: u32,
     /// A native model or effort choice replaced the draw; it stays until
     /// the hold ends.
     overridden: bool,
@@ -861,14 +864,16 @@ impl Relay {
             self.pending.get_mut(&id)?.record = Some(record);
             return Some(message);
         }
-        let holding = thread.held.as_ref().is_some_and(|held| {
-            crate::integrate::holds(
-                self.policy.every,
-                self.policy.interval,
-                Some(held.requests),
-                Some(held.time.elapsed().as_secs_f64()),
-            )
-        });
+        let keeping = planned != Some(true);
+        let holding = keeping
+            && thread.held.as_ref().is_some_and(|held| {
+                crate::integrate::holds(
+                    self.policy.every,
+                    self.policy.interval,
+                    Some(held.requests),
+                    Some(held.time.elapsed().as_secs_f64()),
+                )
+            });
         if native_override || holding && thread.held.as_ref().is_some_and(|held| held.overridden) {
             // A native choice stays for as long as the draw it replaced
             // would have, and counts against the same hold.
@@ -893,52 +898,47 @@ impl Relay {
         // catalog still authorizes it. Past its fixed hold, the renewal gate,
         // if any, decides; an unauthorized draw is replaced without one.
         let mut gate = None;
-        if let (Some(held), Some(catalog)) = (&thread.held, catalog)
-            && authorizes_model(catalog, &held.settings.0, self.policy.effort_each)
-            && (self.policy.effort_each || authorizes(catalog, &held.settings))
-            && (crate::integrate::holds(
-                self.policy.every,
-                self.policy.interval,
-                Some(held.requests),
-                Some(held.time.elapsed().as_secs_f64()),
-            ) || self
-                .policy
-                .redraw_chance
-                .and_then(|chance| crate::integrate::renewal(chance).ok())
-                .is_some_and(|(redraw, dimension)| {
-                    gate = Some(dimension);
-                    !redraw
-                }))
+        let separate_effort = self.policy.effort_every.is_some();
+        if keeping
+            && let (Some(held), Some(catalog)) = (&thread.held, catalog)
+            && authorizes_model(catalog, &held.settings.0, separate_effort)
+            && (separate_effort || authorizes(catalog, &held.settings))
+            && (holding
+                || self
+                    .policy
+                    .redraw_chance
+                    .and_then(|chance| crate::integrate::renewal(chance).ok())
+                    .is_some_and(|(redraw, dimension)| {
+                        gate = Some(dimension);
+                        !redraw
+                    }))
         {
             let (model, mut effort) = held.settings.clone();
             record.state = State::Held;
-            // The model stays; with a per-request effort, only the effort is
-            // drawn again among those the model offers now.
-            if self.policy.effort_each
-                && let Some(candidate) =
-                    catalog
-                        .agents
-                        .iter()
-                        .flat_map(|agent| &agent.models)
-                        .find(|candidate| {
-                            candidate
-                                .choice
-                                .as_ref()
-                                .is_some_and(|choice| choice.id == model)
-                        })
-                && let Ok(seed) = crate::entropy::random_seed()
-                // A walk continues from the effort last drawn for this model,
-                // which per-request draws move away from the held one.
-                && let from = thread
-                    .drawn
-                    .as_ref()
-                    .filter(|(selected, _)| *selected == model)
-                    .and_then(|(_, effort)| effort.as_deref())
-                    .or(effort.as_deref())
-                    .and_then(|last| candidate.efforts.iter().position(|e| e.id == last))
-                && let (Some(index), fall) = catalog.draw_effort(candidate, seed, from)
-            {
-                let walked = !fall.is_empty()
+            let refresh = self.policy.effort_every.is_some_and(|interval| {
+                held.requests.saturating_add(1) - held.effort_at >= interval
+                    || !authorizes(catalog, &held.settings)
+            });
+            if refresh {
+                let candidate = catalog.agents[0].models.iter().find(|candidate| {
+                    candidate
+                        .choice
+                        .as_ref()
+                        .is_some_and(|choice| choice.id == model)
+                })?;
+                let from = effort
+                    .as_deref()
+                    .and_then(|last| candidate.efforts.iter().position(|entry| entry.id == last));
+                let (index, path) = crate::entropy::random_seed()
+                    .ok()
+                    .map_or((None, Vec::new()), |seed| {
+                        catalog.draw_effort(candidate, seed, from)
+                    });
+                let Some(index) = index else {
+                    let _ = self.records.try_send(record);
+                    return None;
+                };
+                let walked = !path.is_empty()
                     && self.policy.effort_policy == crate::sample::EffortPolicy::Walk;
                 effort = Some(candidate.efforts[index].id.clone());
                 if candidate.efforts.len() > 1 {
@@ -954,7 +954,7 @@ impl Relay {
                         selected: index,
                         weights: None,
                         total: None,
-                        path: journal::path(&fall),
+                        path: journal::path(&path),
                         from: from.filter(|_| walked),
                         capsules: None,
                     });
@@ -975,7 +975,9 @@ impl Relay {
             let pending = self.pending.get_mut(&id)?;
             pending.record = Some(record);
             pending.sampled = true;
-            pending.drawn = thread.selected.clone();
+            if refresh {
+                pending.drawn = thread.selected.clone();
+            }
             return Some(message);
         }
         // A walk continues from the settings last drawn in this thread when
@@ -1177,9 +1179,6 @@ impl Relay {
                 if rejected {
                     thread.selected = None;
                 } else if record.is_some() {
-                    if drawn.is_some() {
-                        thread.drawn = drawn;
-                    }
                     // A capsule is spent only by a model draw Codex accepted.
                     if let Some(pool) = pool {
                         thread.models_used = pool;
@@ -1191,14 +1190,22 @@ impl Relay {
                                 settings,
                                 time: Instant::now(),
                                 requests: 1,
+                                effort_at: 1,
                                 overridden: false,
                             });
                         }
                         None => {
                             if let Some(held) = &mut thread.held {
                                 held.requests = held.requests.saturating_add(1);
+                                if let Some(settings) = &drawn {
+                                    held.settings.clone_from(settings);
+                                    held.effort_at = held.requests;
+                                }
                             }
                         }
+                    }
+                    if drawn.is_some() {
+                        thread.drawn = drawn;
                     }
                     if sampled {
                         match thread.activation {
@@ -1537,6 +1544,7 @@ impl Relay {
                 "every": self.policy.every,
                 "min_interval": self.policy.interval,
                 "effort_policy": self.policy.effort_policy,
+                "effort_every": self.policy.effort_every,
             },
             "threads": threads,
         })
@@ -1588,8 +1596,10 @@ fn resume_command(
     if let Some(chance) = policy.redraw_chance {
         words.extend(["--redraw-chance".to_owned(), chance.to_string()]);
     }
-    if policy.effort_each {
-        words.extend(["--effort-draws".to_owned(), "every_request".to_owned()]);
+    match policy.effort_every {
+        Some(1) => words.extend(["--effort-draws".to_owned(), "every_request".to_owned()]),
+        Some(every) => words.extend(["--effort-every".to_owned(), every.to_string()]),
+        None => {}
     }
     if !native.is_empty() {
         words.push("--".to_owned());
@@ -2077,7 +2087,7 @@ mod tests {
     fn a_held_codex_model_draws_its_effort_at_every_turn() {
         let policy = Policy {
             every: Some(0),
-            effort_each: true,
+            effort_every: Some(1),
             ..Policy::default()
         };
         let (mut bridge, receive) = ready(policy);
@@ -2099,11 +2109,67 @@ mod tests {
     }
 
     #[test]
+    fn arming_once_starts_a_new_draw_even_during_a_commitment() {
+        let (mut bridge, receive) = ready(Policy {
+            every: Some(0),
+            ..Policy::default()
+        });
+        let first = submit(&mut bridge, 10, ("native", "high"), true);
+        assert_eq!(receive.try_recv().unwrap().state, State::Requested);
+        bridge.control(&json!({"action":"once", "thread":"thread-a"}));
+        submit(&mut bridge, 11, (&first.0, &first.1), true);
+        assert_eq!(receive.try_recv().unwrap().state, State::Requested);
+        assert_eq!(
+            bridge.threads["thread-a"].baseline.as_ref(),
+            Some(&(first.0, Some(first.1)))
+        );
+    }
+
+    #[test]
+    fn an_effort_hold_counts_accepted_requests_and_keeps_the_new_effort() {
+        let (mut bridge, receive) = ready(Policy {
+            every: Some(0),
+            effort_every: Some(2),
+            effort_policy: crate::sample::EffortPolicy::Walk,
+            ..Policy::default()
+        });
+        let first = submit(&mut bridge, 10, ("native", "high"), true);
+        assert_eq!(receive.try_recv().unwrap().state, State::Requested);
+        let second = submit(&mut bridge, 11, (&first.0, &first.1), true);
+        assert_eq!(second, first);
+        assert_eq!(receive.try_recv().unwrap().state, State::Held);
+
+        submit(&mut bridge, 12, (&first.0, &first.1), false);
+        assert_eq!(receive.try_recv().unwrap().state, State::Unmanaged);
+        assert_eq!(
+            bridge.threads["thread-a"].held.as_ref().unwrap().effort_at,
+            1
+        );
+
+        let third = submit(&mut bridge, 13, (&first.0, &first.1), true);
+        let decision = receive.try_recv().unwrap();
+        assert_eq!(third.0, first.0);
+        assert_eq!(decision.dimensions.len(), 1);
+        assert_eq!(decision.dimensions[0].name, "effort");
+        assert!(decision.dimensions[0].walk().is_some());
+        let fourth = submit(&mut bridge, 14, (&third.0, &third.1), true);
+        assert_eq!(fourth, third);
+        assert_eq!(receive.try_recv().unwrap().state, State::Held);
+
+        submit(&mut bridge, 15, (&fourth.0, &fourth.1), true);
+        let fifth = receive.try_recv().unwrap();
+        assert_eq!(
+            fifth.dimensions[0].from,
+            ["low", "high"].iter().position(|e| *e == fourth.1)
+        );
+    }
+
+    #[test]
     fn a_codex_walk_steps_from_the_thread_previous_effort() {
         for every in [Some(0), None] {
             let policy = Policy {
                 every,
-                effort_each: every.is_some(),
+                effort_every: every.map(|_| 1),
                 effort_policy: crate::sample::EffortPolicy::Walk,
                 ..Policy::default()
             };

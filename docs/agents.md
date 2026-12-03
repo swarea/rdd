@@ -84,7 +84,10 @@ conversation. `--min-interval SECONDS` keeps it for at least that long.
 As in Claude Code profiles, a draw is kept while either rule holds it,
 and only while the provider still advertises it. `--effort-draws
 every_request` keeps the held model but draws its effort again at every
-turn, by `--effort-policy`. `--capsules N` after a `--model` gives that model N capsules (1 to 12),
+turn, by `--effort-policy`. Use `--effort-every N` to keep each effort
+for N accepted user requests while its model is held. A model draw
+starts a new effort commitment. If its reasoning effort disappears
+from the catalog, RDD refreshes it early. `--capsules N` after a `--model` gives that model N capsules (1 to 12),
 which weight its independent draws, and `--model-deck` deals models from
 a finite pool of those capsules for each conversation, refilled when
 empty; a capsule is spent only when Codex accepts the draw, as in Pi and
@@ -111,6 +114,45 @@ restore, or the restoration is refused, the next request restores it
 instead, provided the provider still advertises it. Later requests are
 left to Codex.
 
+### Save a bridge profile
+
+Use `rdd catalog codex` to find model IDs, with the same native options
+you plan to pass to the bridge.
+
+```sh
+rdd configure codex --profile walk
+rdd configure codex --list
+rdd codex-live --profile walk
+rdd codex-live --profile walk --resume SESSION_UUID
+```
+
+The profile is `rdd.walk.json` in the Codex subdirectory of RDD's
+[user configuration directory](interaction.md#presentation). Use
+`--config-dir PATH` on both commands to choose another absolute directory.
+`rdd configure codex --show --profile walk` shows the authorized model
+pool and sampling policy. The default filename is `rdd.json`, selected
+with `--profile default`.
+
+```json
+{
+  "models": [{ "model": "MODEL_A", "capsules": 2 }, { "model": "MODEL_B" }],
+  "model_deck": true,
+  "effort_policy": "walk",
+  "draw_every_requests": 3,
+  "effort_every_requests": 2
+}
+```
+
+A bridge takes its settings from one profile or from explicit sampling
+flags. Native options after `--` still determine the provider and other
+Codex settings. The bridge checks its candidates against the catalog
+for each conversation's provider. It reads the RDD profile on launch.
+After exit, the suggested resume command spells out the sampling
+options so it repeats the bridge's authorization even if the profile
+changes. Selecting a profile explicitly on resume uses its current
+contents. A fresh bridge starts a fresh commitment, pool, and walk for
+the resumed conversation.
+
 ### Control a running bridge
 
 ```sh
@@ -120,7 +162,7 @@ rdd codex-live control --thread UUID once
 ```
 
 From another terminal, `off` keeps a conversation's native settings,
-`on` samples every request, `once` samples its next request and then
+`on` enables sampling under the launch policy, `once` samples its next request and then
 restores the earlier settings as `--once` does, and `default` returns to
 the launch options. A change applies from the conversation's next new
 request; a running request, its tools, and approvals continue as they
