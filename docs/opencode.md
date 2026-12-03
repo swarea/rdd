@@ -61,6 +61,10 @@ them without repeats. See [strategy cards and decks](interaction.md#strategy-car
 Set `draw_every_requests` to draw at every Nth independent request
 instead of every one, or to `0` to draw once per session. With both this
 and `min_interval_seconds`, a draw is held while either rule holds it.
+Add `redraw_chance` for a [random lifetime](interaction.md#random-lifetimes)
+after the fixed hold. A renew decision can draw the same model again.
+See [model pools](interaction.md#model-pools) for weighted models and finite
+pools, and [effort policies](interaction.md#galton-efforts) for variant draws.
 
 A held draw re-sends its strategy with the card's current guidance. With
 `"strategy_draws": "every_request"`, each request takes a new strategy,
