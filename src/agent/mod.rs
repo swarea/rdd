@@ -21,8 +21,8 @@ pub struct LivePolicy {
     pub once: bool,
     /// How an effort is chosen among a model's advertised efforts.
     pub effort_policy: crate::sample::EffortPolicy,
-    /// Draw the effort again at every request while the model is held.
-    pub effort_each: bool,
+    /// Draw the effort again after this many accepted requests while the model is held.
+    pub effort_every: Option<u32>,
     /// Once the fixed hold lapses, the chance in percent that each request
     /// redraws the held draw.
     pub redraw_chance: Option<u8>,

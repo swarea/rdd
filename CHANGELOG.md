@@ -41,6 +41,11 @@ introduced it.
 
 - `ambiguous_width: "wide"` fits instruments and labels to terminals that
   display East Asian ambiguous characters in two columns.
+- `rdd codex-live --effort-every N` and `effort_every_requests` in profiles
+  give a held model's reasoning effort its own request-count lifetime.
+- `rdd configure codex` saves named bridge profiles. `rdd codex-live
+  --profile NAME` loads their authorized models and sampling policy on
+  launch or resume.
 - `rdd codex-live --capsules N` weights the preceding `--model`, and
   `--model-deck` deals Codex models from a finite pool per conversation,
   spending a capsule only when Codex accepts the draw.

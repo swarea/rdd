@@ -142,3 +142,53 @@ fn named_profiles_are_created_copied_and_listed_without_questions() {
         );
     }
 }
+
+#[test]
+fn codex_profiles_authorize_one_candidate_set_for_a_bridge() {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path().join("profiles 한글");
+    let dir = dir.to_str().unwrap();
+    let configure = [
+        "configure",
+        "codex",
+        "--config-dir",
+        dir,
+        "--profile",
+        "walk",
+    ];
+    let create = rdd(&[
+        &configure[..],
+        &[
+            "--set",
+            r#"models=[{"model":"alpha","capsules":2},{"model":"beta"}]"#,
+            "--set",
+            "model_deck=true",
+            "--set",
+            r#"effort_policy="walk""#,
+        ],
+    ]
+    .concat());
+    assert!(create.status.success(), "{create:?}");
+    let show = rdd(&[&configure[..], &["--show"]].concat());
+    assert!(show.status.success(), "{show:?}");
+    let shown = String::from_utf8(show.stdout).unwrap();
+    assert!(shown.contains("finite pool of 3 capsules"), "{shown}");
+    assert!(shown.contains("walk reasoning effort"), "{shown}");
+
+    let args = ["codex-live", "--profile", "walk", "--config-dir", dir];
+    // With redirected streams a valid profile reaches the terminal check.
+    let launch = rdd(&args);
+    assert!(String::from_utf8_lossy(&launch.stderr).contains("requires a native terminal"));
+
+    let mixed = rdd(&[&args[..], &["--model", "another"]].concat());
+    assert_eq!(mixed.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&mixed.stderr).contains("choose --profile or explicit"));
+
+    let bad_edit = rdd(&[&configure[..], &["--set", "model_provider=\"other\""]].concat());
+    assert_eq!(bad_edit.status.code(), Some(2));
+    let invalid = rdd(&[&configure[..], &["--set", "models=[]"]].concat());
+    assert_eq!(invalid.status.code(), Some(2));
+    let missing = rdd(&["codex-live", "--config-dir", dir, "--profile", "missing"]);
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("rdd.missing.json"));
+    assert_eq!(rdd(&args).stderr, launch.stderr);
+}

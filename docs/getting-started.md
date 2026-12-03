@@ -84,6 +84,10 @@ or variant and a strategy. Tool calls, retries, and queued input in the
 same request keep the draw. `rdd integrate <pi|opencode> enable` opts in
 to sampling by default. [Pi](pi.md) · [OpenCode](opencode.md)
 
+Codex has an [experimental bridge](agents.md#experimental-codex-sessions)
+for its native terminal. Use `rdd configure codex --profile NAME` to save
+the authorized models and sampling policy for `rdd codex-live --profile NAME`.
+
 ## 6. Claude Code subagents and recovery
 
 ```sh

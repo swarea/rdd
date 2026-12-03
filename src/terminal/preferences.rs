@@ -221,19 +221,7 @@ impl Source {
 
 /// `presentation.json` in the per-user configuration directory.
 fn user_file() -> Option<PathBuf> {
-    let absolute = |name| {
-        env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-    };
-    let base = if cfg!(windows) {
-        absolute("APPDATA")?
-    } else if cfg!(target_os = "macos") {
-        env::home_dir()?.join("Library").join("Application Support")
-    } else {
-        absolute("XDG_CONFIG_HOME").or_else(|| Some(env::home_dir()?.join(".config")))?
-    };
-    Some(base.join("rdd").join("presentation.json"))
+    Some(crate::configure::user_directory()?.join("presentation.json"))
 }
 
 impl Preferences {
