@@ -70,9 +70,9 @@ impl View {
     }
 
     /// The value a die shows at a moment of its tumble.
-    fn face(&self, index: usize, time: f64) -> String {
+    fn face(&self, index: usize, time: f64) -> u16 {
         if time >= self.settles(index) {
-            return self.roll.values[index].to_string();
+            return self.roll.values[index];
         }
         // The tumble slows as the die nears its settle time: the phase grows
         // like 1 - (1 - p)^2, so faces change quickly at first, then rarely.
@@ -84,13 +84,13 @@ impl View {
         // landing itself is visible.
         let value = self.roll.values[index];
         if face == value && self.roll.faces > 1 {
-            (value % self.roll.faces + 1).to_string()
+            value % self.roll.faces + 1
         } else {
-            face.to_string()
+            face
         }
     }
 
-    fn outcome(&self, settled: bool) -> String {
+    pub fn outcome(&self, settled: bool) -> String {
         let dice = format!("{}d{}", self.roll.values.len(), self.roll.faces);
         let Glyphs {
             separator, at_most, ..
@@ -120,6 +120,7 @@ impl View {
                 ),
                 None => format!("Sum {}", self.sum()),
             },
+            None if settled && self.roll.faces == 6 => format!("{dice}{separator}{}", self.sum()),
             None => dice,
         }
     }
@@ -146,18 +147,34 @@ impl View {
         if available < row.max(24) || size.1 < 7 {
             let width = available.min(60);
             let faces = (0..count)
-                .map(|index| self.face(index, time))
+                .map(|index| self.face(index, time).to_string())
                 .collect::<Vec<_>>()
                 .join(glyphs().separator);
-            let mut lines = vec![if width < 6 {
+            let title = if self.roll.title.is_empty() {
+                "DICE"
+            } else {
+                self.roll.title
+            };
+            let line = if width <= title.len() + 2 {
                 palette.bold(&clip(&faces, width))
             } else {
-                format!("{} {}", palette.bold("DICE"), clip(&faces, width - 5))
-            }];
+                format!(
+                    "{} {}",
+                    palette.dim(title),
+                    clip(&faces, width - title.len() - 1)
+                )
+            };
+            let mut lines = vec![line];
             if size.1 >= 2 {
                 lines.push(palette.dim(&clip(&outcome, width)));
             }
-            lines.truncate(usize::from(size.1));
+            if size.1 >= 3 && settled {
+                if let Some(context) = &self.roll.context {
+                    lines.push(palette.held(&clip(context, width)));
+                } else if !hint.is_empty() {
+                    lines.push(palette.dim(&clip(hint, width)));
+                }
+            }
             let width = center_lines(&mut lines, width);
             return place(size, width, lines);
         }
@@ -167,44 +184,72 @@ impl View {
         if !self.roll.title.is_empty() {
             lines.push(palette.dim(&clip(self.roll.title, width)));
         }
-        let mut top = Vec::new();
-        let mut middle = Vec::new();
-        let mut bottom = Vec::new();
+        let glyph = glyphs();
+        let pip_faces = self.roll.faces == 6 && size.1 >= 8;
+        let body_rows = if pip_faces { 3 } else { 1 };
+        let extra = lines.len()
+            + body_rows
+            + 3
+            + usize::from(!hint.is_empty())
+            + usize::from(self.roll.context.is_some());
+        let bounce = usize::from(size.1) > extra;
+        let mut dice = vec![Vec::with_capacity(count); body_rows + 2 + usize::from(bounce)];
         for index in 0..count {
-            let face = center(&self.face(index, time), self.width);
-            let done = elapsed.is_some() && time >= self.settles(index);
-            let landing = done && time < self.settles(index) + LANDING;
-            let glyph = glyphs();
+            let face = self.face(index, time);
+            let stop = self.settles(index);
+            let done = elapsed.is_some() && time >= stop;
+            let landing = done && time < stop + LANDING;
             let (corners, edge, side) = if landing {
                 (glyph.heavy_corners, glyph.heavy_rule, glyph.heavy_side)
             } else {
                 (glyph.corners, glyph.rule, glyph.side)
             };
-            top.push(format!(
+            let mut die = vec![format!(
                 "{}{}{}",
                 corners[0],
                 edge.repeat(self.width),
                 corners[1]
-            ));
-            middle.push(format!(
-                "{side}{}{side}",
-                if done {
+            )];
+            for row in 0..body_rows {
+                let face = if pip_faces {
+                    pips(face, row, glyph.ball)
+                } else {
+                    center(&face.to_string(), self.width)
+                };
+                let face = if done {
                     palette.bold(&face)
                 } else {
                     palette.dim(&face)
-                }
-            ));
-            bottom.push(format!(
+                };
+                die.push(format!("{side}{face}{side}"));
+            }
+            die.push(format!(
                 "{}{}{}",
                 corners[2],
                 edge.repeat(self.width),
                 corners[3]
             ));
+            if bounce {
+                // The last hop is shorter and slower than the first. All
+                // dice share a baseline once they land.
+                let progress = ((time - self.delay) / (stop - self.delay)).clamp(0.0, 1.0);
+                let lifted = elapsed.is_some()
+                    && !done
+                    && ((progress * 2.0).fract() * std::f64::consts::PI).sin() * (1.0 - progress)
+                        > 0.22;
+                let gap = " ".repeat(self.width + 2);
+                if lifted {
+                    die.push(gap);
+                } else {
+                    die.insert(0, gap);
+                }
+            }
+            for (row, line) in dice.iter_mut().zip(die) {
+                row.push(line);
+            }
         }
-        lines.push(top.join(" "));
-        lines.push(middle.join(" "));
-        lines.push(bottom.join(" "));
-        lines.push(String::new());
+        lines.extend(dice.into_iter().map(|row| row.join(" ")));
+        lines.push(" ".repeat(width));
         lines.push(if settled {
             palette.result(&clip(&outcome, width))
         } else {
@@ -221,10 +266,39 @@ impl View {
     }
 }
 
+/// A D6 keeps the diagonal, opposite corners, and center of a physical face.
+fn pips(face: u16, row: usize, dot: char) -> String {
+    let left = match row {
+        0 => face >= 2,
+        1 => face == 6,
+        _ => face >= 4,
+    };
+    let right = match row {
+        0 => face >= 4,
+        1 => face == 6,
+        _ => face >= 2,
+    };
+    let spot = |present| if present { dot } else { ' ' };
+    format!(
+        "{} {} {}",
+        spot(left),
+        spot(row == 1 && face % 2 == 1),
+        spot(right)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn every_six_sided_face_has_its_number_of_pips() {
+        for value in 1..=6 {
+            let face = (0..3).map(|row| pips(value, row, 'o')).collect::<Vec<_>>();
+            assert_eq!(face.join("").matches('o').count(), usize::from(value));
+        }
+    }
 
     #[test]
     fn dice_frames_fit_and_settle_on_the_recorded_values() {

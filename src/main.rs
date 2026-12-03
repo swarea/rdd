@@ -43,7 +43,7 @@ Usage: rdd [spin] [OPTIONS]
        rdd galton [ROWS] [--labels A,B,...] [--seed N] [--json] [--no-animation]
        rdd capsules A:3,B:2,C [--draws N] [--seed N] [--json] [--no-animation]
        rdd agents [--json]
-       rdd presentation [--preview [--tour]]
+       rdd presentation [--preview [--tour | --example NAME]]
        rdd configure <codex|claude|pi|opencode> [--profile NAME] [--from NAME] [--show]
                      [--set FIELD=JSON] [--unset FIELD] [--list]
                      [--settings|--agent-dir|--config-dir PATH]
@@ -86,7 +86,8 @@ Enter or Space skips motion. In manual review use A to accept, R to redraw,
 P to replay the motion, number keys to hold, or B to bypass. Esc cancels.
 
 In the presentation preview, use Left and Right to browse and Enter to settle
-or replay. Use --tour to play every example once.
+or replay. Use --tour to play every example once, or --example deck to open
+the gallery at a specific example.
 ";
 
 #[derive(Default)]
@@ -131,7 +132,7 @@ enum Command {
     Capsules(Options, Vec<sample::Strategy>, usize),
     Agents(bool),
     Presentation,
-    PresentationPreview(bool),
+    PresentationPreview(bool, Option<String>),
     Configure(configure::Options),
     Hook(hook::Options),
     HookProfile(PathBuf, bool),
@@ -183,11 +184,19 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Command> {
             return match args.next() {
                 None => Ok(Command::Presentation),
                 Some(arg) if arg == "--preview" => {
-                    let tour = args.next_if(|arg| arg == "--tour").is_some();
-                    if let Some(arg) = args.next() {
-                        return Err(invalid(format!("unknown presentation argument {arg:?}")));
+                    let (tour, example) = match args.next() {
+                        None => (false, None),
+                        Some(arg) if arg == "--tour" => (true, None),
+                        Some(arg) if arg == "--example" => (
+                            false,
+                            Some(utf8(next(&mut args, "--example")?, "example name")?),
+                        ),
+                        _ => return Err(invalid("use --preview with --tour or --example NAME")),
+                    };
+                    if args.peek().is_some() {
+                        return Err(invalid("use --preview with --tour or --example NAME"));
                     }
-                    Ok(Command::PresentationPreview(tour))
+                    Ok(Command::PresentationPreview(tour, example))
                 }
                 Some(arg) if arg == "-h" || arg == "--help" => Ok(Command::Help),
                 Some(arg) => Err(invalid(format!("unknown presentation argument {arg:?}"))),
@@ -1781,7 +1790,7 @@ fn main() {
         Command::Capsules(options, pool, draws) => capsules(options, pool, draws),
         Command::Agents(machine) => agents(machine),
         Command::Presentation => terminal::presentation(),
-        Command::PresentationPreview(tour) => terminal::preview(tour),
+        Command::PresentationPreview(tour, example) => terminal::preview(tour, example.as_deref()),
         Command::Configure(options) => configure::run(options),
         Command::Hook(options) => Ok(hook::run(options)),
         Command::Delegate(pool) => Ok(hook::delegation::run(pool)),
