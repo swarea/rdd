@@ -1,8 +1,9 @@
 # Distribution
 
-The Package workflow builds release archives on demand (Actions → Package →
-Run workflow) and for pull requests that change packaging or dependencies.
-It uploads them as workflow artifacts and publishes nothing.
+The Package workflow builds verification archives on main when code changes,
+for pull requests that change packaging or dependencies, and on demand
+(Actions → Package → Run workflow). Download the archives from the
+workflow run's artifacts.
 
 | Target | Archive | Smoke test |
 | --- | --- | --- |

@@ -330,18 +330,27 @@ only among values the agent reports or accepts. Levels with the same name
 are not equivalent across agents or models: `high` on one model does not
 mean the same reasoning budget, cost, or latency as `high` on another.
 
-| Agent | Setting | Where RDD gets the values | Documented requirement | Exercised |
-| --- | --- | --- | --- | --- |
-| Codex | Reasoning effort, per model | Discovered from the local app server (`model/list`) | — | 0.172.0 with a real provider: startup and saved-session requests. With a loopback provider: live TUI, tool continuation, approval, cancellation, resume, held draws, one-request restoration, and live control. 0.173.0 with a loopback provider: live TUI sampling, holds, restoration after completion and interruption, live control, Galton efforts, and a fork. 0.173.0 on Windows 11 (npm package, ConPTY, loopback provider): live TUI sampling, one-request restoration, an approved command and its continuation, interruption, live control, exit, resume through the printed command, and cleanup after the bridge is killed. 0.173.0 on Linux: walk efforts, including a paused request, and random lifetimes, with provider-observed settings |
-| Claude Code | Effort; models by alias or ID | The request module passes explicit candidates through `turn.step` and reads the effective effort cap. Startup passes model IDs to `--model`. The subagent hook accepts the Agent tool's aliases (`haiku`, `sonnet`, `opus`, `fable`) and efforts (`low` to `max`), maintained in `src/hook/delegation.rs` | Model forcing from 2.1.257; per-subagent effort from 2.1.292 | 2.1.330 with a real provider: startup, saved-session requests, recovery, and delegation. 2.1.333 with a real provider and 2.1.330 against a local fixture: request module and tool continuations. 2.1.331 with a loopback provider: session pause, outcome pilot, named profiles, model pools, and walk efforts |
-| OpenCode | Variant, provider-specific; it can carry more than reasoning effort | The host's available model list and model variants. Startup leaves the variant to OpenCode | The OpenCode 2 plugin API | 2.4.1 against a local fixture provider: headless, TUI, session controls via the native API, named profiles, model pools, and walk efforts, with separate walks per session |
-| Pi | Thinking level, per model | Pi's available model registry, session scope, and supported levels | Pi 1.7.0 needs Node.js 22.19 or later | 1.7.0 against a local fixture provider: TUI and RPC, including saved activation on resume, one-request restoration, named profiles, model pools, walk efforts, and random lifetimes. On Windows 11 with Node.js 24.23: extension installed into a path with spaces and Hangul, RPC requests sampled through the Windows `rdd.exe`, walk efforts matching the provider-observed settings |
+| Agent | Candidate discovery | Interface requirement |
+| --- | --- | --- |
+| Codex | Picker-visible models and per-model reasoning efforts from App Server `model/list` | The experimental live bridge requires 0.172.0 or 0.173.0 |
+| Claude Code | Explicit aliases or IDs and the effective effort cap for requests. Delegation uses the Agent tool's aliases and its `low` to `max` effort scale | Model forcing from 2.1.257 and per-subagent effort from 2.1.292 |
+| OpenCode | Picker-visible models and provider-specific variants | OpenCode 2 plugin API |
+| Pi | The session's model registry and supported thinking levels | Pi 1.7.0 requires Node.js 22.19 or later |
 
-Native runs used Linux under WSL unless the table names Windows 11. On
-macOS, RDD is built and tested in CI only; no agent integration has run
-there natively. Random lifetimes were exercised natively with Pi and
-Codex; for OpenCode and Claude Code they are covered by protocol tests
-of the sampler the extensions call.
+**Native verification.** Versions below were exercised in Linux under WSL
+unless a row names Windows 11. CI builds and tests RDD on macOS. Native
+macOS agent and interactive terminal behavior still need direct verification.
+
+| Agent | Tested versions and boundaries |
+| --- | --- |
+| Codex | 0.172.0 with a real provider for startup and saved-session requests. 0.172.0 and 0.173.0 against a loopback provider for the live TUI, tool continuation, cancellation, holds, restoration, and live control. 0.173.0 also covered forks, Galton and walk efforts, and random lifetimes. On Windows 11, 0.173.0 in ConPTY covered sampling, restoration, approval and tool continuation, interruption, resume, and process cleanup. |
+| Claude Code | 2.1.330 with a real provider for startup, saved-session requests, recovery, and delegation. Request modules and tool continuations ran with 2.1.333 against a real provider and 2.1.330 against a loopback provider. With 2.1.331, a loopback provider covered pause, named profiles, model pools, walk efforts, and random lifetimes. On Windows 11, 2.1.331 request sampling matched the fixture provider's model across 12 requests in one session, including renewal keeps and redraws. |
+| OpenCode | 2.4.1 against a loopback provider for headless and TUI requests, session controls, named profiles, model pools, and separate effort walks per session. On Linux and Windows 11, 12 requests per session exercised random lifetimes and matched the journaled model at the provider, including both renewal outcomes. |
+| Pi | 1.7.0 against a loopback provider for TUI and RPC requests, saved activation, one-request restoration, profiles, model pools, walk efforts, and random lifetimes. On Windows 11 with Node.js 24.23, RPC requests matched the fixture provider's thinking levels. |
+
+The Windows Pi, OpenCode, and Claude Code fixtures used scratch paths with
+spaces and Hangul. Fixture observations establish the settings received
+by the loopback provider.
 
 Other versions have not been exercised. RDD does not refuse them. If an
 interface changed, the request runs unmanaged (Pi, OpenCode) or the
