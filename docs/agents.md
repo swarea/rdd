@@ -394,9 +394,10 @@ The Windows Pi, OpenCode, and Claude Code fixtures used scratch paths with
 spaces and Hangul. Fixture observations establish the settings received
 by the loopback provider.
 
-Other versions have not been exercised. RDD does not refuse them. If an
-interface changed, the request runs unmanaged (Pi, OpenCode) or the
-profile is refused, never as a silently different draw. Pi and OpenCode
+The experimental Codex bridge checks its supported versions at launch.
+The Pi, OpenCode, and Claude Code integrations validate the settings at
+the request boundary. A changed interface can leave a request unmanaged
+or cause the profile to be refused. Pi and OpenCode
 profiles are checked against the models and levels the agent currently
 reports. If a requested candidate is outside that catalog, RDD reports
 the request as unmanaged. The Claude Code SDK exposes the picker catalog
