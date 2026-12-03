@@ -220,7 +220,8 @@ def main():
     parser.add_argument("--keys", nargs="+", choices=KEYS, help="keys to send on the first frame")
     parser.add_argument("--sheet", type=Path, help="combine generated PNGs in a two-column sheet")
     parser.add_argument("--appearance", choices=("classic", "signal", "terminal", "mono"), default="classic")
-    parser.add_argument("--font", default="DejaVu Sans Mono")
+    parser.add_argument("--font", default="DejaVu Sans Mono,Menlo,Consolas",
+                        help="agg font families; the first one installed is used")
     parser.add_argument("--hold", type=float, default=1.0, help="cap long idle gaps in seconds")
     parser.add_argument("--at", type=float, help="export the frame at this elapsed time")
     parser.add_argument("--seconds", type=float, default=22, help="capture duration for watch")

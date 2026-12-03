@@ -34,9 +34,12 @@ uses, so it type-checks on its own.
 ## Record the instruments
 
 Build with `cargo build --release --locked`. The recorder uses a real
-PTY on Linux or macOS and writes asciicast v2. Install
+PTY on Linux or macOS and writes asciicast v2. On Windows it renders
+existing casts with `--from-cast`. Install
 [agg 1.9](https://docs.asciinema.org/manual/agg/) to export GIFs and
-[Pillow](https://pillow.readthedocs.io/) to export PNGs.
+[Pillow](https://pillow.readthedocs.io/) to export PNGs. Images use
+DejaVu Sans Mono, as the committed assets do, or Menlo or Consolas when
+it is not installed; `--font` names other families.
 
 ```sh
 python3 scripts/record.py --list
