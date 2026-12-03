@@ -314,10 +314,8 @@ pub fn watch(interrupts: &Interrupts, view: &Watch) -> io::Result<i32> {
                 }
                 KeyCode::Enter | KeyCode::Char(' ') => {
                     if let Some(record) = cursor.and_then(|index| history.get(index)) {
-                        if presentable(record) {
-                            stage.replay(record.clone());
-                            cursor = None;
-                        }
+                        stage.replay(record.clone());
+                        cursor = None;
                     } else if let Some(replay) = &mut stage.replay {
                         replay.skip();
                     } else if let Some(index) = stage.focused_index() {
@@ -670,11 +668,16 @@ fn arrange(record: &Record) -> Exhibit {
 }
 
 /// One line describing a decision for history and plain output.
-pub fn summary(record: &Record) -> String {
+fn selection_parts(record: &Record, qualified: bool) -> [Option<String>; 6] {
     let selection = &record.selection;
     let model = match (&selection.provider, &selection.model) {
-        (Some(provider), Some(model)) if !model.starts_with(&format!("{provider}/")) => {
-            Some(format!("{provider}/{model}"))
+        (Some(provider), Some(model)) => {
+            let prefix = format!("{provider}/");
+            match (qualified, model.strip_prefix(&prefix)) {
+                (true, None) => Some(format!("{prefix}{model}")),
+                (false, Some(short)) => Some(short.to_owned()),
+                _ => Some(model.clone()),
+            }
         }
         (_, model) => model.clone(),
     };
@@ -687,15 +690,18 @@ pub fn summary(record: &Record) -> String {
             .join("+");
         format!("{}d{} {values}", roll.values.len(), roll.faces)
     });
-    let parts = [
+    [
         roll,
         selection.agent.clone(),
         model,
         selection.effort.clone(),
         selection.strategy.clone(),
         selection.outcome.clone(),
-    ];
-    let text = parts
+    ]
+}
+
+pub fn summary(record: &Record) -> String {
+    let text = selection_parts(record, true)
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -704,6 +710,16 @@ pub fn summary(record: &Record) -> String {
         "native settings".to_owned()
     } else {
         text
+    }
+}
+
+fn host(record: &Record) -> &str {
+    match record.host.as_str() {
+        "pi" => "Pi",
+        "claude" => "Claude",
+        "opencode" => "OpenCode",
+        "codex" => "Codex",
+        host => host,
     }
 }
 
@@ -740,6 +756,87 @@ pub fn line(record: &Record, now: u64) -> String {
     )
 }
 
+fn caption(record: &Record, width: usize) -> String {
+    let base = format!("{} {}", host(record), record.state.label());
+    let full = format!("{base}{}{}", glyphs().separator, session(record));
+    if record.session.is_some() && text_width(&full) <= width {
+        full
+    } else {
+        clip(&base, width)
+    }
+}
+
+/// Keep the effort and strategy readable when a long model fills a narrow
+/// history row. Use the provider-qualified name when all fields fit.
+fn fit_summary(record: &Record, width: usize) -> String {
+    let full = summary(record);
+    if text_width(&full) <= width {
+        return full;
+    }
+    let separator = glyphs().separator;
+    let parts = selection_parts(record, false);
+    let simple = || {
+        parts
+            .iter()
+            .flatten()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(separator)
+    };
+    let [None, None, Some(model), effort, strategy, None] = &parts else {
+        return clip(&full, width);
+    };
+    let suffix = [effort, strategy]
+        .into_iter()
+        .flatten()
+        .map(|value| format!("{separator}{value}"))
+        .collect::<String>();
+    let space = width.saturating_sub(text_width(&suffix));
+    if space >= 4 {
+        let model = if record.host == "claude" && text_width(model) > space {
+            model.strip_prefix("claude-").unwrap_or(model)
+        } else {
+            model
+        };
+        format!("{}{suffix}", clip(model, space))
+    } else {
+        clip(&simple(), width)
+    }
+}
+
+fn history_text(record: &Record, now: u64, width: usize) -> String {
+    let detailed = line(record, now);
+    if text_width(&detailed) <= width {
+        return detailed;
+    }
+    let state = match record.state {
+        State::Requested => "sent",
+        State::Configured => "set",
+        state => state.label(),
+    };
+    let context = format!("{} {state}  ", host(record));
+    if width > text_width(&context) {
+        format!(
+            "{context}{}",
+            fit_summary(record, width - text_width(&context))
+        )
+    } else {
+        fit_summary(record, width)
+    }
+}
+
+fn center_note(lines: &mut [String], width: usize, palette: Palette, note: &[String]) {
+    let start = lines.len().saturating_sub(note.len()) / 2;
+    for (index, (line, text)) in lines.iter_mut().skip(start).zip(note).enumerate() {
+        let text = super::view::center(text, width);
+        *line = if index == 0 {
+            palette.bold(&text)
+        } else {
+            palette.dim(&text)
+        };
+    }
+}
+
 /// How many lanes fit side by side.
 fn capacity(columns: u16, stage: usize) -> usize {
     if stage < 8 {
@@ -766,13 +863,17 @@ fn compose(
             lines,
         };
     }
-    let history_rows = if rows >= 10 {
+    let history_rows = if history.is_empty() {
+        0
+    } else if rows >= 10 {
         (rows / 4).max(3)
     } else {
         usize::from(rows >= 3 && cursor.is_some())
     };
     let shown = history.len().min(history_rows);
-    let height = rows.saturating_sub(1 + usize::from(history_rows > 0) + history_rows);
+    let empty_hint = history.is_empty() && palette.hints && rows >= 4 && width >= 6;
+    let height =
+        rows.saturating_sub(1 + usize::from(history_rows > 0 || empty_hint) + history_rows);
     // The newest lanes fit first. Each lane renders into its own column.
     let fit = if stage.focus {
         1
@@ -793,9 +894,15 @@ fn compose(
     };
     // The heading names the tool; the count stays, as it says what the
     // history holds.
-    let heading = if stage.replay.is_some() {
+    let inspection = stage
+        .replay
+        .as_ref()
+        .filter(|view| !presentable(&view.record));
+    let heading = if inspection.is_some() {
+        "HISTORY  Esc live"
+    } else if stage.replay.is_some() {
         "REPLAY  Esc live"
-    } else if palette.heading(rows, 20) {
+    } else if palette.heading(rows, 12) {
         "RDD / WATCH"
     } else {
         ""
@@ -819,15 +926,33 @@ fn compose(
         Some(replay) => vec![(replay, false)],
         None => live.collect(),
     };
-    if instruments.is_empty() {
-        if height >= 1 {
-            let note = if history.is_empty() {
-                "Waiting for decisions from integrated agents"
-            } else {
-                "Waiting for the next draw"
-            };
-            lines[1 + height / 2] = palette.dim(&super::view::center(note, width));
+    if let Some(inspection) = inspection {
+        let record = &inspection.record;
+        let mut note = vec![caption(record, width)];
+        let labels = ["", "Agent ", "Model ", "Effort ", "Strategy ", ""];
+        note.extend(
+            labels
+                .into_iter()
+                .zip(selection_parts(record, true))
+                .filter_map(|(label, value)| value.map(|value| format!("{label}{value}"))),
+        );
+        if note.len() == 1 {
+            note.push(summary(record));
         }
+        center_note(&mut lines[1..1 + height], width, palette, &note);
+    } else if instruments.is_empty() {
+        let note = match history.front() {
+            None => vec![
+                "Waiting for decisions".into(),
+                "Use an RDD-enabled agent".into(),
+            ],
+            Some(record) if shown == 0 => vec![
+                "Waiting for the next draw".into(),
+                history_text(record, crate::journal::now_ms(), width),
+            ],
+            Some(_) => vec!["Waiting for the next draw".into()],
+        };
+        center_note(&mut lines[1..1 + height], width, palette, &note);
     } else if height > 0 {
         let slots = instruments.len();
         let slot = (width + 1) / slots;
@@ -843,10 +968,8 @@ fn compose(
             let marker = if selected { glyphs().focus } else { "" };
             let caption = super::view::center(
                 &format!(
-                    "{marker}{}{}{}",
-                    session(&current.record),
-                    glyphs().separator,
-                    current.record.state.label()
+                    "{marker}{}",
+                    caption(&current.record, slot.saturating_sub(1 + text_width(marker))),
                 ),
                 slot.saturating_sub(1),
             );
@@ -875,19 +998,23 @@ fn compose(
         }
     }
 
-    if history_rows > 0 {
+    if empty_hint {
+        lines[rows - 1] = palette.dim("q quit");
+    } else if history_rows > 0 {
         let start = rows - history_rows;
         let Glyphs {
             rule, separator, ..
         } = glyphs();
         let hints = format!(
-            " {} history{separator}Enter replay{separator}Tab lane{separator}q quit ",
+            " {} history{separator}Enter inspect{separator}Tab lane{separator}q quit ",
             glyphs().history_keys
         );
+        let keys = glyphs().history_keys;
+        let narrow_hint = format!(" {keys} history  Enter inspect ");
         let hint = if width >= text_width(&hints) + 4 {
             hints.as_str()
         } else {
-            " Up/Down history  Tab lane  q quit "
+            narrow_hint.as_str()
         };
         let rule = if palette.hints && width >= text_width(hint) + 2 {
             format!("{rule}{hint}{}", rule.repeat(width - text_width(hint) - 1))
@@ -904,19 +1031,7 @@ fn compose(
             .take(shown)
             .enumerate()
         {
-            let text = if width >= 72 {
-                line(record, now)
-            } else {
-                format!(
-                    "{} {} {} {}  {}",
-                    age(record, now),
-                    clip(&record.host, 8),
-                    session(record),
-                    record.state.label(),
-                    summary(record),
-                )
-            };
-            let text = clip(&text, width);
+            let text = history_text(record, now, width);
             lines[start + row] = if cursor == Some(index) {
                 palette.aperture(&text, false, true)
             } else if presentable(record) {
@@ -938,6 +1053,48 @@ mod tests {
     use super::*;
     use crate::journal::{Dimension as Reel, Event, State};
     use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn narrow_history_leaves_cells_for_the_recorded_selection() {
+        let mut record = Record::new(
+            "claude",
+            Event::Request,
+            State::Requested,
+            Instrument::Reels,
+        );
+        record.selection.model = Some("claude-sonnet-4-6".into());
+        record.selection.effort = Some("low".into());
+        record.selection.strategy = Some("A".into());
+        let text = history_text(&record, record.time_ms, 33);
+        assert_eq!(text, "Claude sent  sonnet-4-6 · low · A");
+
+        record.selection.model = Some("界界界 界界界 e\u{301}界界界".into());
+        let text = history_text(&record, record.time_ms, 33);
+        assert!(text.ends_with("· low · A"), "{text}");
+        assert!(text_width(&text) <= 33);
+    }
+
+    #[test]
+    fn a_plain_hold_has_an_inspection_view_without_motion() {
+        let mut record = Record::new("pi", Event::Request, State::Held, Instrument::Reels);
+        record.selection.model = Some("fixture/alpha".into());
+        record.selection.effort = Some("off".into());
+        record.selection.strategy = Some("Read".into());
+        let history = VecDeque::from([record.clone()]);
+        let mut stage = Stage::default();
+        stage.replay(record);
+        let frame = compose((40, 13), Palette::plain(), &stage, &history, None);
+        let lines = frame.lines.join("\n");
+        assert!(!stage.moving());
+        for part in [
+            "HISTORY",
+            "Model fixture/alpha",
+            "Effort off",
+            "Strategy Read",
+        ] {
+            assert!(lines.contains(part), "{lines}");
+        }
+    }
 
     #[test]
     fn a_renewal_gate_rolls_first_and_alone_when_it_keeps_the_draw() {
@@ -1236,7 +1393,7 @@ mod tests {
         );
         assert!(frame.lines[0].contains("REPLAY"));
         assert!(frame.lines[1].contains("fixture"));
-        assert!(frame.lines[7].contains("configured"));
+        assert!(frame.lines[7].contains("Pi set"));
         assert_eq!(
             stage.replay.as_ref().unwrap().record.dimensions[0].selected,
             0

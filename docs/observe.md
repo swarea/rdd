@@ -39,16 +39,18 @@ path, walk step, pool, or gate face that does not agree with the recorded
 selection is shown as an ordinary reel instead.
 
 The history lists recent decisions with their host, session, state, and
-selection. Ordinary held requests, native overrides, and unmanaged
+selection. In a narrow pane, it abbreviates the context to leave room
+for the model, effort, and strategy. Ordinary held requests, native overrides, and unmanaged
 requests appear there without motion. A held record with a renewal roll
 also plays its die in the lane. An override, unmanaged request, or explicit
 native transition such as Pi restoration clears that session's instrument.
 A settled instrument can outlast the request that produced it. Late
 asynchronous events remain available in history.
 
-- **Up / Down** selects a history entry. **Enter** opens its replay, when
-  it has an instrument. Live lanes keep tracking new decisions during the
-  replay. **Esc** returns to the live view.
+- **Up / Down** selects a history entry. **Enter** opens its instrument
+  replay or shows the recorded settings for a decision without motion.
+  Live lanes keep tracking decisions in the background. **Esc** returns
+  to the live view.
 - **Tab / Shift-Tab** focuses a live lane. The focused lane stays in view
   when others do not fit. **Enter / Space** settles that lane's motion, or
   all lanes when none is focused.
