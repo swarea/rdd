@@ -22,6 +22,8 @@ introduced it.
 - Dice, the compact Galton board and walk, and stacked compositions are
   centered on their content, and a board or walk names the model it
   decides for.
+- A settled strategy card keeps one outline color. Only its printed
+  strategy takes the result color.
 
 - A codex-live walk continues from the last draw Codex accepted, not
   from a rejected proposal or restored native settings.

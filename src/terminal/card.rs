@@ -94,13 +94,14 @@ impl View {
             if rows >= 5 && width >= 11 {
                 let face_width = (self.inner + 6).clamp(11, 24).min(width);
                 let label = face_up.then_some(face);
+                let padding = width - face_width;
                 for row in [0, 2, 4] {
-                    let card = center(&card_row(row, face_width, label), width);
-                    lines.push(if row == 2 && settled {
-                        palette.result(&card)
-                    } else {
-                        palette.bold(&card)
-                    });
+                    lines.push(format!(
+                        "{}{}{}",
+                        " ".repeat(padding / 2),
+                        styled_row(row, face_width, label, settled, palette),
+                        " ".repeat(padding - padding / 2)
+                    ));
                 }
             } else {
                 lines.push(palette.aperture(&center(face, width), settled, face_up));
@@ -178,12 +179,7 @@ impl View {
             let left: String = cells[..x].iter().collect();
             let right = &cells[x + face_width..];
             let label = face_up.then_some(self.selected_label());
-            let card = card_row(card_y, face_width, label);
-            let card = if settled && card_y == 2 {
-                palette.result(&card)
-            } else {
-                palette.bold(&card)
-            };
+            let card = styled_row(card_y, face_width, label, settled, palette);
             lines.push(format!("{}{card}{}", palette.dim(&left), under(right)));
         }
         if lines.len() < rows {
@@ -193,6 +189,31 @@ impl View {
             lines.push(palette.dim(&center(hint, width)));
         }
         place(size, width, lines)
+    }
+}
+
+/// A card row in bold. Once the card settles, only its printed face takes
+/// the result style, so the outline stays one continuous color.
+fn styled_row(
+    row: usize,
+    width: usize,
+    label: Option<&str>,
+    settled: bool,
+    palette: Palette,
+) -> String {
+    let card = card_row(row, width, label);
+    let side = glyphs().side;
+    match card
+        .strip_prefix(side)
+        .and_then(|rest| rest.strip_suffix(side))
+    {
+        Some(face) if settled && row == 2 => format!(
+            "{}{}{}",
+            palette.bold(side),
+            palette.result(face),
+            palette.bold(side)
+        ),
+        _ => palette.bold(&card),
     }
 }
 
@@ -224,7 +245,7 @@ fn card_row(row: usize, width: usize, label: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::view::visible;
+    use super::super::view::{Color, visible};
     use super::*;
 
     fn deck(labels: &[&str]) -> View {
@@ -263,5 +284,24 @@ mod tests {
         let last = deck(&["Minimal"]);
         assert_eq!(last.remaining(false), "Last card of 6");
         assert_eq!(last.remaining(true), "Deck empty · refills next draw");
+    }
+
+    #[test]
+    fn settled_card_keeps_one_outline_color() {
+        let palette = Palette {
+            accent: Some(Color::Theme(36)),
+            motion: None,
+            held: None,
+            warning: None,
+            attributes: true,
+            hints: true,
+            headings: None,
+        };
+        let side = palette.bold(glyphs().side);
+        let face = styled_row(2, 14, Some("Careful"), true, palette);
+        assert!(face.starts_with(&side) && face.ends_with(&side), "{face:?}");
+        assert!(face.contains(&palette.result(&center("Careful", 12))));
+        let edge = styled_row(0, 14, Some("Careful"), true, palette);
+        assert_eq!(edge, palette.bold(&card_row(0, 14, Some("Careful"))));
     }
 }
