@@ -1,14 +1,14 @@
 //! A bounded local record of committed decisions for optional observers.
 //!
-//! Producers append one JSON line per decision. Writing never blocks a
-//! request: a busy lock or an unavailable directory drops the record.
+//! Producers append one JSON line per decision. Lock waits are bounded
+//! and a recording failure never fails the agent request.
 //! Records carry identifiers and the presented candidates, not prompts.
 
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fs4::fs_std::FileExt;
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,7 @@ use crate::sample::{self, Draw};
 const FILE: &str = "decisions.jsonl";
 const PREVIOUS: &str = "decisions.1.jsonl";
 const LOCK: &str = "decisions.lock";
+const LOCK_WAIT: Duration = Duration::from_millis(750);
 const MAX_JOURNAL: u64 = 256 * 1024;
 pub const MAX_RECORD: u64 = 32 * 1024;
 const MAX_DIMENSIONS: usize = 8;
@@ -410,11 +411,17 @@ fn enabled() -> bool {
 
 /// Append a record. Observation is optional, so failures stay silent.
 pub fn append(record: &Record) {
-    if enabled()
-        && let Some(directory) = directory()
-    {
-        let _ = write(&directory, record);
+    let _ = record_if_enabled(record);
+}
+
+fn record_if_enabled(record: &Record) -> io::Result<()> {
+    if !enabled() {
+        return Ok(());
     }
+    let directory = directory().ok_or_else(|| {
+        io::Error::other("no journal directory available; RDD_STATE_DIR must be absolute")
+    })?;
+    write(&directory, record)
 }
 
 fn private(options: &mut OpenOptions) -> &mut OpenOptions {
@@ -433,32 +440,108 @@ fn write(directory: &Path, record: &Record) -> io::Result<()> {
     if line.len() as u64 > MAX_RECORD {
         return Err(invalid("decision record is too large"));
     }
-    fs::create_dir_all(directory)?;
+    fs::create_dir_all(directory)
+        .map_err(|error| journal_error("create journal directory", error))?;
     // A separate lock file lets the journal rotate under writers.
     let lock = private(OpenOptions::new().create(true).truncate(false).write(true))
-        .open(directory.join(LOCK))?;
-    // Writers hold the lock for one append. Wait up to about 300 ms under
-    // heavy contention, then drop the record rather than delay the host.
-    let mut tries = 0;
-    while !FileExt::try_lock_exclusive(&lock)? {
-        tries += 1;
-        if tries == 100 {
-            return Err(io::Error::new(io::ErrorKind::WouldBlock, "journal busy"));
-        }
-        std::thread::sleep(Duration::from_millis(3));
-    }
-    let path = directory.join(FILE);
-    if fs::metadata(&path).is_ok_and(|metadata| metadata.len() > MAX_JOURNAL) {
-        fs::rename(&path, directory.join(PREVIOUS))?;
-    }
-    private(OpenOptions::new().create(true).append(true))
-        .open(&path)?
-        .write_all(&line)
+        .open(directory.join(LOCK))
+        .map_err(|error| journal_error("open journal lock", error))?;
+    lock_for_append(&lock)?;
+    let result = append_line(directory, line);
+    // Release the OS lock promptly even on an append error. Closing the
+    // handle still releases it if explicit unlock fails after a commit.
+    let _ = FileExt::unlock(&lock);
+    result
 }
 
-/// Read new complete records from the current journal.
+fn journal_error(operation: &str, error: io::Error) -> io::Error {
+    io::Error::other(format!("could not {operation}: {error}"))
+}
+
+fn lock_for_append(lock: &File) -> io::Result<()> {
+    let start = Instant::now();
+    let mut pause = Duration::from_millis(1);
+    while start.elapsed() < LOCK_WAIT {
+        if FileExt::try_lock_exclusive(lock)
+            .map_err(|error| journal_error("acquire journal lock", error))?
+        {
+            return Ok(());
+        }
+        let remaining = LOCK_WAIT.saturating_sub(start.elapsed());
+        std::thread::sleep(pause.min(remaining));
+        pause = (pause * 2).min(Duration::from_millis(8));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!(
+            "journal lock remained busy for {} ms",
+            LOCK_WAIT.as_millis()
+        ),
+    ))
+}
+
+fn append_line(directory: &Path, mut line: Vec<u8>) -> io::Result<()> {
+    let path = directory.join(FILE);
+    if fs::metadata(&path).is_ok_and(|metadata| metadata.len() > MAX_JOURNAL) {
+        fs::rename(&path, directory.join(PREVIOUS))
+            .map_err(|error| journal_error("rotate journal", error))?;
+    }
+    let mut file = private(OpenOptions::new().create(true).read(true).append(true))
+        .open(&path)
+        .map_err(|error| journal_error("open journal for append", error))?;
+    // An interrupted write may leave an unfinished line. Delimit it without
+    // truncating bytes a follower may already have read.
+    let length = file
+        .metadata()
+        .map_err(|error| journal_error("inspect journal tail", error))?
+        .len();
+    if length > 0 {
+        let mut last = [0];
+        file.seek(SeekFrom::Start(length - 1))
+            .and_then(|_| file.read_exact(&mut last))
+            .map_err(|error| journal_error("inspect journal tail", error))?;
+        if last[0] != b'\n' {
+            line.insert(0, b'\n');
+        }
+    }
+    file.write_all(&line)
+        .map_err(|error| journal_error("append decision record", error))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileId(u64, u64);
+
+#[cfg(unix)]
+fn file_id(file: &File) -> io::Result<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    file.metadata()
+        .map(|metadata| FileId(metadata.dev(), metadata.ino()))
+}
+
+#[cfg(windows)]
+fn file_id(file: &File) -> io::Result<FileId> {
+    use std::mem::MaybeUninit;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle;
+
+    let mut info = MaybeUninit::uninit();
+    // The live File supplies the handle and the API initializes info on success.
+    let info = unsafe {
+        if GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        info.assume_init()
+    };
+    Ok(FileId(
+        info.dwVolumeSerialNumber.into(),
+        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    ))
+}
+
+/// Read new complete records across the current and previous journal files.
 pub struct Follower {
     path: Option<PathBuf>,
+    file: Option<FileId>,
     offset: u64,
     partial: Vec<u8>,
 }
@@ -472,6 +555,7 @@ impl Follower {
     fn at(path: Option<PathBuf>, recent: usize) -> (Self, Vec<Record>) {
         let mut follower = Self {
             path,
+            file: None,
             offset: 0,
             partial: Vec::new(),
         };
@@ -488,20 +572,39 @@ impl Follower {
         let Ok(mut file) = File::open(path) else {
             return Vec::new();
         };
+        let Ok(id) = file_id(&file) else {
+            return Vec::new();
+        };
+        let mut records = Vec::new();
+        if let Some(previous) = self.file
+            && previous != id
+        {
+            // Drain the unread part of the old file if one rotation still
+            // separates it from the current file.
+            if let Ok(mut old) = File::open(path.with_file_name(PREVIOUS))
+                && file_id(&old).is_ok_and(|id| id == previous)
+            {
+                records.extend(self.read(&mut old));
+            }
+            self.offset = 0;
+            self.partial.clear();
+        }
+        self.file = Some(id);
+        records.extend(self.read(&mut file));
+        records
+    }
+
+    fn read(&mut self, file: &mut File) -> Vec<Record> {
         let Ok(length) = file.metadata().map(|metadata| metadata.len()) else {
             return Vec::new();
         };
         if length < self.offset {
-            // The journal rotated. Read the new file from its start.
             self.offset = 0;
             self.partial.clear();
         }
         let mut bytes = Vec::new();
         if file.seek(SeekFrom::Start(self.offset)).is_err()
-            || (&mut file)
-                .take(MAX_JOURNAL * 2)
-                .read_to_end(&mut bytes)
-                .is_err()
+            || file.take(MAX_JOURNAL * 2).read_to_end(&mut bytes).is_err()
         {
             return Vec::new();
         }
@@ -541,7 +644,7 @@ pub fn submit() -> io::Result<i32> {
     } else {
         record.time_ms.min(now)
     };
-    append(&record);
+    record_if_enabled(&record)?;
     Ok(0)
 }
 
@@ -580,6 +683,47 @@ mod tests {
         assert_eq!(follower.poll(), vec![record.clone()]);
         let (_, recent) = Follower::at(Some(path), 10);
         assert_eq!(recent, vec![record]);
+    }
+
+    #[test]
+    fn follower_drains_unread_records_when_rotation_reuses_the_same_offset() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(FILE);
+        let record = |session: &str| {
+            let mut record = Record::new("pi", Event::Request, State::Held, Instrument::Reels);
+            record.session = Some(session.into());
+            record
+        };
+        write(directory.path(), &record("first")).unwrap();
+        let (mut follower, _) = Follower::at(Some(path.clone()), 0);
+        write(directory.path(), &record("last-in-old-file")).unwrap();
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(&vec![b' '; MAX_JOURNAL as usize]).unwrap();
+        file.write_all(b"\n").unwrap();
+        drop(file);
+        let new = record("first-in-new-file");
+        write(directory.path(), &new).unwrap();
+        assert_eq!(
+            follower
+                .poll()
+                .iter()
+                .map(|r| r.session.as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            ["last-in-old-file", "first-in-new-file"]
+        );
+        assert!(follower.poll().is_empty());
+    }
+
+    #[test]
+    fn interrupted_line_cannot_consume_the_next_record() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(FILE);
+        fs::write(&path, b"{\"v\":1,\"host\":").unwrap();
+        let (mut follower, recent) = Follower::at(Some(path), 10);
+        assert!(recent.is_empty());
+        let record = Record::new("pi", Event::Request, State::Held, Instrument::Reels);
+        write(directory.path(), &record).unwrap();
+        assert_eq!(follower.poll(), vec![record]);
     }
 
     #[test]
