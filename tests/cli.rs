@@ -53,6 +53,10 @@ fn invalid_invocations_report_usage_errors() {
         assert!(output.stdout.is_empty(), "{args:?}");
         assert!(output.stderr.starts_with(b"rdd: "), "{args:?}");
     }
+    let unknown = rdd(&["presentation", "--preview", "--example", "nope"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    let message = String::from_utf8_lossy(&unknown.stderr);
+    assert!(message.contains("deck, strategy-pool") && message.contains("renewal-walk-and-deck"));
 }
 
 #[test]
