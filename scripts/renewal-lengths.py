@@ -4,14 +4,13 @@
 A fixed hold of N requests redraws at every Nth request. With a redraw
 chance q, a draw is held for N requests and then each later request redraws
 with probability q, so it serves N - 1 + G requests, G geometric on 1, 2, ...
-with mean 1/q: mean N - 1 + 1/q and variance (1 - q)/q^2. A redraw is a new
-draw, not necessarily a new model: among k equally weighted models it picks
-the model already in use with probability 1/k.
+with mean 1/q. The schedule of draws is independent of the model sampler.
 
-This prints exact values for a session of R requests, computed with rational
-arithmetic over every reachable state, for the random lifetime and for the
-fixed hold with the nearest mean, and, with --rdd, measures the same
-quantities from RDD's own Pi sampler, called as the Pi extension calls it.
+Compare equally weighted models with --models or set their weights with
+--capsules. Add --model-deck to deal those weights from a finite pool.
+The exact calculation tracks the schedule and averages over the model
+sequences it permits. With --rdd, the measurement calls the Pi sampler,
+applying every returned decision as the extension would.
 
     python3 scripts/renewal-lengths.py --chance 25 --requests 20
     python3 scripts/renewal-lengths.py --rdd target/debug/rdd --trials 200
@@ -26,33 +25,54 @@ from collections import defaultdict
 from fractions import Fraction
 
 
-def exact(requests, models, every, chance):
-    """State: requests served by the current draw. Returns expected draws,
-    gate evaluations, renewals, model switches, the share of requests served
-    by draws that ended within the session, and the last draw's length."""
+def exact(requests, capsules, every, chance, pool):
+    """State: requests on this draw, draws in this cycle, requests in this cycle.
+
+    Conditional on the schedule, each draw's indicator of model i has
+    variance p*(1-p). Two distinct draws in the same pool cycle have
+    covariance -p*(1-p)/(size-1); all other distinct draws are independent.
+    """
     q = Fraction(chance, 100) if chance else None
-    states = {1: Fraction(1)}  # the first request makes the first draw
+    size = sum(capsules) if pool else 1
+    switch = 1 - sum(Fraction(c, sum(capsules)) ** 2 for c in capsules)
+    within_pool = switch * Fraction(size, size - 1) if size > 1 else switch
+    states = {(1, 1, 1): Fraction(1)}
     draws, gates, renewals, switches = Fraction(1), Fraction(0), Fraction(0), Fraction(0)
+    draw_squares = cycle_squares = Fraction(1)
     for _ in range(requests - 1):
         following = defaultdict(Fraction)
-        for served, p in states.items():
+        for (served, slot, cycle_age), p in states.items():
             if served < every:
-                following[served + 1] += p
-                continue
-            if q is None:
+                renew = Fraction(0)
+            elif q is None:
                 renew = Fraction(1)
             else:
                 gates += p
+                renewals += p * q
                 renew = q
-                following[served + 1] += p * (1 - q)
+            if renew < 1:
+                keep = p * (1 - renew)
+                following[served + 1, slot, cycle_age + 1] += keep
+                draw_squares += keep * (2 * served + 1)
+                cycle_squares += keep * (2 * cycle_age + 1)
             if renew:
-                renewals += p * renew if q is not None else 0
-                draws += p * renew
-                switches += p * renew * Fraction(models - 1, models)
-                following[1] += p * renew
+                step = p * renew
+                draws += step
+                draw_squares += step
+                if slot == size:
+                    following[1, 1, 1] += step
+                    switches += step * switch
+                    cycle_squares += step
+                else:
+                    following[1, slot + 1, cycle_age + 1] += step
+                    switches += step * within_pool
+                    cycle_squares += step * (2 * cycle_age + 1)
         states = following
-    last = sum(served * p for served, p in states.items())
-    return {
+    last = sum(served * p for (served, _, _), p in states.items())
+    exposure_factor = draw_squares
+    if size > 1:
+        exposure_factor -= (cycle_squares - draw_squares) / (size - 1)
+    values = {
         "draws (first included)": draws,
         "gate evaluations": gates,
         "renewals": renewals,
@@ -60,26 +80,37 @@ def exact(requests, models, every, chance):
         "requests per draw": Fraction(requests) / draws,
         "length of the last, censored draw": last,
     }
+    for i, count in enumerate(capsules, 1):
+        p = Fraction(count, sum(capsules))
+        values[f"exposure variance, model {i}"] = p * (1 - p) * exposure_factor
+    return values
 
 
-def measured(rdd, requests, models, every, chance, trials):
-    names = [f"m{i}" for i in range(models)]
+def measured(rdd, requests, capsules, every, chance, trials, pool):
+    names = [f"m{i}" for i in range(len(capsules))]
     catalog = [{"provider": "fixture", "model": name, "efforts": ["low"]} for name in names]
-    profile = {"models": [{"provider": "fixture", "model": name} for name in names]}
+    profile = {
+        "model_deck": pool,
+        "models": [{"provider": "fixture", "model": name, "capsules": count}
+                   for name, count in zip(names, capsules)],
+    }
     if every > 1:
         profile["draw_every_requests"] = every
     if chance:
         profile["redraw_chance"] = chance
     totals = defaultdict(float)
+    squares = defaultdict(float)
+    expected = {name: requests * count / sum(capsules) for name, count in zip(names, capsules)}
     with tempfile.TemporaryDirectory() as scratch:
         path = os.path.join(scratch, "rdd.json")
         with open(path, "w") as f:
             json.dump(profile, f)
         for _ in range(trials):
             retained, served, model = None, 0, None
+            used, exposures = [], defaultdict(int)
             for _ in range(requests):
                 snapshot = {"current": catalog[0], "models": catalog, "retained": retained,
-                            "requests_since": served if retained else None}
+                            "requests_since": served if retained else None, "models_used": used}
                 out = subprocess.run([rdd, "__pi-draw", path], input=json.dumps(snapshot),
                                      capture_output=True, text=True, check=True,
                                      env=dict(os.environ, RDD_JOURNAL="off"))
@@ -88,15 +119,23 @@ def measured(rdd, requests, models, every, chance, trials):
                 totals["gate evaluations"] += gate is not None
                 if answer is None or answer.get("held"):
                     served += 1
+                    exposures[model] += 1
                     continue
                 totals["draws (first included)"] += 1
                 totals["renewals"] += gate is not None
                 totals["model switches"] += model is not None and answer["model"] != model
                 model, served = answer["model"], 1
+                used = answer.get("models_used", [])
+                exposures[model] += 1
                 retained = {"provider": "fixture", "model": model, "effort": "low", "strategy": None}
             totals["length of the last, censored draw"] += served
+            for name in names:
+                squares[name] += (exposures[name] - expected[name]) ** 2
     values = {name: value / trials for name, value in totals.items()}
     values["requests per draw"] = requests / values["draws (first included)"]
+    for i, name in enumerate(names, 1):
+        # The mean is known exactly, so use it as the variance's center.
+        values[f"exposure variance, model {i}"] = squares[name] / trials
     return values
 
 
@@ -104,29 +143,46 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--chance", type=int, default=25, help="redraw chance in percent")
     parser.add_argument("--every", type=int, default=1, help="fixed hold before the gate")
-    parser.add_argument("--models", type=int, default=3, help="equally weighted models")
+    weights = parser.add_mutually_exclusive_group()
+    weights.add_argument("--models", type=int, help="equally weighted models (default: 3)")
+    weights.add_argument("--capsules", help="weights of each model, such as 3,2,1")
+    parser.add_argument("--model-deck", action="store_true", help="deal models from the finite pool")
     parser.add_argument("--requests", type=int, default=20, help="requests in a session")
     parser.add_argument("--rdd", help="measure this rdd executable's sampler as well")
     parser.add_argument("--trials", type=int, default=200)
     args = parser.parse_args()
-    if not 1 <= args.chance <= 99 or args.every < 1 or args.models < 1 or args.requests < 2:
-        parser.error("use a chance from 1 to 99, a hold of at least 1, and at least two requests")
+    if not 1 <= args.chance <= 99 or args.every < 1 or args.requests < 2 or args.trials < 1:
+        parser.error("use a chance from 1 to 99, a positive hold and trials, and at least two requests")
+    try:
+        models = 3 if args.models is None else args.models
+        capsules = [int(c) for c in args.capsules.split(",")] if args.capsules else [1] * models
+    except ValueError:
+        parser.error("--capsules takes integer counts")
+    if not 1 <= len(capsules) <= 32 or any(not 1 <= c <= 12 for c in capsules):
+        parser.error("use 1 to 32 models and 1 to 12 capsules per model")
+    if args.model_deck and len(capsules) < 2:
+        parser.error("a model deck needs at least two models")
     mean = args.every - 1 + Fraction(100, args.chance)
     fixed_every = max(1, round(mean))
     variance = (1 - Fraction(args.chance, 100)) / Fraction(args.chance, 100) ** 2
-    print(f"{args.requests} requests, {args.models} models; random lifetime: hold {args.every}, "
+    method = "finite model pool" if args.model_deck else "independent model draws"
+    print(f"{args.requests} requests, {method}, capsules {','.join(map(str, capsules))}; "
+          f"random lifetime: hold {args.every}, "
           f"then redraw with chance {args.chance}% (mean {float(mean):.2f}, variance {float(variance):.2f}); "
           f"fixed hold of {fixed_every} for comparison")
-    random_ = exact(args.requests, args.models, args.every, args.chance)
-    fixed = exact(args.requests, args.models, fixed_every, None)
+    random_ = exact(args.requests, capsules, args.every, args.chance, args.model_deck)
+    fixed = exact(args.requests, capsules, fixed_every, None, args.model_deck)
     print(f"{'':36}{'random':>10}{'fixed':>10}")
     for name in random_:
         print(f"{name:36}{float(random_[name]):10.3f}{float(fixed[name]):10.3f}")
     if args.rdd:
-        sampled = measured(args.rdd, args.requests, args.models, args.every, args.chance, args.trials)
-        print(f"\nmeasured from {args.rdd}, {args.trials} sessions")
+        random_sample = measured(args.rdd, args.requests, capsules, args.every, args.chance,
+                                 args.trials, args.model_deck)
+        fixed_sample = measured(args.rdd, args.requests, capsules, fixed_every, None,
+                                args.trials, args.model_deck)
+        print(f"\nmeasured from {args.rdd}, {args.trials} sessions per lifetime")
         for name in random_:
-            print(f"{name:36}{sampled.get(name, 0):10.3f}")
+            print(f"{name:36}{random_sample.get(name, 0):10.3f}{fixed_sample.get(name, 0):10.3f}")
 
 
 if __name__ == "__main__":

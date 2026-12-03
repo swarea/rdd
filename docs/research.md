@@ -491,6 +491,57 @@ and continue them. None of these changes the marginals the walk and the
 pools keep separately: each effort stays uniform given the model, and
 each pool cycle keeps its composition.
 
+### Request exposure under a model pool
+
+The pool balances model draws over complete cycles. Request exposure
+weights each draw by the length of its commitment. Condition on the
+schedule of draws and call those lengths $l_j$, including the censored
+last draw. For a model with share $p$ of a pool of $C$ capsules, the
+indicators of any two distinct draws in the same cycle have covariance
+$-p(1-p)/(C-1)$. Distinct cycles are independent. The variance of the
+number of requests that use the model is therefore
+
+$$
+p(1-p)\left[\sum_j l_j^2-
+\frac{2}{C-1}\sum_{j<k\;\text{in the same cycle}}l_jl_kight].
+$$
+
+Independent draws have only the first term. In either case the
+conditional mean is the same ($p$ times the total requests), so taking
+the expectation over schedules gives the unconditional variance.
+Adjacent draws switch more often within a pool cycle than across a
+refill. The probability of switching is $1-\sum_i p_i^2$ across a
+refill, multiplied by $C/(C-1)$ within a cycle.
+
+For 24 requests, capsule counts 3:2:1, and a 25% redraw chance after
+the first request of a draw, compare with a fixed hold of four:
+
+| Model sampling | Lifetime | Expected switches | Variance of requests served by the first model |
+| --- | --- | ---: | ---: |
+| Independent | Fixed | 3.056 | 24.000 |
+| Independent | Random | 3.514 | 36.006 |
+| Finite pool | Fixed | 3.667 | 0.000 |
+| Finite pool | Random | 4.151 | 19.595 |
+
+With fixed lengths the 24 requests complete exactly one pool cycle,
+so the first model serves exactly 12. With random lengths the pool
+still balances capsules over complete cycles and the expected exposure
+is still 12 requests. The first model's exposure varies because its
+capsules can carry different commitment lengths and the conversation may
+end partway through a cycle.
+
+```sh
+python3 scripts/renewal-lengths.py --capsules 3,2,1 --requests 24 --model-deck
+python3 scripts/renewal-lengths.py --capsules 3,2,1 --requests 24 --model-deck \
+  --rdd target/release/rdd --trials 500
+```
+
+Over 500 sampler sessions per lifetime, the measured random pool had
+4.136 switches on average and a first-model exposure variance of 19.002.
+Every fixed pool session gave that model 12 requests. These are local
+sampler measurements. The calculation assumes every proposed draw is
+accepted and the same authorized models remain available.
+
 ## Policies considered
 
 Further policies were analyzed before deciding whether to add them.
